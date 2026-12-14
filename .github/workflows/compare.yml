@@ -21,7 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y plocate
-      - run: cargo build --release --locked --example probe
+      - run: cargo build --release --no-default-features --locked --example probe
       - run: python -u bench/compare.py
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

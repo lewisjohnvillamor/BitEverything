@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 
 WIN = os.name == "nt"
-PROBE = Path("target/release/probe" + (".exe" if WIN else "")).resolve()
+PROBE = Path("target/release/examples/probe" + (".exe" if WIN else "")).resolve()
 QUERIES = ["atlas", "invoice", "04291", ".pdf", "not-present"]
 CAP = 2000
 
