@@ -1,0 +1,260 @@
+use super::*;
+use time::OffsetDateTime;
+
+impl App {
+    pub(super) fn table(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let p = ui.painter().clone();
+        let left = SIDE + 24.;
+        let width = w - left - 24.;
+        let modified = w - 255.;
+        let location = left + (width - 225.) * 0.55;
+        let cols = [
+            (left, location, "Name", Sort::Name),
+            (location, modified, "Location", Sort::Location),
+            (modified, w - 105., "Modified", Sort::Modified),
+            (w - 105., w - 24., "Size", Sort::Size),
+        ];
+        p.hline(left..=w - 24., 154., Stroke::new(1., LINE));
+        for (x, end, name, sort) in cols {
+            let resp = ui
+                .interact(
+                    rect(x, 123., end - x, 31.),
+                    ui.make_persistent_id(name),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let active = self.query.sort == sort
+                || (sort == Sort::Modified
+                    && self.query.sort == Sort::Best
+                    && self.query.text.is_empty());
+            let desc = self.query.descending || self.query.sort == Sort::Best;
+            let c = if resp.hovered() {
+                BLUE
+            } else if active {
+                TEXT
+            } else {
+                MUTED
+            };
+            let right = sort == Sort::Size;
+            let title = p.text(
+                pos2(if right { end - 8. } else { x + 8. }, 138.),
+                if right {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                },
+                name,
+                bold(12.),
+                c,
+            );
+            if active {
+                symbol(
+                    &p,
+                    pos2(
+                        if right {
+                            title.left() - 10.
+                        } else {
+                            title.right() + 11.
+                        },
+                        138.,
+                    ),
+                    13.,
+                    c,
+                    if desc { Icon::Down } else { Icon::Up },
+                );
+            }
+            if resp.clicked() {
+                self.query.descending = if active {
+                    !desc
+                } else {
+                    matches!(sort, Sort::Size | Sort::Modified)
+                };
+                self.query.sort = sort;
+                self.query.limit = PAGE;
+                self.waiting = true;
+                self.worker.submit(self.query.clone());
+                self.scroll = Some(0.);
+            }
+        }
+        let area = rect(SIDE + 12., 156., w - SIDE - 12., h - 198.);
+        if self.results.hits.is_empty() {
+            let (title, sub) = if self.loading || self.results.snapshot.scanning {
+                (
+                    "Indexing folders…",
+                    "Results appear as folders are scanned.",
+                )
+            } else if self.config.roots.is_empty() {
+                (
+                    "Choose a location",
+                    "Add a folder in Settings to start searching.",
+                )
+            } else if self.results.snapshot.count == 0 {
+                (
+                    "No files indexed",
+                    "Check your locations and folder permissions in Settings.",
+                )
+            } else {
+                ("No matches", "Try a shorter name or remove a filter.")
+            };
+            let center = area.center();
+            p.circle_filled(center - vec2(0., 53.), 32., SELECT);
+            symbol(&p, center - vec2(0., 53.), 31., BLUE, Icon::Search);
+            p.text(center, Align2::CENTER_CENTER, title, bold(19.), INK);
+            p.text(
+                center + vec2(0., 30.),
+                Align2::CENTER_CENTER,
+                sub,
+                FontId::proportional(14.),
+                MUTED,
+            );
+            if !self.loading && !self.results.snapshot.scanning {
+                let settings = self.results.snapshot.count == 0;
+                if ui
+                    .put(
+                        Rect::from_center_size(center + vec2(0., 74.), vec2(135., 34.)),
+                        Button::new(if settings {
+                            "Open settings"
+                        } else {
+                            "Clear filters"
+                        }),
+                    )
+                    .clicked()
+                {
+                    if settings {
+                        self.settings()
+                    } else {
+                        self.query = Query::default();
+                        self.worker.submit(self.query.clone());
+                        self.focus = true;
+                        self.waiting = true;
+                    }
+                }
+            }
+            return;
+        }
+        let mut body = ui.new_child(UiBuilder::new().max_rect(area));
+        body.spacing_mut().item_spacing.y = 0.;
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("files")
+            .auto_shrink([false; 2]);
+        if let Some(offset) = self.scroll.take() {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+        let mut action = None;
+        let mut next = false;
+        let output = scroll.show_rows(&mut body, ROW, self.results.hits.len(), |ui, rows| {
+            next = rows.end + 30 >= self.results.hits.len()
+                && self.results.hits.len() < self.results.total;
+            for i in rows {
+                let (raw, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let r = rect(left - 8., raw.top() + 1., width + 16., ROW - 2.);
+                let resp = ui
+                    .interact(r, ui.make_persistent_id(("row", i)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if resp.clicked() || resp.secondary_clicked() {
+                    self.selected = i;
+                }
+                if resp.double_clicked() {
+                    action = Some(Action::Open);
+                }
+                let (dir, e) = self.results.row(i);
+                let (name, path) = (dir.name(e), dir.path.to_string_lossy());
+                let p = ui.painter();
+                let y = r.center().y;
+                let selected = self.selected == i;
+                if selected || resp.contains_pointer() {
+                    p.rect_filled(r, 8, if selected { SELECT } else { HOVER });
+                }
+                file_icon(p, pos2(left + 21., y), e.kind, dir.folded(e));
+                clipped(
+                    p,
+                    pos2(left + 46., y),
+                    location - left - 52.,
+                    name,
+                    if selected {
+                        bold(14.)
+                    } else {
+                        FontId::proportional(14.)
+                    },
+                    INK,
+                );
+                clipped(
+                    p,
+                    pos2(location + 8., y),
+                    modified - location - 16.,
+                    &path,
+                    FontId::proportional(13.),
+                    MUTED,
+                );
+                label(
+                    p,
+                    pos2(modified + 8., y),
+                    platform::modified(e.modified, now),
+                    FontId::proportional(13.),
+                    TEXT,
+                );
+                if resp.contains_pointer() {
+                    if icon_button(
+                        ui,
+                        rect(w - 99., y - 15., 30., 30.),
+                        Icon::Reveal,
+                        "Show in folder",
+                    )
+                    .clicked()
+                    {
+                        self.selected = i;
+                        action = Some(Action::Reveal)
+                    }
+                    if icon_button(
+                        ui,
+                        rect(w - 64., y - 15., 30., 30.),
+                        Icon::Copy,
+                        "Copy full path",
+                    )
+                    .clicked()
+                    {
+                        self.selected = i;
+                        action = Some(Action::Copy)
+                    }
+                } else {
+                    p.text(
+                        pos2(w - 32., y),
+                        Align2::RIGHT_CENTER,
+                        if e.kind == Kind::Folder {
+                            "—".into()
+                        } else {
+                            platform::bytes(e.size)
+                        },
+                        FontId::proportional(13.),
+                        TEXT,
+                    );
+                }
+                resp.on_hover_text(format!("{}\n{}", name, path))
+                    .context_menu(|ui| {
+                        ui.set_min_width(164.);
+                        for (name, a) in [
+                            ("Open", Action::Open),
+                            ("Show in folder", Action::Reveal),
+                            ("Copy full path", Action::Copy),
+                        ] {
+                            if ui.button(name).clicked() {
+                                self.selected = i;
+                                action = Some(a);
+                                ui.close();
+                            }
+                        }
+                    });
+            }
+        });
+        self.offset = output.state.offset.y;
+        if let Some(a) = action {
+            self.action(ui.ctx(), a)
+        }
+        if next && !self.waiting && self.query.limit <= self.results.hits.len() {
+            self.query.limit = self.query.limit.saturating_mul(2);
+            self.worker.submit(self.query.clone());
+        }
+    }
+}

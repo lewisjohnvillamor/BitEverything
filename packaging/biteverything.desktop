@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=BitEverything
+Comment=Search local files and folders
+Exec=biteverything
+Icon=biteverything
+Terminal=false
+Categories=Utility;Filesystem;
+Keywords=Search;Find;Files;
+StartupWMClass=biteverything
