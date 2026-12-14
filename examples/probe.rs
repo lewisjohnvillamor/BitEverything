@@ -32,8 +32,9 @@ fn main() {
     });
     let mut data = rx.recv().unwrap();
     assert!(!data.watch_failed && data.skipped == 0);
-    println!("{}", data.count);
-    io::stdout().flush().unwrap();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    writeln!(out, "{}", data.count).unwrap();
+    out.flush().unwrap();
     for line in io::stdin().lines().map_while(Result::ok) {
         if let Some(last) = rx.try_iter().last() {
             data = last;
@@ -41,15 +42,15 @@ fn main() {
         let (mode, text) = line.split_once(' ').unwrap();
         let results = Query {
             text: text.into(),
-            limit: if mode == "all" { usize::MAX } else { 2000 },
+            limit: mode.parse().unwrap(),
             ..Default::default()
         }
         .search(data.clone(), || false)
         .unwrap();
-        println!("{}", results.total);
+        writeln!(out, "{}", results.total).unwrap();
         for i in 0..results.hits.len() {
-            println!("{}", results.path(i).display());
+            writeln!(out, "{}", results.path(i).display()).unwrap();
         }
-        io::stdout().flush().unwrap();
+        out.flush().unwrap();
     }
 }

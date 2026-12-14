@@ -131,6 +131,15 @@ impl Query {
         let (paths, terms): (Vec<_>, Vec<_>) = terms
             .into_iter()
             .partition(|t| matches!(t.field, Field::Path(_)));
+        // A negative result on a block avoids one substring search per entry.
+        // A positive block can span boundaries, so always confirm each name.
+        let required = terms
+            .iter()
+            .filter_map(|t| match &t.field {
+                Field::Name(f) if !t.negate => Some(f),
+                _ => None,
+            })
+            .max_by_key(|f| f.needle().len());
         let mut hits = Vec::new();
         for (di, dir) in snapshot.dirs.iter().enumerate() {
             if cancel() {
@@ -141,9 +150,16 @@ impl Query {
             {
                 continue;
             }
+            if dir.entries.len() >= 8
+                && required.is_some_and(|f| f.find(dir.names.as_bytes()).is_none())
+            {
+                continue;
+            }
             if !paths.is_empty() {
                 let path = dir.path.to_string_lossy().to_lowercase();
-                if paths.iter().any(|t|matches!(&t.field,Field::Path(f) if f.find(path.as_bytes()).is_some()==t.negate)){continue}
+                if paths.iter().any(|t| {
+                    matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
+                }) {continue;}
             }
             'entries: for (ei, e) in dir.entries.iter().enumerate() {
                 if ei % 4096 == 0 && cancel() {

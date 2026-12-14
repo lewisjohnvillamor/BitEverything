@@ -71,7 +71,7 @@ pub struct Entry {
 pub struct Directory {
     pub path: Arc<Path>,
     pub entries: Vec<Entry>,
-    names: String,
+    pub(crate) names: String,
 }
 
 impl Directory {
@@ -228,6 +228,25 @@ impl Tree {
         stop: &AtomicBool,
     ) {
         let path: Arc<Path> = path.into();
+        // A queued folder can disappear or become a link during a rename.
+        // Never follow its replacement outside the selected tree.
+        let safe = fs::symlink_metadata(&path).is_ok_and(|m| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    return false;
+                }
+            }
+            m.is_dir()
+        });
+        if !safe || !settings.allows(&path) {
+            self.remove(&path);
+            if settings.roots.iter().any(|p| p == path.as_ref()) {
+                self.skipped += 1;
+            }
+            return;
+        }
         let old = self.dirs.get(&path);
         // Inotify needs one watch per directory. Register just before reading
         // each one, avoiding a second recursive walk and watches on exclusions.
@@ -307,6 +326,7 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
             };
             std::thread::sleep(Duration::from_millis(125));
             let mut dirty = HashSet::new();
+            let mut removed = false;
             let mut rebuild = overflow.swap(false, Ordering::AcqRel);
             for event in std::iter::once(first).chain(rx.try_iter().take(4096)) {
                 let Ok(e) = event else {
@@ -333,6 +353,7 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                             ))
                     {
                         tree.remove(&path);
+                        removed = true;
                         if path.is_dir() && settings.allows(&path) {
                             dirty.insert(path);
                         }
@@ -345,7 +366,7 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
             } else {
                 pending.extend(dirty);
             }
-            if !pending.is_empty() {
+            if removed || !pending.is_empty() {
                 break;
             }
         }

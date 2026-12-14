@@ -53,11 +53,11 @@ class Bit:
                              text=True, encoding="utf8")
         assert int(self.proc.stdout.readline()) == 50200
 
-    def search(self, q, full):
-        self.proc.stdin.write(("all " if full else "top ") + q + "\n")
+    def search(self, q, limit):
+        self.proc.stdin.write(f"{limit or 0xffffffff} {q}" + "\n")
         self.proc.stdin.flush()
         count = int(self.proc.stdout.readline())
-        n = count if full else min(count, CAP)
+        n = min(count, limit or count)
         return [self.proc.stdout.readline().rstrip() for _ in range(n)]
 
     def close(self):
@@ -70,11 +70,11 @@ class Plocate:
     def __init__(self, folder):
         self.db = folder.parent / "search.db"
         sp.run([shutil.which("updatedb.plocate") or "updatedb", "-U", folder,
-                "--prunepaths", "", "-o", self.db], check=True)
+                "-l", "0", "--prunepaths", "", "-o", self.db], check=True)
 
-    def search(self, q, full):
+    def search(self, q, limit):
         cmd = ["plocate", "-b", "-i", "-d", self.db]
-        result = sp.run(cmd + ([] if full else ["-l", str(CAP)]) + [q],
+        result = sp.run(cmd + ([] if limit is None else ["-l", str(limit)]) + [q],
                         text=True, stdout=sp.PIPE)
         if result.returncode not in (0, 1):
             result.check_returncode()
@@ -120,17 +120,17 @@ class Everything:
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             if self.sdk.Everything_IsDBLoaded():
-                self.search("project-", False)
+                self.search("project-", CAP)
                 if self.sdk.Everything_GetTotResults() >= 200:
                     return
             time.sleep(.01)
         self.close()
         raise TimeoutError("Everything index not ready")
 
-    def search(self, q, full):
+    def search(self, q, limit):
         sdk = self.sdk
         sdk.Everything_SetSearchW(c.c_wchar_p(q))
-        sdk.Everything_SetMax(0xffffffff if full else CAP)
+        sdk.Everything_SetMax(limit or 0xffffffff)
         if not sdk.Everything_QueryW(1):
             raise RuntimeError(sdk.Everything_GetLastError())
         buf = c.create_unicode_buffer(1024)
@@ -154,24 +154,26 @@ def run(folder, expected, engine):
         if hasattr(client, "proc"):
             print(f"Working set after launch {rss(client.proc):.2f} MiB")
         for q, paths in expected.items():
-            actual = client.search(q, True)
+            actual = client.search(q, None)
             if len(actual) != len(paths) or set(actual) != paths:
                 raise AssertionError(f"{q}: {len(actual)} returned, {len(paths)} expected, "
                                      f"{len(set(actual) ^ paths)} different paths")
         print("All five full result sets verified.")
-        timings = {q: [] for q in QUERIES}
-        for i in range(21):
-            for q in QUERIES[i % 5:] + QUERIES[:i % 5]:
-                before = time.perf_counter_ns()
-                actual = client.search(q, False)
-                elapsed = (time.perf_counter_ns() - before) / 1e6
-                assert len(set(actual)) == min(CAP, len(expected[q]))
-                assert set(actual) <= expected[q]
-                if i:
-                    timings[q].append(elapsed)
-        for q, times in timings.items():
-            print(f"{q:12} {len(expected[q]):5} hits, median {median(times):.3f} ms, "
-                  f"p95 {sorted(times)[18]:.3f} ms")
+        for limit in [1, CAP]:
+            print(f"Return up to {limit} paths")
+            timings = {q: [] for q in QUERIES}
+            for i in range(21):
+                for q in QUERIES[i % 5:] + QUERIES[:i % 5]:
+                    before = time.perf_counter_ns()
+                    actual = client.search(q, limit)
+                    elapsed = (time.perf_counter_ns() - before) / 1e6
+                    assert len(set(actual)) == min(limit, len(expected[q]))
+                    assert set(actual) <= expected[q]
+                    if i:
+                        timings[q].append(elapsed)
+            for q, times in timings.items():
+                print(f"{q:12} {len(expected[q]):5} hits, median {median(times):.3f} ms, "
+                      f"p95 {sorted(times)[18]:.3f} ms")
     finally:
         client.close()
 
