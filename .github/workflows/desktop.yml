@@ -30,6 +30,9 @@ jobs:
         run: bash packaging/mac.sh
       - if: runner.os == 'Linux'
         run: bash packaging/linux.sh
+      - name: Exercise Windows tray window messages
+        if: runner.os == 'Windows'
+        run: cargo test --locked --release --bin biteverything -- --nocapture
       - uses: actions/upload-artifact@v4
         with:
           name: BitEverything-${{ runner.os }}-${{ runner.arch }}

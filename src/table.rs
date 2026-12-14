@@ -161,6 +161,17 @@ impl App {
                 }
                 let (dir, e) = self.results.row(i);
                 let (name, path) = (dir.name(e), dir.path.to_string_lossy());
+                let short = self
+                    .home
+                    .as_ref()
+                    .and_then(|home| dir.path.strip_prefix(home).ok())
+                    .map(|suffix| {
+                        if suffix.as_os_str().is_empty() {
+                            "~".to_owned()
+                        } else {
+                            Path::new("~").join(suffix).display().to_string()
+                        }
+                    });
                 let p = ui.painter();
                 let y = r.center().y;
                 let selected = self.selected == i;
@@ -184,7 +195,7 @@ impl App {
                     p,
                     pos2(location + 8., y),
                     modified - location - 16.,
-                    &path,
+                    short.as_deref().unwrap_or(&path),
                     FontId::proportional(13.),
                     MUTED,
                 );

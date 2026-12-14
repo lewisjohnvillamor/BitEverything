@@ -44,6 +44,8 @@ pub fn setup(ctx: &Context) {
     ctx.set_fonts(fonts);
     ctx.set_theme(Theme::Light);
     ctx.style_mut(|style| {
+        // Avoid waking a full OpenGL frame just to animate the caret.
+        style.visuals.text_cursor.blink = false;
         style.visuals.panel_fill = WHITE;
         style.visuals.window_fill = WHITE;
         style.visuals.window_stroke = Stroke::new(1., LINE);

@@ -126,16 +126,12 @@ impl Drop for Temp {
 
 #[test]
 fn real_files_are_updated_without_explicit_reindex() {
-    let tmp = Temp(
-        std::env::temp_dir().join(format!(
-            "bit-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )),
-    );
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!("bit-test-{}-{stamp}", std::process::id());
+    let tmp = Temp(std::env::temp_dir().join(name));
     fs::create_dir(&tmp.0).unwrap();
     #[cfg(not(windows))]
     let root = fs::canonicalize(&tmp.0).unwrap();

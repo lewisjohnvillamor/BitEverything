@@ -53,6 +53,7 @@ enum Action {
 }
 
 struct App {
+    home: Option<PathBuf>,
     config: Settings,
     draft: Settings,
     input: String,
@@ -126,6 +127,7 @@ impl App {
             TextureOptions::LINEAR,
         );
         Self {
+            home: platform::home(),
             locations: locations(&config),
             draft: config.clone(),
             config,
@@ -413,7 +415,7 @@ impl App {
                 .vertical_align(Align::Center)
                 .desired_width(edit.width())
                 .font(FontId::proportional(16.))
-                .hint_text("Search files and folders"),
+                .hint_text(RichText::new("Search files and folders").color(MUTED)),
         );
         if self.focus {
             resp.request_focus();

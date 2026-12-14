@@ -48,6 +48,13 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
         return;
     };
     let hwnd = win.hwnd.get() as HWND;
+    // The raw handle is valid on the UI thread for this call.
+    unsafe {
+        attach(hwnd);
+    }
+}
+
+unsafe fn attach(hwnd: HWND) {
     // The subclass is installed and removed on the owning thread. It holds
     // no pointers to Rust application state and runs only while HWND is live.
     unsafe {
@@ -172,5 +179,46 @@ unsafe extern "system" fn procedure(
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+#[test]
+fn window_close_and_restore() {
+    // A native top-level test window exercises the same subclass as winit
+    // without requiring a GPU or sending input to the user's desktop.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            w!("BitEverything tray test"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            100,
+            100,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        attach(hwnd);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let shell_available = active();
+        println!("Shell accepted tray registration: {shell_available}");
+        // Hosted CI sometimes has no Explorer process. In that case inject
+        // the successful registration state for the hide/restore branch only.
+        ACTIVE.store(true, Ordering::Relaxed);
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        assert_ne!(IsWindow(hwnd), 0);
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        SendMessageW(hwnd, CALLBACK, 1, WM_LBUTTONUP as LPARAM);
+        assert_ne!(IsWindowVisible(hwnd), 0);
+        if shell_available {
+            update(hwnd, NIM_DELETE);
+        }
+        ACTIVE.store(false, Ordering::Relaxed);
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        assert_eq!(IsWindow(hwnd), 0);
     }
 }
