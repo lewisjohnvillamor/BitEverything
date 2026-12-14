@@ -305,7 +305,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui, h: f32) {
         let p = ui.painter().clone();
         p.rect_filled(rect(0., 0., SIDE, h), 0, rgb(0xf6f8fb));
-        p.vline(SIDE, 0. ..=h, Stroke::new(1., LINE));
+        p.vline(SIDE, 0. ..=h, Stroke::new(1_f32, LINE));
         p.image(
             self.brand.id(),
             rect(21., 22., 32., 32.),
@@ -364,7 +364,7 @@ impl App {
                 }
             }
         });
-        p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1., LINE));
+        p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1_f32, LINE));
         if nav_button(ui, h - 48., "Settings", Icon::Settings, false).clicked() {
             self.settings();
         }
@@ -381,7 +381,7 @@ impl App {
             p.rect_stroke(
                 bar.expand(2.),
                 12,
-                Stroke::new(3., rgb(0xe1eeff)),
+                Stroke::new(3_f32, rgb(0xe1eeff)),
                 StrokeKind::Inside,
             );
         }
@@ -389,7 +389,7 @@ impl App {
             bar,
             10,
             Stroke::new(
-                1.,
+                1_f32,
                 if focused {
                     rgb(0x609ffc)
                 } else {
@@ -432,7 +432,7 @@ impl App {
         if self.query.text.is_empty() {
             let key = rect(bar.right() - 62., 28., 52., 22.);
             p.rect_filled(key, 5, HOVER);
-            p.rect_stroke(key, 5, Stroke::new(1., LINE), StrokeKind::Inside);
+            p.rect_stroke(key, 5, Stroke::new(1_f32, LINE), StrokeKind::Inside);
             p.text(
                 key.center(),
                 Align2::CENTER_CENTER,
@@ -557,7 +557,7 @@ impl App {
     fn footer(&mut self, ui: &Ui, w: f32, h: f32) {
         let p = ui.painter();
         let y = h - 20.;
-        p.hline(SIDE..=w, h - 41., Stroke::new(1., LINE));
+        p.hline(SIDE..=w, h - 41., Stroke::new(1_f32, LINE));
         let s = &self.results.snapshot;
         let (color, status) = if self.loading || s.scanning {
             (BLUE, format!("Indexing  ·  {}", number(s.count)))

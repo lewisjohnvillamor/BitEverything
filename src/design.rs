@@ -48,9 +48,9 @@ pub fn setup(ctx: &Context) {
         style.visuals.text_cursor.blink = false;
         style.visuals.panel_fill = WHITE;
         style.visuals.window_fill = WHITE;
-        style.visuals.window_stroke = Stroke::new(1., LINE);
+        style.visuals.window_stroke = Stroke::new(1_f32, LINE);
         style.visuals.selection.bg_fill = rgb(0xb5d7ff);
-        style.visuals.selection.stroke = Stroke::new(1., BLUE);
+        style.visuals.selection.stroke = Stroke::new(1_f32, BLUE);
         style.visuals.override_text_color = Some(TEXT);
         style.visuals.widgets.inactive.weak_bg_fill = HOVER;
         style.visuals.widgets.inactive.bg_fill = HOVER;
@@ -295,7 +295,7 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
         p.hline(
             at.x - 11. ..=at.x + 11.,
             at.y - 5.5,
-            Stroke::new(1., rgb(0x99d5ff)),
+            Stroke::new(1_f32, rgb(0x99d5ff)),
         );
         return;
     }
@@ -324,7 +324,7 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
             xy(-11., -11.),
         ],
         color.gamma_multiply(0.15),
-        Stroke::new(1., color.gamma_multiply(0.45)),
+        Stroke::new(1_f32, color.gamma_multiply(0.45)),
     ));
     p.add(Shape::convex_polygon(
         vec![xy(4., -13.), xy(4., -6.), xy(11., -6.)],
@@ -343,7 +343,7 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
             p.hline(
                 at.x - 6. ..=at.x + if y == 5. { 2. } else { 6. },
                 at.y + y,
-                Stroke::new(1.6, color),
+                Stroke::new(1.6_f32, color),
             );
         }
     } else {

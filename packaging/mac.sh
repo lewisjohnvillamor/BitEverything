@@ -33,4 +33,4 @@ PLIST
 plutil -lint "$root/Info.plist"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
-ditto -c -k --keepParent "$bundle" "dist/$name-$version-macOS-$(uname -m).zip"
+ditto -c -k --keepParent "$bundle" "dist/$name-$version-macOS-$(lipo -archs "$root/MacOS/$name").zip"

@@ -151,7 +151,7 @@ impl App {
             });
         ui.horizontal(|ui| {
             Frame::new()
-                .stroke(Stroke::new(1., LINE))
+                .stroke(Stroke::new(1_f32, LINE))
                 .corner_radius(6)
                 .inner_margin(6)
                 .show(ui, |ui| {

@@ -14,7 +14,7 @@ impl App {
             (modified, w - 105., "Modified", Sort::Modified),
             (w - 105., w - 24., "Size", Sort::Size),
         ];
-        p.hline(left..=w - 24., 154., Stroke::new(1., LINE));
+        p.hline(left..=w - 24., 154., Stroke::new(1_f32, LINE));
         for (x, end, name, sort) in cols {
             let resp = ui
                 .interact(

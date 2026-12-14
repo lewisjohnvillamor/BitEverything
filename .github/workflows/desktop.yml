@@ -12,7 +12,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15, macos-15-intel]
+        include:
+          - os: ubuntu-24.04
+            arch: X64
+          - os: windows-latest
+            arch: X64
+          - os: macos-15-intel
+            arch: X64
+          - os: macos-15-intel
+            arch: ARM64
+    name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -24,8 +33,16 @@ jobs:
         run: cargo test --locked --no-default-features --test search
       - if: runner.os == 'Windows'
         run: ./packaging/windows.ps1
-      - if: runner.os != 'Windows'
+      - if: runner.os != 'Windows' && matrix.arch == 'X64'
         run: cargo build --locked --release
+      - if: matrix.arch == 'ARM64'
+        name: Cross-compile for Apple silicon
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          mkdir -p target/release
+          cp target/aarch64-apple-darwin/release/biteverything target/release/biteverything
+          lipo target/release/biteverything -verify_arch arm64
       - if: runner.os == 'macOS'
         run: bash packaging/mac.sh
       - if: runner.os == 'Linux'
@@ -35,6 +52,6 @@ jobs:
         run: cargo test --locked --release --bin biteverything -- --nocapture
       - uses: actions/upload-artifact@v4
         with:
-          name: BitEverything-${{ runner.os }}-${{ runner.arch }}
+          name: BitEverything-${{ runner.os }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
