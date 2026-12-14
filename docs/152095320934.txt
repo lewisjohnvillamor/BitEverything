@@ -1,0 +1,16 @@
+BitEverything (headless) launch + index 57.6 ms
+Working set after launch 7.79 MiB
+All five full result sets verified.
+atlas         7143 hits, median 5.870 ms, p95 7.001 ms
+invoice       7143 hits, median 5.298 ms, p95 7.070 ms
+04291            1 hits, median 0.737 ms, p95 0.760 ms
+.pdf         10000 hits, median 5.695 ms, p95 6.627 ms
+not-present      0 hits, median 0.637 ms, p95 0.670 ms
+Everything 1.4.1.1032 (SDK) launch + index 242.4 ms
+Working set after launch 20.99 MiB
+All five full result sets verified.
+atlas         7143 hits, median 3.705 ms, p95 3.874 ms
+invoice       7143 hits, median 3.629 ms, p95 3.926 ms
+04291            1 hits, median 2.337 ms, p95 2.555 ms
+.pdf         10000 hits, median 3.746 ms, p95 4.227 ms
+not-present      0 hits, median 2.084 ms, p95 2.203 ms

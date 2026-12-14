@@ -1,0 +1,73 @@
+# BitEverything
+
+Find a file by the part of its name you remember. Start typing, use the arrow keys to select a result, then press **Enter** to open it or **Shift + Enter** to show its folder.
+
+[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/benchmarks.md) · [MIT license](LICENSE)
+
+![BitEverything on Linux showing an example folder collection](docs/desktop.png)
+
+## Get the app
+
+This is a preview release. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+
+| Platform | Package | How to run |
+| --- | --- | --- |
+| Windows x64 | Portable ZIP | Extract it and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
+| macOS | Apple silicon or Intel app ZIP | Unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
+| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.1.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+
+The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
+
+## Find the right file
+
+The first launch scans your home directory in the background. Start searching while the counter updates. In **Settings**, change the locations, exclude bulky subfolders or include hidden items. To narrow a broad root to one subfolder, remove the root and add that subfolder. Removing a location leaves files untouched.
+
+| Type | Matches |
+| --- | --- |
+| `deck final` | Both words, in either order |
+| `"annual report" -draft` | The phrase without the word “draft” |
+| `ext:pdf,docx invoice` | An invoice in either file type |
+| `path:"Design Team" logo` | A name containing “logo” under a matching parent path |
+
+Search ignores case. Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location together to narrow the results. Hover for the complete path, or right-click for actions. On Linux, Show in folder opens the parent directory.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl/Cmd + K or F | Focus search and select the query |
+| ↑ / ↓ or Page Up / Down | Move through matches |
+| Enter / Shift + Enter | Open / show in folder |
+| Ctrl/Cmd + Shift + C | Copy the full path |
+| Esc | Clear the query, then the filters |
+| Ctrl/Cmd + R | Rebuild the index |
+| Ctrl/Cmd + comma | Open settings |
+| F1 | Search tips |
+
+## Privacy and tradeoffs
+
+- The app reads names, sizes and modification times. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
+- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index lives in memory and is rebuilt on launch. A mounted remote folder can generate filesystem traffic.
+- File notifications refresh affected directories. The status bar reports skipped items and limited monitoring. Use Refresh after reconnecting a drive, after permission changes, or when a filesystem drops events.
+- This is a directory walker. It does not read the NTFS master file table or USN journal. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
+- The scanner skips symlinks, Windows reparse points (including some cloud placeholders), non-UTF-8 filenames, special files and inaccessible items. Hidden entries are off by default. Some scripts may need additional font coverage. The app uses a light theme and requires a working OpenGL desktop.
+- File content search, cloud sync and paid integrations are outside this build. MCP and payment providers would be separate opt-in components.
+
+## Build from source
+
+Use Rust 1.91 or newer and the platform linker. On Windows use the MSVC toolchain with Visual Studio C++ Build Tools. On Mac install Xcode Command Line Tools. Linux needs a C toolchain, X11 or Wayland, OpenGL, xkbcommon, xdg-utils and a desktop portal for the native folder picker. A manual path field works without the picker.
+
+```sh
+git clone https://github.com/lewisjohnvillamor/BitEverything.git
+cd BitEverything
+cargo test --locked --all-targets
+cargo run --locked --release
+```
+
+For a distributable build, run `cargo build --locked --release` then `bash packaging/linux.sh` or `bash packaging/mac.sh`. On Windows run `./packaging/windows.ps1` in PowerShell with the Windows SDK installed. Packages go to `dist/`.
+
+The search engine can be built separately with `cargo build --locked --no-default-features --lib`. The [comparison harness](bench/compare.py) uses that same library.
+
+## Implementation
+
+The scanner groups names into immutable directory blocks. A search thread reads shared snapshots, skips blocks without required text and abandons superseded searches. For broad queries it counts all hits but orders only the first 2,000 initially. Scrolling requests larger pages. The desktop renders only visible rows and uses a steady caret to avoid idle redraws.
+
+Rust source is [MIT licensed](LICENSE). The bundled [Inter](https://github.com/rsms/inter) subsets use the [SIL Open Font License](assets/Inter-OFL.txt). Everything is a separate product by voidtools. Its executable and SDK are fetched only by the isolated Windows comparison job and are never distributed with BitEverything.
