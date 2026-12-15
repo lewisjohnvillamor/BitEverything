@@ -18,13 +18,16 @@ required-features = ["desktop"]
 
 [dependencies]
 eframe = { optional = true, version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-notify = "8.2"
 memchr = "2.7"
 directories = { optional = true, version = "6" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { optional = true, version = "1" }
 time = { optional = true, version = "0.3", features = ["local-offset"] }
 rfd = { optional = true, version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+# Linux reports changes through a system call of its own. See src/watch.rs.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify = "8.2"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { optional = true, version = "0.6" }

@@ -16,6 +16,15 @@ pub struct Change {
     pub id: u64,
     /// File reference of the folder holding its name.
     pub parent: u64,
+    /// What happened, as the bits Windows defines.
+    pub reason: u32,
+}
+
+impl Change {
+    /// Whether anything the index holds can differ after this record.
+    pub fn matters(&self) -> bool {
+        self.reason & NAMES != 0 || (self.reason & CLOSE != 0 && self.reason & CONTENT != 0)
+    }
 }
 
 // Reasons a record matters: a name appeared, vanished, moved or changed what
@@ -25,8 +34,8 @@ const NAMES: u32 = 0x100 | 0x200 | 0x1000 | 0x2000 | 0x1_0000 | 0x10_0000;
 const CONTENT: u32 = 0x1 | 0x2 | 0x4 | 0x8000;
 const CLOSE: u32 = 0x8000_0000;
 
-/// Split one journal read into the position to continue from and the records
-/// worth acting on. Malformed input ends the records early.
+/// Split one journal read into the position to continue from and its
+/// records. Malformed input ends the records early.
 pub fn decode(buffer: &[u8]) -> Option<(i64, impl Iterator<Item = Change> + '_)> {
     let (next, mut rest) = buffer.split_first_chunk::<8>()?;
     let records = std::iter::from_fn(move || {
@@ -47,15 +56,13 @@ pub fn decode(buffer: &[u8]) -> Option<(i64, impl Iterator<Item = Change> + '_)>
             else {
                 continue;
             };
-            let reason = reason as u32;
-            if reason & NAMES != 0 || (reason & CLOSE != 0 && reason & CONTENT != 0) {
-                return Some(Change {
-                    usn: usn as i64,
-                    time: time as i64,
-                    id,
-                    parent,
-                });
-            }
+            return Some(Change {
+                usn: usn as i64,
+                time: time as i64,
+                id,
+                parent,
+                reason: reason as u32,
+            });
         }
     });
     Some((i64::from_le_bytes(*next), records))
@@ -67,6 +74,8 @@ pub use live::Volume;
 #[cfg(windows)]
 mod live {
     use super::{CLOSE, Change, NAMES, decode};
+
+    const PAGE: i64 = 4096;
     use crate::{
         index::{Directory, Settings},
         mft,
@@ -97,10 +106,11 @@ mod live {
         buffer: &mut [u64],
         id: u64,
         from: i64,
+        mask: u32,
     ) -> io::Result<usize> {
         let input = READ_USN_JOURNAL_DATA_V1 {
             StartUsn: from,
-            ReasonMask: NAMES | CLOSE,
+            ReasonMask: mask,
             ReturnOnlyOnClose: 0,
             Timeout: 0,
             BytesToWaitFor: 0,
@@ -161,7 +171,8 @@ mod live {
                 for code in [FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, FSCTL_READ_USN_JOURNAL] {
                     for ranged in [true, false] {
                         (way.1, way.2) = (code, ranged);
-                        if read(&way, &mut buffer, state.UsnJournalID, state.NextUsn).is_ok() {
+                        let (id, next) = (state.UsnJournalID, state.NextUsn);
+                        if read(&way, &mut buffer, id, next, NAMES | CLOSE).is_ok() {
                             journal = Some(way);
                             break 'found;
                         }
@@ -192,28 +203,64 @@ mod live {
             })
         }
 
-        /// Pass on the records after `from`. Returns the position reached
-        /// and whether more may be waiting.
+        // One read of the journal: the position to continue from and the
+        // records from `from` on that carry any reason in `mask`.
+        fn records(
+            &mut self,
+            id: u64,
+            from: i64,
+            mask: u32,
+        ) -> io::Result<(i64, impl Iterator<Item = Change> + '_)> {
+            let way = self.journal.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+            let got = read(way, &mut self.buffer, id, from, mask)?.min(size_of_val(&*self.buffer));
+            // The buffer is initialised plain data at least `got` bytes long.
+            let bytes = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast(), got) };
+            Ok(decode(bytes).ok_or(io::ErrorKind::InvalidData)?)
+        }
+
+        /// Pass on the records after `from` that matter. Returns the position
+        /// reached and whether more may be waiting.
         pub fn changes(
             &mut self,
             id: u64,
             from: i64,
             each: impl FnMut(Change),
         ) -> io::Result<(i64, bool)> {
-            let way = self.journal.as_ref().ok_or(io::ErrorKind::Unsupported)?;
-            let got = read(way, &mut self.buffer, id, from)?.min(size_of_val(&*self.buffer));
-            // The buffer is initialised plain data at least `got` bytes long.
-            let bytes = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast(), got) };
-            let (next, records) = decode(bytes).ok_or(io::ErrorKind::InvalidData)?;
-            records.for_each(each);
+            let (next, records) = self.records(id, from, NAMES | CLOSE)?;
+            records.filter(Change::matters).for_each(each);
             Ok((next, next != from))
         }
 
-        /// Where the journal stood `ago`: the position of the first change
-        /// recorded since then.
+        /// Where the journal stood `ago`: a position at or shortly before the
+        /// first change recorded since then.
         pub fn since(&mut self, id: u64, ago: Duration) -> io::Result<i64> {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(ago);
             let time = (now.saturating_sub(ago).as_nanos() / 100) as i64 + EPOCH;
+            let state = self.state().ok_or(io::ErrorKind::NotFound)?;
+            let first = state.FirstUsn.max(state.LowestValidUsn);
+            // Records never cross the journal's 4096-byte pages, so every
+            // page starts with one, whose time can be read without the rest.
+            // Halve the span of pages until the first written since then is
+            // found.
+            let start = (first + PAGE - 1) / PAGE;
+            let (mut low, mut high) = (start, state.NextUsn / PAGE);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                let head = self.records(id, middle * PAGE, u32::MAX);
+                match head.ok().and_then(|(_, mut records)| records.next()) {
+                    Some(c) if c.usn == middle * PAGE && c.time >= time => high = middle,
+                    Some(c) if c.usn == middle * PAGE => low = middle + 1,
+                    // Not what a page should start with. Read the journal through.
+                    _ => return self.walked(id, time),
+                }
+            }
+            // The page before can end with records newer than its first.
+            Ok(if low > start { (low - 1) * PAGE } else { first })
+        }
+
+        // The position of the first change that matters recorded at or after
+        // `time`, found by reading every record.
+        fn walked(&mut self, id: u64, time: i64) -> io::Result<i64> {
             let mut from = 0;
             loop {
                 let mut first = None;
@@ -236,11 +283,12 @@ mod live {
             root: &Path,
             settings: &Settings,
             stop: &AtomicBool,
+            threads: usize,
         ) -> Option<(Vec<Directory>, usize)> {
             let id = stamp(root)?.id;
             // Reading beneath the filesystem is an administrator's right.
             let raw = open(&self.device, GENERIC_READ, 0).ok()?;
-            mft::survey(&raw, root, id, settings, stop).ok()
+            mft::survey(&raw, root, id, settings, stop, threads).ok()
         }
     }
 }
@@ -276,6 +324,7 @@ impl Volume {
         _: &std::path::Path,
         _: &crate::index::Settings,
         _: &std::sync::atomic::AtomicBool,
+        _: usize,
     ) -> Option<(Vec<crate::index::Directory>, usize)> {
         match *self {}
     }

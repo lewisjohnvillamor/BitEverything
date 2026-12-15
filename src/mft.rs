@@ -479,11 +479,12 @@ impl Table {
 /// Returns the folders, `root` and empty ones included, and the number of
 /// names skipped because they could not be represented.
 pub fn survey(
-    source: &impl Source,
+    source: &(impl Source + Sync),
     root: &Path,
     id: u64,
     settings: &Settings,
     stop: &AtomicBool,
+    threads: usize,
 ) -> io::Result<(Vec<Directory>, usize)> {
     let halt = || match stop.load(Ordering::Relaxed) {
         true => Err(io::ErrorKind::Interrupted),
@@ -525,14 +526,24 @@ pub fn survey(
         slots += span.end - span.record;
     }
 
-    let mut table = Table::default();
     // Whole clusters and whole records both divide a chunk.
-    let mut buffer = vec![0; CHUNK.max(cluster) as usize];
+    let chunk = CHUNK.max(cluster) as usize;
+    let mut pieces = vec![];
     for span in &spans {
         let mut number = span.record;
         while number < span.end {
+            let count = (span.end - number).min(chunk as u64 / record) as usize;
+            pieces.push((number, count));
+            number += count as u64;
+        }
+    }
+    // Each thread reads its own stretch of the table from start to end.
+    // Where a disk has no arm to move, the stretches are read side by side.
+    let read = |pieces: &[(u64, usize)]| -> io::Result<Table> {
+        let mut table = Table::default();
+        let mut buffer = vec![0; chunk];
+        for &(number, count) in pieces {
             halt()?;
-            let count = (span.end - number).min(buffer.len() as u64 / record) as usize;
             let bytes = count * size;
             let buf = &mut buffer[..bytes.next_multiple_of(cluster as usize)];
             map.read(source, number * record / cluster, buf)?;
@@ -542,12 +553,35 @@ pub fn survey(
             for (i, raw) in buf[..bytes].chunks_exact_mut(size).enumerate() {
                 table.add(raw, number as u32 + i as u32, slot + i);
             }
-            number += count as u64;
-            // A folder's names are stored twice over in a block of at most 4 GiB.
-            if table.text.len() > 1 << 30 || table.names.len() >= NONE as usize {
-                return Err(InvalidData.into());
-            }
         }
+        Ok(table)
+    };
+    let share = pieces.len().div_ceil(threads.max(1)).max(1);
+    let parts: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = pieces
+            .chunks(share)
+            .map(|mine| scope.spawn(|| read(mine)))
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    let mut table = Table::default();
+    for part in parts {
+        let part = part?;
+        // A folder's names are stored twice over in a block of at most 4 GiB.
+        if table.text.len() + part.text.len() > 1 << 30
+            || table.names.len() + part.names.len() >= NONE as usize
+        {
+            return Err(InvalidData.into());
+        }
+        let text = table.text.len() as u32;
+        table.nodes.try_reserve(part.nodes.len()).map_err(short)?;
+        table.nodes.extend(part.nodes);
+        table.names.extend(part.names.into_iter().map(|name| Name {
+            start: name.start + text,
+            ..name
+        }));
+        table.text.push_str(&part.text);
+        table.sizes.extend(part.sizes);
     }
 
     let Table {

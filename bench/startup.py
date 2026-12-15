@@ -76,8 +76,8 @@ def strace(log):
     return ["strace", "-f", "-c", "-o", log.name, "-e", "trace=" + ",".join(READS)]
 
 
-def bit(roots, home, label, expect, trace=False, saved=True, name="index.bin"):
-    cache = home / name
+def bit(roots, home, label, expect, trace=False, saved=True):
+    cache = home / "index.bin"
     before = cache.stat().st_mtime_ns if cache.exists() else None
     command = [str(PROBE), str(cache)] + [str(root) for root in roots]
     log = tempfile.NamedTemporaryFile("r", suffix=".strace") if trace else None
@@ -103,9 +103,9 @@ def bit(roots, home, label, expect, trace=False, saved=True, name="index.bin"):
     proc.wait(timeout=60)
     shown = re.search(r"saved index shown after ([\d.]+) ms", proc.stderr.read())
     first = f"saved results after {float(shown[1]):.0f} ms, " if shown else ""
-    print(f"{label:28} {first}exact after {settled:.0f} ms, {count} entries{memory}")
+    print(f"{label:36} {first}exact after {settled:.0f} ms, {count} entries{memory}")
     if trace:
-        print(" " * 29 + calls(log))
+        print(" " * 37 + calls(log))
     if found != expect:
         raise AssertionError(f"{label}: found {found}, the disk holds {expect}")
 
@@ -118,9 +118,9 @@ def plocate(root, home, label, trace=False):
     start = time.perf_counter()
     sp.run((strace(log) if trace else []) + command, check=True)
     elapsed = (time.perf_counter() - start) * 1000
-    print(f"{label:28} {elapsed:.0f} ms, database {db.stat().st_size / 2**20:.2f} MiB")
+    print(f"{label:36} {elapsed:.0f} ms, database {db.stat().st_size / 2**20:.2f} MiB")
     if trace:
-        print(" " * 29 + calls(log))
+        print(" " * 37 + calls(log))
 
 
 def flush():
@@ -185,7 +185,7 @@ class Everything:
             exact = (time.perf_counter() - start) * 1000
             if found != expect:
                 raise AssertionError(f"{label}: Everything found {found}, the disk holds {expect}")
-            print(f"{label:28} database ready after {loaded:.0f} ms, exact after {exact:.0f} ms, "
+            print(f"{label:36} database ready after {loaded:.0f} ms, exact after {exact:.0f} ms, "
                   f"{cls.count('')} entries, {rss(proc):.0f} MiB in use")
         finally:
             # Leaving by request is what writes its database.
@@ -210,35 +210,41 @@ if __name__ == "__main__":
         time.sleep(3)
         trace = not WIN and shutil.which("strace") is not None
         cold = not WIN and flush()
-        print(f"\nBitEverything indexing {', '.join(map(str, roots))}"
+        print(f"\nIndexing {', '.join(map(str, roots))}"
               f"{', disk cache emptied before each launch' if cold else ''}")
-        bit(roots, home, "first index", truth(root))
-        cold and flush()
-        bit(roots, home, "relaunch, nothing changed", truth(root), saved=False)
-        if trace:
-            (home / "index.bin").unlink()
-            bit(roots, home, "first index, traced", truth(root), trace=True)
-            bit(roots, home, "relaunch, traced", truth(root), trace=True, saved=False)
-        change(root, 0)
-        cold and flush()
-        bit(roots, home, "relaunch after changes", truth(root))
-        print(f"saved index {(home / 'index.bin').stat().st_size / 2**20:.2f} MiB")
-        for volume in roots if len(roots) > 1 else []:
-            expect = truth(root) if root.drive == volume[:2] else dict.fromkeys(KINDS, 0)
-            bit([volume], home, f"first index, {volume} alone", expect, name=volume[0] + ".bin")
         if WIN:
-            print("\nEverything 1.4.1.1032 indexing the same volumes")
+            # Whoever reads a volume's file table first leaves it in the
+            # machine's cache for the other, so each goes first once.
             Everything.prepare(home)
-            Everything.run(home, "first index", truth(root))
-            Everything.run(home, "relaunch, nothing changed", truth(root))
-            change(root, 1)
-            Everything.run(home, "relaunch after changes", truth(root))
-            print(f"database {(home / 'Everything.db').stat().st_size / 2**20:.2f} MiB")
-        elif shutil.which("plocate"):
-            print("\nplocate updatedb, the same folder")
+            for turn in ["first index", "first index, repeated"]:
+                for saved in ["index.bin", "Everything.db"]:
+                    (home / saved).unlink(missing_ok=True)
+                bit(roots, home, "BitEverything " + turn, truth(root))
+                Everything.run(home, "Everything " + turn, truth(root))
+            bit(roots, home, "BitEverything relaunch", truth(root), saved=False)
+            Everything.run(home, "Everything relaunch", truth(root))
+            change(root, 0)
+            bit(roots, home, "BitEverything after changes", truth(root))
+            Everything.run(home, "Everything after changes", truth(root))
+            for name, saved in [("BitEverything", "index.bin"), ("Everything", "Everything.db")]:
+                print(f"{name} keeps {(home / saved).stat().st_size / 2**20:.2f} MiB on disk")
+        else:
+            bit(roots, home, "first index", truth(root))
             cold and flush()
-            plocate(root, home, "first database")
-            cold and flush()
-            plocate(root, home, "update, nothing changed")
+            bit(roots, home, "relaunch, nothing changed", truth(root), saved=False)
             if trace:
-                plocate(root, home, "update, traced", trace=True)
+                (home / "index.bin").unlink()
+                bit(roots, home, "first index, traced", truth(root), trace=True)
+                bit(roots, home, "relaunch, traced", truth(root), trace=True, saved=False)
+            change(root, 0)
+            cold and flush()
+            bit(roots, home, "relaunch after changes", truth(root))
+            print(f"saved index {(home / 'index.bin').stat().st_size / 2**20:.2f} MiB")
+            if shutil.which("plocate"):
+                print("\nplocate updatedb, the same folder")
+                cold and flush()
+                plocate(root, home, "first database")
+                cold and flush()
+                plocate(root, home, "update, nothing changed")
+                if trace:
+                    plocate(root, home, "update, traced", trace=True)

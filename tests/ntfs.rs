@@ -14,6 +14,8 @@ use std::{
 };
 
 const CLUSTER: usize = 4096;
+// More threads than the crafted table has pieces, and fewer than the real one.
+const THREADS: usize = 3;
 // The table lies in two pieces with a hole between them, the second piece
 // nearer the start of the volume than the first.
 const FIRST: usize = 80;
@@ -516,7 +518,14 @@ fn survey(
     settings: &Settings,
 ) -> io::Result<(Listing, Vec<String>, usize)> {
     let root = Path::new("/volume");
-    let (dirs, skipped) = mft::survey(&Memory(bytes), root, id, settings, &AtomicBool::new(false))?;
+    let (dirs, skipped) = mft::survey(
+        &Memory(bytes),
+        root,
+        id,
+        settings,
+        &AtomicBool::new(false),
+        THREADS,
+    )?;
     let (all, folders) = flatten(&dirs, root);
     Ok((all, folders, skipped))
 }
@@ -593,6 +602,7 @@ fn any_folder_can_be_the_root() {
         at(16, 1),
         &settings(false, &[]),
         &AtomicBool::new(false),
+        THREADS,
     )
     .unwrap();
     let (all, folders) = flatten(&dirs, root);
@@ -616,6 +626,7 @@ fn a_stopped_or_impossible_read_is_an_error() {
         ROOT,
         &settings(false, &[]),
         &AtomicBool::new(true),
+        THREADS,
     );
     assert_eq!(stopped.err().unwrap().kind(), io::ErrorKind::Interrupted);
     let invalid = |change: &dyn Fn(&mut Vec<u8>)| {
@@ -686,6 +697,7 @@ fn damage_never_panics_or_hangs() {
                 ROOT,
                 &none,
                 &AtomicBool::new(false),
+                THREADS,
             ) {
                 for dir in &dirs {
                     assert!(dir.path.starts_with("/volume"));
@@ -733,9 +745,10 @@ type Changes = Vec<(u64, u64, i64, i64)>;
 
 fn decoded(buffer: &[u8]) -> Option<(i64, Changes)> {
     let (next, records) = ntfs::decode(buffer)?;
+    let kept = records.filter(ntfs::Change::matters);
     Some((
         next,
-        records.map(|c| (c.id, c.parent, c.usn, c.time)).collect(),
+        kept.map(|c| (c.id, c.parent, c.usn, c.time)).collect(),
     ))
 }
 
@@ -814,7 +827,7 @@ fn journal_records_reduce_to_the_folders_they_touch() {
         }
         bytes.truncate(random.below(bytes.len() + 1));
         if let Some((_, records)) = ntfs::decode(&bytes) {
-            assert!(records.count() <= cases.len());
+            assert!(records.count() <= bytes.len() / 8);
         }
     }
 }
@@ -851,6 +864,7 @@ fn a_raw_read_matches_the_mounted_view_of_a_real_volume() {
             ROOT,
             &settings(hidden, &[]),
             &AtomicBool::new(false),
+            THREADS,
         )
         .unwrap();
         let took = started.elapsed();
@@ -901,13 +915,16 @@ fn a_live_volume_reports_its_changes_and_its_file_table() {
     assert!(volume.holds(id, next));
     assert!(!volume.holds(id ^ 1, next));
     assert!(!volume.holds(id, next + (1 << 40)));
-    // A journal position from five minutes back lies at or before the present one.
+    // A journal position from the past lies at or before the present one,
+    // and further back the longer ago it was.
     let started = std::time::Instant::now();
-    assert!(volume.since(id, Duration::from_secs(300)).unwrap() <= next);
+    let recent = volume.since(id, Duration::from_secs(300)).unwrap();
+    let took = started.elapsed();
+    let older = volume.since(id, Duration::from_secs(86_400)).unwrap();
     eprintln!(
-        "journal searched back five minutes in {:.3?}",
-        started.elapsed()
+        "journal held position {older} a day ago and {recent} five minutes ago, found in {took:.3?}"
     );
+    assert!(older <= recent && recent <= next);
 
     fs::write(tmp.join("watched/new.txt"), b"new").unwrap();
     fs::rename(tmp.join("watched/new.txt"), tmp.join("watched/renamed.txt")).unwrap();
@@ -940,7 +957,12 @@ fn a_live_volume_reports_its_changes_and_its_file_table() {
     let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\drivers");
     let table = ntfs::Volume::open(&root).and_then(|v| {
         let started = std::time::Instant::now();
-        let read = v.survey(&root, &settings(true, &[]), &AtomicBool::new(false));
+        let read = v.survey(
+            &root,
+            &settings(true, &[]),
+            &AtomicBool::new(false),
+            THREADS,
+        );
         eprintln!(
             "file table: {:?} in {:.3?}",
             read.as_ref().map(|r| r.0.len()),
