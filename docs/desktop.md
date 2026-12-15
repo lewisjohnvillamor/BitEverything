@@ -1,5 +1,7 @@
 # Desktop preview 0.5.0
 
+![Dark theme with saved queries](dark.png)
+
 Settings offers two independent opt-ins for sign-in startup and a disk cache. The cache contains plaintext filenames, parent folders, sizes and timestamps in the user cache directory under BitEverything. The app creates private directories and files on Unix. Turn caching off and save to remove the snapshot. Saved searches store the query string in preferences.json. Click a saved search and choose Unsave search to remove it.
 
 The application memory-maps a versioned snapshot at launch, checks the settings and checksum, then decodes it into directory blocks. Writers publish by atomic rename. While indexing, cached names can be stale. A new complete scan replaces the snapshot and live updates can checkpoint at most once per five minutes. A crash can lose recent changes. Refresh bypasses cached results. Network storage and offline volumes can delay reconciliation.

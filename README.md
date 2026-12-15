@@ -2,7 +2,7 @@
 
 Find a file by the part of its name you remember. Start typing, use the arrow keys to select a result, then press **Enter** to open it or **Shift + Enter** to show its folder.
 
-[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/optimizations.md) · [MIT license](LICENSE)
+[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/performance-0.5.md) · [MIT license](LICENSE)
 
 ![BitEverything on Linux showing an example folder collection](docs/desktop.png)
 
@@ -19,6 +19,8 @@ This is a preview release. Open the latest successful **Desktop builds** run and
 The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
 
 ## New in 0.5.0
+
+![Quick search with two invoice results](docs/quick.png)
 
 Press **Ctrl + Shift + Space** to bring up quick search from another app on Windows, macOS or X11. Customize or disable the shortcut in Settings. On Wayland bind `biteverything --quick` in your compositor. Ctrl/Cmd + J switches layouts. Escape minimizes quick search.
 
