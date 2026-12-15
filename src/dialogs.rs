@@ -239,11 +239,13 @@ impl App {
             let mut remove = None;
             for (i, path) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [345., 24.],
-                        Label::new(path.display().to_string()).truncate(),
-                    )
-                    .on_hover_text(path.display().to_string());
+                    // A path as short as a drive's starts at the left like the rest.
+                    let row = Layout::left_to_right(Align::Center);
+                    ui.allocate_ui_with_layout(vec2(345., 24.), row, |ui| {
+                        ui.add(Label::new(path.display().to_string()).truncate())
+                            .on_hover_text(path.display().to_string());
+                        ui.allocate_space(ui.available_size());
+                    });
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -257,11 +259,11 @@ impl App {
             }
             // Whole drives not yet covered by a location, one click each.
             let mut drive = None;
-            let covered = |d: &&PathBuf| !self.draft.roots.iter().any(|root| d.starts_with(root));
-            if !exclude && self.drives.iter().any(|d| covered(&d)) {
+            let open = |d: &&PathBuf| !self.draft.roots.iter().any(|root| d.starts_with(root));
+            if !exclude && self.drives.iter().any(|d| open(&d)) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Add a drive").size(13.).color(MUTED));
-                    for d in self.drives.iter().filter(covered) {
+                    for d in self.drives.iter().filter(open) {
                         if ui.small_button(d.display().to_string()).clicked() {
                             drive = Some(d.clone());
                         }
