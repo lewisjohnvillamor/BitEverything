@@ -151,6 +151,8 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
         "gone/inner",
         "swap/inner/deep",
         "swap-next/inner/deep",
+        "left/in/low",
+        "right/in/low",
     ] {
         fs::create_dir_all(root.join(folder)).unwrap();
     }
@@ -167,6 +169,10 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
         "swap/inner/deep/older.txt",
         "swap-next/inner/new.txt",
         "swap-next/inner/deep/newer.txt",
+        "left/in/l.txt",
+        "left/in/low/ll.txt",
+        "right/in/r.txt",
+        "right/in/low/rr.txt",
     ] {
         fs::write(root.join(file), b"12345").unwrap();
     }
@@ -184,8 +190,14 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
 
     // Everything a closed app can miss: new, deleted and renamed names, a
     // whole new subtree, a removed subtree, one folder taking the name and
-    // place of another, and a file rewritten in place, which leaves its
-    // folder's time untouched.
+    // place of another, two folders trading places, and a file rewritten
+    // in place, which leaves its folder's time untouched.
+    let exchange = || {
+        fs::rename(root.join("left"), root.join("between")).unwrap();
+        fs::rename(root.join("right"), root.join("left")).unwrap();
+        fs::rename(root.join("between"), root.join("right")).unwrap();
+    };
+    exchange();
     fs::rename(root.join("swap"), root.join("swap-old")).unwrap();
     fs::rename(root.join("swap-next"), root.join("swap")).unwrap();
     fs::write(root.join("a/new.txt"), b"new").unwrap();
@@ -240,10 +252,13 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
     fs::write(root.join("a/deep/deeper/live.txt"), b"live").unwrap();
     fs::rename(root.join("swap"), root.join("swap-next")).unwrap();
     fs::rename(root.join("swap-old"), root.join("swap")).unwrap();
+    exchange();
     let mut live = BTreeMap::new();
     disk(&root, &root, &mut live);
     second.until(|s| listing(s, &root) == live);
     second.finish();
+    // What changed since the last write is written as the engine stops.
+    assert!(kept(&cache).contains(&"live.txt".to_owned()));
 }
 
 #[test]
@@ -398,6 +413,18 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     fs::rename(&parked, &away).unwrap();
     let (first, back) = launch(&config, false);
     assert!(first.restored && has(&first, "travels.txt") && has(&back, "travels.txt"));
+
+    // The same while the app runs: gone within moments of being unplugged,
+    // and back, with what changed meanwhile, without a restart.
+    let engine = Engine::start(&config, &cache);
+    engine.until(|s| !s.scanning && has(s, "travels.txt"));
+    fs::rename(&away, &parked).unwrap();
+    engine.until(|s| has(s, "stays.txt") && !has(s, "travels.txt"));
+    fs::write(parked.join("inner/arrived.txt"), b"3").unwrap();
+    fs::rename(&parked, &away).unwrap();
+    engine.until(|s| has(s, "travels.txt") && has(s, "arrived.txt"));
+    engine.finish();
+    fs::remove_file(away.join("inner/arrived.txt")).unwrap();
 
     // A location taken out of the settings leaves the file as well.
     config.roots.pop();

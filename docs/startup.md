@@ -70,7 +70,7 @@ On a four-core virtual machine with one million files in 62,500 folders the firs
 
 **The NTFS change journal.** Windows records every change on an NTFS volume in a journal. The saved file holds the position the index was exact for. On launch the records since then name the folders that changed, and only those are listed again. If the journal no longer reaches back that far, or was replaced, the launch falls back to the next method. A journal knows only what Windows wrote, and another system that mounts the volume keeps none. So on drives without moving parts every folder's time is still compared afterwards, in the background at half speed, and such changes surface as well.
 
-**Folder times.** Elsewhere, each saved folder is asked for the time its list of names last changed, and is read again only if that differs from the saved one. The time used is the later of the modification time and the change time, since a program can set the first back, as unpacking an archive does. A folder whose time was within two seconds of the moment it was read is never trusted, because a later change could carry the same time. This is only done on filesystems known to keep those times: ext2/3/4, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs and overlay, Linux's own FAT, exFAT and NTFS drivers, APFS and HFS+, and NTFS and ReFS on Windows. Network shares and anything unrecognised are read in full.
+**Folder times.** Elsewhere, each saved folder is asked for the time its list of names last changed, and is read again only if that differs from the saved one. The time used is the later of the modification time and the change time, since a program can set the first back, as unpacking an archive does. A folder whose time was within two seconds of the moment it was read is never trusted, because a later change could carry the same time. This is only done on filesystems known to keep those times: ext2/3/4, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs and overlay, Linux's own NTFS driver, APFS and HFS+, and NTFS and ReFS on Windows. FAT, exFAT, network shares and anything unrecognised are read in full. What a kernel makes up as it is asked, such as `/proc` and `/sys`, is not indexed at all.
 
 **A background pass.** A folder's time does not move when a file inside is rewritten in place. So after the names are settled, every folder that came from the file is read again at half speed. Until that pass reaches a file, its size and date may be those of the last run. The journal path needs no such pass.
 
@@ -78,7 +78,9 @@ On a four-core virtual machine with one million files in 62,500 folders the firs
 
 **Disk order.** Folders waiting to be read are served in ascending order of their place in the inode or file table, turning back only at the end, as a lift serves floors. Within a folder on Unix, files are looked up in inode order. A mechanical disk then sweeps across once instead of seeking between folders in the order they were found. Two volumes on one mechanical disk take turns. On drives without moving parts, where order does not matter, folders are read on several threads. A disk is taken to be mechanical when it says it seeks or will not say, unless it is flash by its nature or a virtual machine's disk that accepts discards.
 
-**Drives that come and go.** A location that is not there at launch, such as an unplugged drive, keeps its saved folders in the file. When it returns it is searchable at once and checked like any other. A location removed in Settings is removed from the file at the next launch.
+**Drives that come and go.** A location that is not there, such as an unplugged drive or a mount point left empty, keeps its saved folders in the file. Each location is looked at every five seconds while the app is idle, so a drive that returns is searchable moments later, from what was saved, and is then checked like any other. A location removed in Settings is removed from the file at the next launch.
+
+**Writing the file.** The file is written when the first scan settles, when a new journal position has been proven, every thirty minutes otherwise, and once more when the app closes if anything changed since.
 
 **Linux change reports.** While running on Linux the app now takes change reports straight from the kernel. The library used before spent about 40 microseconds per folder registering a watch, which was most of a relaunch. It remains in use on macOS and Windows, where one watch covers a whole tree.
 
@@ -88,7 +90,7 @@ On a four-core virtual machine with one million files in 62,500 folders the firs
 - A real NTFS image made by `mkntfs` and filled through a filesystem driver, read raw and compared entry for entry with that driver's listing. [bench/ntfs-image.sh](../bench/ntfs-image.sh).
 - On Windows, the live journal and file table of the system volume, with the table's view of `System32\drivers` compared with a normal listing, as an administrator and as a standard user.
 - Thousands of randomly damaged file tables, journal buffers and saved index files. None may panic, hang or yield a name that cannot be used.
-- Restarts after every kind of change made while closed, changed settings, damaged files, an unplugged location, and one folder replacing another under the same name. [tests/persist.rs](../tests/persist.rs).
+- Restarts after every kind of change made while closed, changed settings, damaged files, a location unplugged and returned both between launches and during one, one folder replacing another under the same name, and two folders trading places. [tests/persist.rs](../tests/persist.rs).
 
 These run on Linux, macOS and Windows in the [desktop workflow](../.github/workflows/desktop.yml).
 
@@ -102,8 +104,7 @@ These run on Linux, macOS and Windows in the [desktop workflow](../.github/workf
 - A drive-managed shingled hard disk in a virtual machine, or one presented over SAS that accepts discards, would be read on several threads.
 - Sizes and dates of files held open come from the folder's own copy, which Windows refreshes when the file is closed.
 - Several locations on one NTFS volume are each read from the file table separately.
-- ReFS, FAT and exFAT volumes on Windows are indexed by visiting folders, and FAT and exFAT are read in full at each launch, since Windows does not keep their folder times.
-- A location that returns while the app is running is picked up at the next launch or Refresh.
+- ReFS, FAT and exFAT volumes are indexed by visiting folders, and FAT and exFAT are read in full at each launch on every system, since their folder times are not kept reliably.
 
 ## Reproduce
 

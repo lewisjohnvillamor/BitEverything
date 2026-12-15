@@ -17,7 +17,7 @@ use eframe::egui::*;
 use platform::number;
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use worker::Worker;
@@ -60,7 +60,8 @@ struct App {
     input: String,
     dialog: Option<Dialog>,
     error: String,
-    drives: Vec<PathBuf>,
+    // Filled in from another thread each time Settings opens.
+    drives: Arc<Mutex<Vec<PathBuf>>>,
     brand: TextureHandle,
     locations: Vec<(String, Icon, PathBuf)>,
     worker: Worker,
@@ -120,8 +121,17 @@ impl App {
         tray::install(cc);
         let (config, message) = platform::load();
         let query = Query::default();
-        let cache = platform::cache(&config, false);
-        let worker = Worker::new(ctx.clone(), config.clone(), cache, query.clone());
+        // Settings that could not be read are not grounds to rewrite the
+        // saved index for no locations at all.
+        let cache = message.is_none().then(platform::cache).flatten();
+        let worker = Worker::new(
+            ctx.clone(),
+            config.clone(),
+            cache,
+            false,
+            query.clone(),
+            None,
+        );
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -138,7 +148,7 @@ impl App {
             dialog: None,
             input: String::new(),
             error: String::new(),
-            drives: vec![],
+            drives: Arc::default(),
             brand,
             worker,
             query,
@@ -164,10 +174,11 @@ impl App {
             self.query.scope = None;
         }
         self.query.limit = PAGE;
-        // Stop the previous indexer before its saved index is reused or removed.
-        self.worker.stop();
-        let cache = platform::cache(&self.config, fresh);
-        self.worker = Worker::new(ctx.clone(), self.config.clone(), cache, self.query.clone());
+        // The new indexer waits for the previous one before it reuses or
+        // removes the saved index.
+        let before = self.worker.stop();
+        let (config, query) = (self.config.clone(), self.query.clone());
+        self.worker = Worker::new(ctx.clone(), config, platform::cache(), fresh, query, before);
         self.results = Results::default();
         self.selected = 0;
         self.scroll = Some(0.);
@@ -258,7 +269,7 @@ impl App {
             self.restart(ctx, true)
         }
         if key(cmd, Key::Comma) {
-            self.settings();
+            self.settings(ctx);
         }
         if key(Modifiers::NONE, Key::F1) {
             self.dialog = Some(Dialog::Help)
@@ -351,7 +362,7 @@ impl App {
             )
             .clicked()
             {
-                self.settings();
+                self.settings(ui.ctx());
             }
             for (i, (name, icon, path)) in self.locations.iter().enumerate() {
                 if nav_button(
@@ -375,7 +386,7 @@ impl App {
         });
         p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1_f32, LINE));
         if nav_button(ui, h - 48., "Settings", Icon::Settings, false).clicked() {
-            self.settings();
+            self.settings(ui.ctx());
         }
     }
 
@@ -679,6 +690,9 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.worker.finish();
+    }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll();
         let prev = self.query.clone();

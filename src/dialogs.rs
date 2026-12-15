@@ -1,9 +1,13 @@
 use super::*;
 
 impl App {
-    pub(super) fn settings(&mut self) {
+    pub(super) fn settings(&mut self, ctx: &Context) {
         self.draft = self.config.clone();
-        self.drives = platform::drives();
+        let (drives, ctx) = (self.drives.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            *drives.lock().unwrap() = platform::drives();
+            ctx.request_repaint();
+        });
         self.error.clear();
         self.input.clear();
         self.dialog = Some(Dialog::Settings);
@@ -259,11 +263,12 @@ impl App {
             }
             // Whole drives not yet covered by a location, one click each.
             let mut drive = None;
+            let drives = self.drives.lock().unwrap().clone();
             let open = |d: &&PathBuf| !self.draft.roots.iter().any(|root| d.starts_with(root));
-            if !exclude && self.drives.iter().any(|d| open(&d)) {
+            if !exclude && drives.iter().any(|d| open(&d)) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Add a drive").size(13.).color(MUTED));
-                    for d in self.drives.iter().filter(open) {
+                    for d in drives.iter().filter(open) {
                         if ui.small_button(d.display().to_string()).clicked() {
                             drive = Some(d.clone());
                         }

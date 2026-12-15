@@ -21,17 +21,14 @@ fn config() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("No settings directory available"))
 }
 
-/// Where the index is kept between launches. `fresh` discards the saved
-/// copy first, as does turning the option off.
-pub fn cache(settings: &Settings, fresh: bool) -> Option<PathBuf> {
-    let path = project()?.cache_dir().join("index.bin");
-    if fresh || !settings.persist {
-        biteverything::store::clear(&path, true);
-    }
-    settings.persist.then_some(path)
+/// Where the index is kept between launches.
+pub fn cache() -> Option<PathBuf> {
+    Some(project()?.cache_dir().join("index.bin"))
 }
 
-/// Other disks and volumes a person may want to search, for one-click adding.
+/// Other disks and volumes a person may want to search, for one-click
+/// adding. A dead network mount can take long to say what it is, so this
+/// is asked away from the window.
 pub fn drives() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -55,7 +52,7 @@ pub fn drives() -> Vec<PathBuf> {
         }
         // A volume is a folder on a different device than the one holding it.
         let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
-        let mut found = vec![PathBuf::from("/")];
+        let mut found = vec![];
         for place in places {
             let inside = device(&place);
             for item in fs::read_dir(&place).into_iter().flatten().flatten() {

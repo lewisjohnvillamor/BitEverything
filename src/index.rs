@@ -375,6 +375,8 @@ const PROGRESS: Duration = Duration::from_millis(400);
 // Longer than Windows keeps a changed file record in memory before writing it.
 const LAG: Duration = Duration::from_secs(300);
 const PATIENCE: Duration = Duration::from_secs(3);
+// How often an idle index looks whether its locations are where they were.
+const LOOK: Duration = Duration::from_secs(5);
 
 // Folders waiting to be read. They are taken in the order they lie on the
 // disk, turning back only at the end, as a lift serves floors. A mechanical
@@ -410,28 +412,33 @@ struct Tree {
     // reports changes that way.
     ids: Option<HashMap<u64, Arc<Path>, Keyed>>,
     // Whether a filesystem keeps folder times current, asked once each.
-    dated: Mutex<HashMap<u64, bool>>,
+    // None for one that is not to be indexed at all.
+    dated: Mutex<HashMap<u64, Option<bool>>>,
     // Folders that could not be read, each counted as skipped once however
     // often it is tried again.
     closed: HashSet<Arc<Path>>,
 }
 
 impl Tree {
-    fn insert(&mut self, dir: Arc<Directory>) {
+    // Returns the path a folder has left when it turns up at a new one.
+    // What is held there describes nothing any more, and whatever sits
+    // there now has yet to be read.
+    fn insert(&mut self, dir: Arc<Directory>) -> Option<Arc<Path>> {
+        let mut left = None;
         if let Some(ids) = &mut self.ids
             && let Some(was) = ids.insert(dir.id, dir.path.clone())
             && was != dir.path
             && self.dirs.get(&was).is_some_and(|d| d.id == dir.id)
         {
-            // The folder has moved here. What is held under its old name
-            // describes nothing any more.
             self.remove(&was);
+            left = Some(was);
         }
         if let Some(old) = self.dirs.insert(dir.path.clone(), dir.clone())
             && old.id != dir.id
         {
             self.forget(&old);
         }
+        left
     }
     fn forget(&mut self, dir: &Directory) {
         if let Some(ids) = &mut self.ids
@@ -484,10 +491,12 @@ impl Tree {
                 return self.remove(&path);
             }
         };
-        self.watch_failed |= watch == Some(false);
         self.skipped += skipped;
         match read {
             Ok((dir, ids)) => {
+                // A folder that cannot be listed cannot be watched either,
+                // and says nothing about watching the rest.
+                self.watch_failed |= watch == Some(false);
                 if !self.closed.is_empty() {
                     self.closed.remove(&path);
                 }
@@ -522,14 +531,17 @@ impl Tree {
                     previous.fresh.store(true, Ordering::Relaxed);
                     return false;
                 }
-                self.insert(Arc::new(dir));
+                if let Some(left) = self.insert(Arc::new(dir)) {
+                    pending.push(0, left.to_path_buf());
+                }
                 true
             }
             Err(e) => {
                 self.skipped += usize::from(self.closed.insert(path.clone()));
-                // A folder that is there but may not be listed keeps what
-                // was known of it. A file table can know more than a listing.
-                if e.kind() == io::ErrorKind::PermissionDenied && old.is_some() {
+                // On Windows a folder that is there but may not be listed
+                // keeps what was known of it. The file table can know more
+                // than a listing is allowed to.
+                if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied && old.is_some() {
                     return false;
                 }
                 self.remove(&path)
@@ -577,16 +589,22 @@ fn load(
     let Some(stamp) = system::stamp(path).filter(|_| settings.allows(path)) else {
         return (watch, Loaded::Gone);
     };
-    let dated = |volume| {
+    let dated = {
         let mut known = tree.dated.lock().unwrap();
-        *known.entry(volume).or_insert_with(|| system::dated(path))
+        *known
+            .entry(stamp.volume)
+            .or_insert_with(|| system::dated(path))
+    };
+    // What a kernel makes up as it is asked is not for indexing.
+    let Some(dated) = dated else {
+        return (watch, Loaded::Gone);
     };
     if sweep
         && let Some(old) = old
         && old.stamp != 0
         && old.stamp == stamp.time
         && old.id == stamp.id
-        && dated(stamp.volume)
+        && dated
     {
         return (watch, Loaded::Kept);
     }
@@ -760,7 +778,14 @@ impl Shard<'_> {
             let had = old.is_some();
             if self.roots.iter().any(|root| **root == *path) {
                 match &loaded {
+                    // Gone, or an empty folder where another was, as a
+                    // mount point is once its volume has been taken away.
                     Loaded::Gone if had => self.retire(&path),
+                    Loaded::Read(Ok((dir, _)), _) if dir.entries.is_empty() => {
+                        if old.as_ref().is_some_and(|old| old.id != dir.id) {
+                            self.retire(&path);
+                        }
+                    }
                     Loaded::Read(Ok(_), _) => {
                         self.dormant.retain(|d| !d.path.starts_with(&path));
                         self.kept.retain(|c| *c.root != *path);
@@ -791,6 +816,36 @@ impl Shard<'_> {
             // A location that has gone away is no failure to watch.
             if let Some((path, _)) = self.tree.dirs.get_key_value(root.as_path()) {
                 self.tree.watch_failed |= !watcher.watch(path) && path.exists();
+            }
+        }
+    }
+
+    // Locations come and go without a word: a drive is unplugged or comes
+    // back, a folder above one is renamed. Compare each with what is held.
+    fn look(&mut self) {
+        for root in self.roots {
+            let now = system::stamp(root).map(|s| s.id);
+            if now == self.tree.dirs.get(root.as_path()).map(|d| d.id) {
+                continue;
+            }
+            let parked = self.dormant.iter().find(|d| *d.path == **root);
+            if now.is_some() && now == parked.map(|d| d.id) {
+                // Back as it was known. Take up what was set aside for it,
+                // and check that against the disk.
+                self.tree.remove(root);
+                let (back, rest) = std::mem::take(&mut self.dormant)
+                    .into_iter()
+                    .partition(|d| d.path.starts_with(root));
+                self.dormant = rest;
+                for dir in back {
+                    self.tree.insert(dir);
+                }
+                self.kept.retain(|c| c.root != *root);
+                self.restored = true;
+                self.distrust();
+                self.guard();
+            } else if !self.pending.waiting.values().any(|p| p == root) {
+                self.pending.push(0, root.clone());
             }
         }
     }
@@ -946,9 +1001,22 @@ fn shard<F: Fn(Arc<Snapshot>)>(
 
     // The file lists each folder after the one that holds it. A folder
     // whose parent is missing has nothing leading to it and is dropped.
+    // A location is absent when it is not there, or when an empty folder
+    // sits where another was saved, as a mount point does once its volume
+    // has been taken away. What was saved is then kept for its return.
     let absent: Vec<_> = roots
         .iter()
-        .filter(|r| system::stamp(r).is_none())
+        .filter(|root| {
+            let was = saved
+                .iter()
+                .find(|d| d.path.as_os_str() == root.as_os_str());
+            let empty = || fs::read_dir(root).is_ok_and(|mut list| list.next().is_none());
+            match (system::stamp(root), was) {
+                (None, _) => true,
+                (Some(now), Some(was)) => now.id != was.id && empty(),
+                _ => false,
+            }
+        })
         .collect();
     s.kept = cursors
         .iter()
@@ -960,13 +1028,15 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             s.dormant.push(Arc::new(dir));
             continue;
         }
-        let parent = dir.path.parent();
-        if roots
+        let held = roots
             .iter()
             .any(|root| root.as_os_str() == dir.path.as_os_str())
-            || parent.is_some_and(|p| s.tree.dirs.contains_key(p))
-        {
-            s.tree.insert(Arc::new(dir));
+            || dir
+                .path
+                .parent()
+                .is_some_and(|p| s.tree.dirs.contains_key(p));
+        if held && let Some(left) = s.tree.insert(Arc::new(dir)) {
+            s.pending.push(0, left.to_path_buf());
         }
     }
     let unread = unread
@@ -1055,6 +1125,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     let mut told = s.journal.map_or(0, |j| j.1);
     // Folders the journal reports a change in, by file reference.
     let mut dirty = HashSet::new();
+    let mut looked = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -1099,7 +1170,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             && (tabled == 0 || started.is_some_and(|at| at.elapsed() >= PATIENCE))
             && let Some(v) = volume.as_mut().filter(|_| !waiting)
         {
-            changed |= s.survey(v, tabled == 0);
+            // What the journal holds from before the table was read has
+            // still to be taken in.
+            if s.survey(v, tabled == 0) {
+                (changed, catching) = (true, s.journal.is_some());
+            }
             tabled += 1;
         }
 
@@ -1178,6 +1253,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         changed |= s.apply(batch);
         if waiting {
             continue;
+        }
+        if !busy && looked.elapsed() >= LOOK {
+            looked = Instant::now();
+            s.look();
         }
 
         // Enough folders to keep every thread busy between two looks at
@@ -1437,6 +1516,19 @@ pub fn run(
                 first &= snapshot.scanning;
                 owed &= snapshot.scanning;
             }
+        }
+        // One last write on the way out, so that the next launch starts
+        // from where this one stopped, even part of the way through a scan.
+        let state = hub.state.lock().unwrap();
+        if let Some(path) = cache.as_ref().filter(|_| state.2 != written || owed) {
+            let dirs = state.1.dirs.iter().chain(&state.1.dormant).map(|d| &**d);
+            let _ = store::save(
+                path,
+                &settings,
+                dirs,
+                &state.1.cursors,
+                &AtomicBool::new(false),
+            );
         }
     });
 }

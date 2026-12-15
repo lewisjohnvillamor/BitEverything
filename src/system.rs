@@ -216,12 +216,14 @@ pub fn device(path: &Path) -> Option<u64> {
 }
 
 /// Whether every create, delete and rename inside a folder moves the
-/// folder's own times. Windows makes no such promise for FAT and exFAT and
-/// a network server may answer from a cache, so those are always read again.
+/// folder's own times. FAT and exFAT make no such promise and a network
+/// server may answer from a cache, so those are always read again. None
+/// for what a kernel makes up as it is asked, such as /proc, which is not
+/// for indexing at all.
 #[cfg(target_os = "linux")]
-pub fn dated(path: &Path) -> bool {
+pub fn dated(path: &Path) -> Option<bool> {
     let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") else {
-        return false;
+        return Some(false);
     };
     let mut best = (0, "");
     for line in mounts.lines() {
@@ -246,26 +248,18 @@ pub fn dated(path: &Path) -> bool {
             best = (point.len(), kind);
         }
     }
-    matches!(
-        best.1,
-        "ext2"
-            | "ext3"
-            | "ext4"
-            | "xfs"
-            | "btrfs"
-            | "zfs"
-            | "f2fs"
-            | "bcachefs"
-            | "ntfs3"
-            | "vfat"
-            | "exfat"
-            | "tmpfs"
-            | "overlay"
-    )
+    match best.1 {
+        "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "zfs" | "f2fs" | "bcachefs" | "ntfs3"
+        | "tmpfs" | "overlay" => Some(true),
+        "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "tracefs" | "debugfs"
+        | "securityfs" | "pstore" | "bpf" | "autofs" | "configfs" | "fusectl" | "hugetlbfs"
+        | "mqueue" | "binfmt_misc" | "efivarfs" | "rpc_pipefs" | "nsfs" | "selinuxfs" => None,
+        _ => Some(false),
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub fn dated(path: &Path) -> bool {
+pub fn dated(path: &Path) -> Option<bool> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     // Matches <sys/mount.h> for the 64-bit inode ABI on both architectures.
     #[repr(C)]
@@ -281,26 +275,30 @@ pub fn dated(path: &Path) -> bool {
         fn statfs(path: *const std::ffi::c_char, out: *mut Mounted) -> std::ffi::c_int;
     }
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
+        return Some(false);
     };
     let mut out = std::mem::MaybeUninit::<Mounted>::zeroed();
     // The path is NUL terminated and the buffer has the size the call fills.
     if unsafe { statfs(path.as_ptr(), out.as_mut_ptr()) } != 0 {
-        return false;
+        return Some(false);
     }
     let kind = unsafe { out.assume_init() }.kind;
     let kind = &kind[..kind.iter().position(|&b| b == 0).unwrap_or(0)];
-    matches!(kind, b"apfs" | b"hfs")
+    match kind {
+        b"apfs" | b"hfs" => Some(true),
+        b"devfs" | b"autofs" => None,
+        _ => Some(false),
+    }
 }
 
 #[cfg(windows)]
-pub fn dated(path: &Path) -> bool {
-    volume(path).is_some_and(|(_, kind)| matches!(kind.as_str(), "NTFS" | "ReFS"))
+pub fn dated(path: &Path) -> Option<bool> {
+    Some(volume(path).is_some_and(|(_, kind)| matches!(kind.as_str(), "NTFS" | "ReFS")))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn dated(_: &Path) -> bool {
-    false
+pub fn dated(_: &Path) -> Option<bool> {
+    Some(false)
 }
 
 /// The mechanical disk under a folder, when there is one. Two volumes on

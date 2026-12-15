@@ -121,7 +121,7 @@ impl App {
                     .clicked()
                 {
                     if settings {
-                        self.settings()
+                        self.settings(ui.ctx())
                     } else {
                         self.query = Query::default();
                         self.worker.submit(self.query.clone());
