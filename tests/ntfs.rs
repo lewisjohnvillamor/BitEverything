@@ -902,7 +902,12 @@ fn a_live_volume_reports_its_changes_and_its_file_table() {
     assert!(!volume.holds(id ^ 1, next));
     assert!(!volume.holds(id, next + (1 << 40)));
     // A journal position from five minutes back lies at or before the present one.
+    let started = std::time::Instant::now();
     assert!(volume.since(id, Duration::from_secs(300)).unwrap() <= next);
+    eprintln!(
+        "journal searched back five minutes in {:.3?}",
+        started.elapsed()
+    );
 
     fs::write(tmp.join("watched/new.txt"), b"new").unwrap();
     fs::rename(tmp.join("watched/new.txt"), tmp.join("watched/renamed.txt")).unwrap();

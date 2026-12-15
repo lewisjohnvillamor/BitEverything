@@ -288,9 +288,19 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     config.hidden = false;
     expect(&config, &all, false, true);
 
-    // Damage of any kind falls back to a scan and is replaced.
+    // Damage of any kind falls back to a scan and is replaced. The new file
+    // holds the same folders, though a journal position in it may have moved.
     let good = fs::read(&cache).unwrap();
-    assert!(store::parse(&good, false).is_some());
+    let held = |bytes: &[u8]| {
+        let saved = store::parse(bytes, false).expect("a readable index");
+        let names = |d: &Directory| d.entries.iter().map(|e| d.name(e).to_owned()).collect();
+        let all: Vec<(PathBuf, Vec<String>)> = saved
+            .dirs
+            .iter()
+            .map(|d| (d.path.to_path_buf(), names(d)))
+            .collect();
+        all
+    };
     for damage in 0..4 {
         let mut bytes = good.clone();
         match damage {
@@ -301,7 +311,7 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
         }
         fs::write(&cache, &bytes).unwrap();
         expect(&config, &all, false, true);
-        assert_eq!(fs::read(&cache).unwrap(), good);
+        assert_eq!(held(&fs::read(&cache).unwrap()), held(&good));
     }
 }
 

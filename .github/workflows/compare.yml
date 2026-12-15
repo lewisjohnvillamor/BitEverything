@@ -25,6 +25,11 @@ jobs:
       - run: python -u bench/compare.py
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      - name: Time a read of the system volume's file table
+        if: runner.os == 'Windows'
+        run: cargo test --release --locked --no-default-features --test ntfs a_live_volume -- --nocapture
+        env:
+          BIT_EXPECT_NTFS: admin
       - name: Time a first index and a relaunch from the saved one
         run: python -u bench/startup.py
         env:

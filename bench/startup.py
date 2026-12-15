@@ -41,7 +41,7 @@ def fixture(root):
 def change(root, round):
     """Everything a closed app can miss: new, deleted and renamed names, a new
     tree and a removed one."""
-    folders = sorted(p for p in root.glob("*/*/*") if p.is_dir())
+    folders = sorted(p for p in root.glob("*/*/part-*") if p.is_dir())
     folders = folders[round:: max(1, len(folders) // 41)][:41]
     shutil.rmtree(folders.pop())
     for n, folder in enumerate(folders):
@@ -76,8 +76,8 @@ def strace(log):
     return ["strace", "-f", "-c", "-o", log.name, "-e", "trace=" + ",".join(READS)]
 
 
-def bit(roots, home, label, expect, trace=False, saved=True):
-    cache = home / "index.bin"
+def bit(roots, home, label, expect, trace=False, saved=True, name="index.bin"):
+    cache = home / name
     before = cache.stat().st_mtime_ns if cache.exists() else None
     command = [str(PROBE), str(cache)] + [str(root) for root in roots]
     log = tempfile.NamedTemporaryFile("r", suffix=".strace") if trace else None
@@ -223,6 +223,9 @@ if __name__ == "__main__":
         cold and flush()
         bit(roots, home, "relaunch after changes", truth(root))
         print(f"saved index {(home / 'index.bin').stat().st_size / 2**20:.2f} MiB")
+        for volume in roots if len(roots) > 1 else []:
+            expect = truth(root) if root.drive == volume[:2] else dict.fromkeys(KINDS, 0)
+            bit([volume], home, f"first index, {volume} alone", expect, name=volume[0] + ".bin")
         if WIN:
             print("\nEverything 1.4.1.1032 indexing the same volumes")
             Everything.prepare(home)
