@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Test the index, its saved form and the NTFS readers
-        run: cargo test --locked --no-default-features -- --nocapture
+        run: cargo test --locked --no-default-features --no-fail-fast -- --nocapture
         env:
           # Hosted Windows runners are administrators on an NTFS system volume.
           BIT_EXPECT_NTFS: ${{ runner.os == 'Windows' && 'admin' || '' }}

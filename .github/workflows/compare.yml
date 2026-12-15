@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/index.rs', 'src/search.rs', 'bench/**', 'examples/probe.rs', '.github/workflows/compare.yml']
+    paths: ['src/**', 'bench/**', 'examples/probe.rs', '.github/workflows/compare.yml']
 permissions:
   contents: read
 jobs:
@@ -20,8 +20,12 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y plocate
+        run: sudo apt-get update && sudo apt-get install -y plocate strace
       - run: cargo build --release --no-default-features --locked --example probe
       - run: python -u bench/compare.py
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      - name: Time a first index and a relaunch from the saved one
+        run: python -u bench/startup.py
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

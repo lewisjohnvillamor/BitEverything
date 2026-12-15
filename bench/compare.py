@@ -49,7 +49,7 @@ def rss(proc):
 class Bit:
     name = "BitEverything (headless)"
     def __init__(self, folder):
-        self.proc = sp.Popen([PROBE, folder], stdin=sp.PIPE, stdout=sp.PIPE,
+        self.proc = sp.Popen([PROBE, "-", folder], stdin=sp.PIPE, stdout=sp.PIPE,
                              text=True, encoding="utf8")
         assert int(self.proc.stdout.readline()) == 50200
 

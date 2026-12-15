@@ -1,31 +1,54 @@
 //! Line-oriented benchmark adapter, never linked into the desktop app.
+//!
+//!   probe <index file or -> <folder>...
+//!
+//! Prints the number of entries once the index has settled, then answers
+//! `<limit> <text>` lines with a count and that many paths. Timings of the
+//! launch go to standard error.
 use biteverything::{
     index::{self, Settings},
     search::Query,
 };
 use std::{
     io::{self, Write},
-    sync::{Arc, atomic::AtomicBool, mpsc::channel},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::channel,
+    },
     thread,
+    time::Instant,
 };
 
 fn main() {
-    let root = std::env::args_os()
-        .nth(1)
-        .expect("expected fixture directory")
-        .into();
+    let started = Instant::now();
+    let mut args = std::env::args_os().skip(1);
+    let cache = args.next().filter(|a| a != "-").map(PathBuf::from);
+    let roots: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    assert!(
+        !roots.is_empty(),
+        "expected an index file or - and a folder"
+    );
+    let hidden = std::env::var_os("BIT_HIDDEN").is_some();
     let (tx, rx) = channel();
+    let shown = AtomicBool::new(false);
+    let saved = cache.is_some();
     thread::spawn(move || {
         index::run(
             Settings {
-                roots: vec![root],
-                hidden: false,
+                roots,
+                hidden,
                 excluded: vec![],
-                persist: false,
+                persist: saved,
             },
-            None,
+            cache,
             Arc::new(AtomicBool::new(false)),
             |s| {
+                if s.restored && !shown.swap(true, Ordering::Relaxed) {
+                    let after = started.elapsed().as_secs_f64() * 1000.;
+                    eprintln!("saved index shown after {after:.1} ms, {} entries", s.count);
+                }
                 if !s.scanning {
                     let _ = tx.send(s);
                 }
@@ -33,7 +56,15 @@ fn main() {
         )
     });
     let mut data = rx.recv().unwrap();
-    assert!(!data.watch_failed && data.skipped == 0);
+    let after = started.elapsed().as_secs_f64() * 1000.;
+    eprintln!(
+        "settled after {after:.1} ms, {} entries in {} folders, {} skipped",
+        data.count,
+        data.dirs.len(),
+        data.skipped
+    );
+    // A fixture is read in full. A real volume always holds something private.
+    assert!(saved || (!data.watch_failed && data.skipped == 0));
     let mut out = io::BufWriter::new(io::stdout().lock());
     writeln!(out, "{}", data.count).unwrap();
     out.flush().unwrap();

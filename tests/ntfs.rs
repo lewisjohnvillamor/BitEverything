@@ -515,7 +515,7 @@ fn survey(
     id: u64,
     settings: &Settings,
 ) -> io::Result<(Listing, Vec<String>, usize)> {
-    let root = Path::new("X:");
+    let root = Path::new("/volume");
     let (dirs, skipped) = mft::survey(&Memory(bytes), root, id, settings, &AtomicBool::new(false))?;
     let (all, folders) = flatten(&dirs, root);
     Ok((all, folders, skipped))
@@ -578,7 +578,7 @@ fn a_crafted_volume_is_laid_out_as_the_walker_would() {
             // The broken surrogate pair and the name holding a separator.
             assert_eq!(skipped, 2);
         }
-        let without = settings(false, &["X:/Excluded"]);
+        let without = settings(false, &["/volume/Excluded"]);
         let (all, folders, _) = survey(volume(size, split), ROOT, &without).unwrap();
         assert_eq!((all, folders), expected(false, true));
     }
@@ -586,7 +586,7 @@ fn a_crafted_volume_is_laid_out_as_the_walker_would() {
 
 #[test]
 fn any_folder_can_be_the_root() {
-    let root = Path::new("Y:/Docs");
+    let root = Path::new("/volume/Docs");
     let (dirs, skipped) = mft::survey(
         &Memory(volume(1024, false)),
         root,
@@ -612,7 +612,7 @@ fn any_folder_can_be_the_root() {
 fn a_stopped_or_impossible_read_is_an_error() {
     let stopped = mft::survey(
         &Memory(volume(1024, false)),
-        Path::new("X:"),
+        Path::new("/volume"),
         ROOT,
         &settings(false, &[]),
         &AtomicBool::new(true),
@@ -682,13 +682,13 @@ fn damage_never_panics_or_hangs() {
             // Whatever comes back, every name in it has to be usable.
             if let Ok((dirs, _)) = mft::survey(
                 &Memory(bytes),
-                Path::new("X:"),
+                Path::new("/volume"),
                 ROOT,
                 &none,
                 &AtomicBool::new(false),
             ) {
                 for dir in &dirs {
-                    assert!(dir.path.starts_with("X:"));
+                    assert!(dir.path.starts_with("/volume"));
                     for e in &dir.entries {
                         assert!(!dir.name(e).is_empty());
                     }
@@ -828,7 +828,7 @@ fn a_raw_read_matches_the_mounted_view_of_a_real_volume() {
     };
     let image = std::fs::File::open(folder.join("ntfs.img")).unwrap();
     let manifest = std::fs::read_to_string(folder.join("listing.tsv")).unwrap();
-    let root = Path::new("X:");
+    let root = Path::new("/volume");
     for hidden in [true, false] {
         let mut wanted = Listing::new();
         for line in manifest.lines() {
