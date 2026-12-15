@@ -1,5 +1,7 @@
 # BitEverything 0.1.1 performance
 
+[See the 0.2.0 measurements](startup.md) for startup, the saved index and NTFS volumes.
+
 [Code changes](https://github.com/lewisjohnvillamor/BitEverything/compare/d3b007f...dad9106) · [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49478533460) · [0.1.0 measurements](benchmarks.md)
 
 ## Disk work when a file changes
@@ -13,7 +15,7 @@ Editing a single file in a directory with 5,000 files produced the following Lin
 
 The indexer now checks the parent and the changed file. It copies unchanged entries from the existing in-memory directory block. This still costs CPU time proportional to the folder size. Directory changes, large batches and uncertain updates can trigger a rescan. The first scan preserves filesystem enumeration order. Both versions made 5,002 metadata calls and eight directory reads on startup.
 
-This measures requests to the operating system. Caching can satisfy these requests without physical disk access. The Linux host used virtual storage. **Cold startup and update latency on physical HDDs and SSDs remain unmeasured.** The app rebuilds the index each launch. Once indexed, filename searches run in RAM.
+This measures requests to the operating system. Caching can satisfy these requests without physical disk access. The Linux host used virtual storage. **Cold startup and update latency on physical HDDs and SSDs remain unmeasured.** In 0.1.1 the app rebuilt the index each launch. Once indexed, filename searches run in RAM.
 
 To reproduce, build the [probe](../examples/probe.rs) in release mode as described in [the comparison guide](benchmarks.md#reproduce). Point it at a directory of 5,000 empty files and leave its standard input open.
 

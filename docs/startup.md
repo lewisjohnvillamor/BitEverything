@@ -1,0 +1,114 @@
+# BitEverything 0.2.0 startup
+
+[Code changes](https://github.com/lewisjohnvillamor/BitEverything/compare/8459681...f992b79) · [Desktop builds and tests](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49602145702) · [Comparison run](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49602150943) · [0.1.1 search measurements](optimizations.md)
+
+Earlier versions rebuilt the index at every launch by visiting every folder. This version keeps the index in one file, shows it at once on the next launch, and brings it up to date from what changed. On NTFS it follows the change journal, with or without administrator rights, and reads the file table directly when it has them.
+
+## Windows: whole NTFS volumes, against Everything
+
+One hosted Windows runner, as an administrator. Both programs indexed the same fixed NTFS volumes, `C:\` and `D:\`, about 1.46 million files and folders. The comparator was the actual **voidtools Everything 1.4.1.1032** with its default settings, which read the file table and follow the change journal. Milliseconds from starting each program until a search for the test's own files returned exactly what the disk holds. Lower is better.
+
+| Step | BitEverything | Everything |
+| --- | ---: | ---: |
+| First index, BitEverything going first | 7,390 | 7,903 |
+| First index again, Everything going second again | 4,974 | 7,456 |
+| Relaunch from the saved index | 301 | 313 |
+| Relaunch after files changed while both were closed | 295 | 345 |
+| Memory in use once ready | 164 to 177 MiB | 135 to 138 MiB |
+| Saved on disk | 61.45 MiB | 53.67 MiB |
+
+[Raw output](152748116490.txt) · [Windows job](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49602150943/job/152748116490) · [Harness](../bench/startup.py)
+
+On relaunch BitEverything showed its saved results after 288 ms and Everything reported its database loaded after 264 ms. Both then caught up from the journal. The changes made while closed were 220 new files, 60 of them in a new tree of three folders, with 40 deletions, 40 renames and a removed folder. Each program found all of them.
+
+**Read these as comparable, with BitEverything ahead on the first index in this run.** Hosted runners differ from one run to the next by more than some of these gaps. In the three runs before this one, with earlier builds of this change, the first index took 6.5 to 15.0 s against 10.3 to 13.3 s for Everything, the repeated first index 4.2 to 7.3 s against 9.8 to 14.2 s, and the relaunch 387 to 430 ms against 336 to 540 ms. BitEverything was slower on the first cold read in one of those runs and slower on relaunch in one. Whoever reads a volume's file table first also leaves it in the machine's cache for the other, which is why the harness measures the first index twice. Everything uses about a fifth less memory and an eighth less disk here. These are headless measurements of both engines. They say nothing about how either window feels.
+
+### Without administrator rights
+
+Everything needs administrator rights or its service to read an NTFS volume. BitEverything does not need them to follow the journal. Windows hands a standard user the journal's records without file names, so each record is taken as "list this folder again" rather than as a named change.
+
+The same runner, the same volumes, as a newly created standard user:
+
+| Step | Time |
+| --- | ---: |
+| First index, by visiting 209,900 folders | 416.6 s |
+| Relaunch from the saved index, exact | 342 ms |
+
+The first index is slow here because this runner's disk serves only a few hundred small reads a second, and a standard user may not read the file table. Folder reads run side by side on drives without moving parts, which this disk did not reward. It is a one-time cost. Every later launch resumed from the journal in about a third of a second, as fast as with administrator rights. A [test run as that standard user](152748117334.txt) read the journal, saw the records for a create, a rename and a delete, and was correctly refused the file table.
+
+## Linux: a folder tree, against plocate
+
+One hosted Ubuntu runner, 200,000 empty files in 12,500 folders, the disk cache emptied before each launch. plocate's `updatedb` is the closest comparison: it also keeps a database and skips folders whose time has not changed. Milliseconds.
+
+| Step | BitEverything | plocate updatedb |
+| --- | ---: | ---: |
+| First index or database | 505 | 2,934 |
+| Relaunch or update, nothing changed | 73 | 958 |
+| Relaunch after changes, exact | 75 | not measured |
+| Saved results searchable after | 29 | not applicable |
+| Saved on disk | 6.05 MiB | 1.40 MiB |
+
+[Raw output](152748115934.txt) · [Linux job](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49602150943/job/152748115934)
+
+The same run counted the system calls that read folders, under `strace`:
+
+| Calls | First index | Relaunch | plocate update |
+| --- | ---: | ---: | ---: |
+| Folder listings (`getdents64`) | 29,084 | 24 | 2 |
+| File and folder lookups (`statx`, `fstat`) | 243,642 | 14,709 | 14,554 |
+| Folders opened (`openat`) | 14,559 | 33 | 14,555 |
+
+A relaunch costs one lookup per folder, as plocate's update does, and no longer one per file. plocate keeps a much smaller database, compressed and without sizes or dates, and holds nothing in memory between searches. BitEverything stays resident and answers searches from memory.
+
+On a four-core virtual machine with one million files in 62,500 folders the first index took 1.9 s and a relaunch was exact after 0.35 s, with saved results after 0.12 s, a 30.9 MiB file and 78 to 90 MiB in use. plocate took 6.0 s and 3.4 s. [Raw output](startup-0.2.0.txt).
+
+**No physical hard disk was measured.** The ordering described below is meant for one, and its benefit there is argued from how such disks work and from published measurements of the same technique in other tools, not shown here.
+
+## How a restart avoids the disk
+
+**One file.** The index is written as a single sequential file: folders sorted by path, each path stored as what differs from the one before, numbers in a variable-length form, dates as differences. It is written beside the old file and swapped in, so a crash leaves the previous copy. A checksum covers it, and a file this build cannot prove sound, or whose version it does not know, is ignored and rebuilt. Nothing in it is trusted while decoding: tests feed the decoder thousands of damaged files with the checksum repaired. The file is cut into runs that are checked and decoded on every core at once.
+
+**The NTFS change journal.** Windows records every change on an NTFS volume in a journal. The saved file holds the position the index was exact for. On launch the records since then name the folders that changed, and only those are listed again. If the journal no longer reaches back that far, or was replaced, the launch falls back to the next method.
+
+**Folder times.** Elsewhere, each saved folder is asked for the time its list of names last changed, and is read again only if that differs from the saved one. The time used is the later of the modification time and the change time, since a program can set the first back, as unpacking an archive does. A folder whose time was within two seconds of the moment it was read is never trusted, because a later change could carry the same time. This is only done on filesystems known to keep those times: ext2/3/4, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs and overlay, Linux's own FAT, exFAT and NTFS drivers, APFS and HFS+, and NTFS and ReFS on Windows. Network shares and anything unrecognised are read in full.
+
+**A background pass.** A folder's time does not move when a file inside is rewritten in place. So after the names are settled, every folder that came from the file is read again at half speed. Until that pass reaches a file, its size and date may be those of the last run. The journal path needs no such pass.
+
+**The file table.** With administrator rights the first index of an NTFS volume is one sequential read of its file table instead of a visit to every folder. What the system had not yet written to that table is recovered by replaying the last five minutes of the journal, found by a binary search over the journal's pages. Whole drives are read this way at once. A smaller location is given three seconds to finish a normal scan first, since the table costs the same to read however little of it is wanted. Junctions and symbolic links are not followed. Cloud and compressed system files, which also carry link data, are kept as the ordinary files they are.
+
+**Disk order.** Folders waiting to be read are served in ascending order of their place in the inode or file table, turning back only at the end, as a lift serves floors. Within a folder on Unix, files are looked up in inode order. A mechanical disk then sweeps across once instead of seeking between folders in the order they were found. Two volumes on one mechanical disk take turns. On drives without moving parts, where order does not matter, folders are read on several threads. A disk that accepts discards is taken to have no moving parts whatever else it reports.
+
+**Drives that come and go.** A location that is not there at launch, such as an unplugged drive, keeps its saved folders in the file. When it returns it is searchable at once and checked like any other. A location removed in Settings is removed from the file at the next launch.
+
+**Linux change reports.** While running on Linux the app now takes change reports straight from the kernel. The library used before spent about 40 microseconds per folder registering a watch, which was most of a relaunch. It remains in use on macOS and Windows, where one watch covers a whole tree.
+
+## What was checked
+
+- A crafted NTFS volume holding one of each awkward case: hard links, short-name aliases, non-ASCII and unpaired-surrogate names, a file table in pieces with a hole, records spread over extension records, 1,024 and 4,096-byte records, stale records, junctions, cloud files, a name containing a separator. [tests/ntfs.rs](../tests/ntfs.rs).
+- A real NTFS image made by `mkntfs` and filled through a filesystem driver, read raw and compared entry for entry with that driver's listing. [bench/ntfs-image.sh](../bench/ntfs-image.sh).
+- On Windows, the live journal and file table of the system volume, with the table's view of `System32\drivers` compared with a normal listing, as an administrator and as a standard user.
+- Thousands of randomly damaged file tables, journal buffers and saved index files. None may panic, hang or yield a name that cannot be used.
+- Restarts after every kind of change made while closed, changed settings, damaged files, an unplugged location, and one folder replacing another under the same name. [tests/persist.rs](../tests/persist.rs).
+
+These run on Linux, macOS and Windows in the [desktop workflow](../.github/workflows/desktop.yml).
+
+## Limits
+
+- Hosted virtual machines only. No physical hard disk, no laptop, no machine with millions of files in daily use.
+- Everything 1.5, its service and its folder indexing were not measured. The comparison is with 1.4.1.1032 reading volumes as an administrator.
+- A standard user's journal records carry no names, so a change costs a listing of its folder. In a folder with very many files that is more work than a named change would be.
+- Sizes and dates of files held open come from the folder's own copy, which Windows refreshes when the file is closed.
+- Several locations on one NTFS volume are each read from the file table separately.
+- ReFS, FAT and exFAT volumes on Windows are indexed by visiting folders, and FAT and exFAT are read in full at each launch, since Windows does not keep their folder times.
+- A location that returns while the app is running is picked up at the next launch or Refresh.
+
+## Reproduce
+
+```sh
+cargo build --release --locked --no-default-features --example probe
+python3 -u bench/startup.py                  # BIT_FILES=1000000 for the larger run
+bash bench/ntfs-image.sh /tmp/ntfs 20000     # needs ntfs-3g and the right to mount
+BIT_NTFS_IMAGE=/tmp/ntfs cargo test --locked --no-default-features --test ntfs -- --nocapture
+```
+
+On Linux the harness empties the disk cache before each launch when it may, and counts system calls when `strace` is installed. On Windows it must run on a fresh hosted runner, as the [comparison workflow](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/compare.yml) does: it downloads Everything from voidtools, checks pinned digests, and indexes every fixed NTFS volume with both programs. Each program is started, timed until a search for the fixture's own names returns exactly what the disk holds, asked to leave, and started again.

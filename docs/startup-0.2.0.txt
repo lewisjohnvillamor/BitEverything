@@ -1,0 +1,16 @@
+Four-core virtual Linux machine, ext4 on a virtual disk, commit f992b79. BIT_FILES=1000000 python3 -u bench/startup.py
+1000000 files in 62500 folders, made in 20 s
+Indexing /tmp/bench/fixture, disk cache emptied before each launch
+first index                          exact after 1901 ms, 1064540 entries, 78 MiB in use
+relaunch, nothing changed            saved results after 121 ms, exact after 349 ms, 1064540 entries, 89 MiB in use
+first index, traced                  exact after 34099 ms, 1064540 entries
+                                     64557 openat, 129084 getdents64, 1129096 statx, 64546 fstat, 64541 inotify_add_watch
+relaunch, traced                     saved results after 489 ms, exact after 4201 ms, 1064540 entries
+                                     46 openat, 58 getdents64, 65037 statx, 33 fstat, 64541 inotify_add_watch
+relaunch after changes               saved results after 138 ms, exact after 390 ms, 1064707 entries, 90 MiB in use
+saved index 30.86 MiB
+plocate updatedb, the same folder
+first database                       6048 ms, database 7.36 MiB
+update, nothing changed              3355 ms, database 5.16 MiB
+update, traced                       16142 ms, database 5.16 MiB
+                                     64555 openat, 2 getdents64, 0 statx, 64554 fstat, 0 inotify_add_watch

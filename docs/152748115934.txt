@@ -1,0 +1,16 @@
+Hosted Ubuntu runner, commit f992b79. bench/startup.py.
+200000 files in 12500 folders, made in 6 s
+Indexing /tmp/tmp6yynm4lp/fixture, disk cache emptied before each launch
+first index                          exact after 505 ms, 214540 entries, 19 MiB in use
+relaunch, nothing changed            saved results after 29 ms, exact after 73 ms, 214540 entries, 21 MiB in use
+first index, traced                  exact after 5225 ms, 214540 entries
+                                     14559 openat, 29084 getdents64, 229096 statx, 14546 fstat, 14541 inotify_add_watch
+relaunch, traced                     saved results after 85 ms, exact after 597 ms, 214540 entries
+                                     33 openat, 24 getdents64, 14693 statx, 16 fstat, 14541 inotify_add_watch
+relaunch after changes               saved results after 27 ms, exact after 75 ms, 214707 entries, 21 MiB in use
+saved index 6.05 MiB
+plocate updatedb, the same folder
+first database                       2934 ms, database 1.40 MiB
+update, nothing changed              958 ms, database 0.94 MiB
+update, traced                       2722 ms, database 0.94 MiB
+                                     14555 openat, 2 getdents64, 0 statx, 14554 fstat, 0 inotify_add_watch

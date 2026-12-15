@@ -1,0 +1,36 @@
+Hosted Windows runner, commit f992b79. cargo test --no-default-features -- --nocapture as an administrator,
+then tests/ntfs.rs again as a newly made standard user.
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test a_raw_read_matches_the_mounted_view_of_a_real_volume ... ok
+test a_stopped_or_impossible_read_is_an_error ... ok
+test any_folder_can_be_the_root ... ok
+test journal_records_reduce_to_the_folders_they_touch ... ok
+test a_crafted_volume_is_laid_out_as_the_walker_would ... ok
+journal held position 3570446336 a day ago and 3570446336 five minutes ago, found in 20.770ms
+journal 0x1dd72cc98ad390c: 7 records between 3572295472 and 3572296056
+test damage_never_panics_or_hangs ... ok
+file table: Some(10) in 9.400s
+619 entries beneath C:\Windows\System32\drivers
+test a_live_volume_reports_its_changes_and_its_file_table ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.44s
+test every_saved_field_survives_and_no_input_can_panic ... ok
+test a_restart_shows_saved_results_then_matches_the_disk ... ok
+test the_file_follows_the_locations_and_outlasts_an_unplugged_one ... ok
+test changed_settings_and_damaged_files_never_show_stale_results ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.35s
+test compact_entries ... ok
+test matching ... ok
+test narrow_and_sort ... ok
+test every_page_has_the_same_order_as_full_sort ... ok
+test block_matches_obey_boundaries_case_and_filters ... ok
+test bounded_selection_agrees_with_full_sort_across_batches ... ok
+test real_files_are_updated_without_explicit_reindex ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.02s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test a_live_volume_reports_its_changes_and_its_file_table ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.04s
+journal held position 3570446336 a day ago and 3570446336 five minutes ago, found in 22.693ms
+journal 0x1dd72cc98ad390c: 7 records between 3573607088 and 3573607672
+file table: None in 61.300µs
+test tray::window_close_and_restore ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s

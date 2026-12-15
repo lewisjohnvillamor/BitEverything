@@ -1,0 +1,24 @@
+Hosted Windows runner, commit f992b79. bench/startup.py, then the same volumes as a standard user.
+20000 files in 1250 folders, made in 7 s
+Indexing C:\, D:\
+BitEverything first index            exact after 7390 ms, 1457552 entries, 164 MiB in use
+Everything first index               database ready after 7857 ms, exact after 7903 ms, 1457662 entries, 138 MiB in use
+BitEverything first index, repeated  exact after 4974 ms, 1457555 entries, 173 MiB in use
+Everything first index, repeated     database ready after 7409 ms, exact after 7456 ms, 1457662 entries, 138 MiB in use
+BitEverything relaunch               saved results after 288 ms, exact after 301 ms, 1457557 entries, 176 MiB in use
+Everything relaunch                  database ready after 264 ms, exact after 313 ms, 1457663 entries, 136 MiB in use
+BitEverything after changes          saved results after 280 ms, exact after 295 ms, 1457724 entries, 177 MiB in use
+Everything after changes             database ready after 296 ms, exact after 345 ms, 1457830 entries, 135 MiB in use
+BitEverything keeps 61.45 MiB on disk
+Everything keeps 53.67 MiB on disk
+
+The same volumes as a standard user, without administrator rights:
+first: settled after 416599.4 ms, 1421861 entries in 209900 folders, 10 skipped
+relaunch: saved index shown after 331.6 ms, 1421861 entries
+settled after 341.9 ms, 1421867 entries in 209902 folders, 10 skipped
+
+Release build of tests/ntfs.rs on the same runner, as an administrator:
+journal held position 3570446336 a day ago and 3570585600 five minutes ago, found in 29.868ms
+journal 0x1dd72cc98ad390c: 7 records between 3586730560 and 3586731144
+file table: Some(10) in 9.880s
+622 entries beneath C:\Windows\System32\drivers
