@@ -2,7 +2,7 @@
 use crate::{
     ntfs::{self, Volume},
     store::{self, Cursor, Keyed},
-    system::{self, Stamp},
+    system::{self, Stamp, spread},
     watch::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -556,34 +556,6 @@ fn load(
     (watch, Loaded::Read(read, skipped))
 }
 
-// Map over a slice on several threads, keeping its order.
-fn spread<T: Sync, R: Send>(items: &[T], threads: usize, each: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    if threads < 2 || items.len() < 2 {
-        return items.iter().map(each).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut done = vec![];
-        while let Some((i, item)) =
-            Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, items.get(i)?)))
-        {
-            done.push((i, each(item)));
-        }
-        done
-    };
-    let mut all: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(items.len()))
-            .map(|_| scope.spawn(work))
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect()
-    });
-    all.sort_unstable_by_key(|r| r.0);
-    all.into_iter().map(|r| r.1).collect()
-}
-
 #[derive(Default)]
 struct Batch {
     names: HashMap<PathBuf, HashSet<String>>,
@@ -1054,7 +1026,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
 
         // Enough folders to keep every thread busy between two looks at
         // what else has happened.
-        let width = if threads > 1 { threads * 32 } else { 1 };
+        let width = if threads > 1 { threads * 128 } else { 1 };
         if s.swept < s.order.len() {
             let end = s.order.len().min(s.swept + width);
             let known = |p: &&Arc<Path>| s.tree.dirs.contains_key(*p);
@@ -1205,7 +1177,7 @@ pub fn run(
     // Volumes that share a mechanical disk take turns instead of dragging
     // its heads back and forth between them.
     let spindles: Vec<_> = groups.iter().map(|g| system::spindle(&g.1[0])).collect();
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let cores = system::cores();
     let done: Vec<_> = groups.iter().map(|_| AtomicBool::new(false)).collect();
     std::thread::scope(|scope| {
         for (i, (_, roots, dirs)) in groups.iter_mut().enumerate() {

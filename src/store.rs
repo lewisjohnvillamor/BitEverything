@@ -1,7 +1,10 @@
 //! One sequential file restores the whole index, so a launch costs a single
 //! read instead of a seek per folder. The layout is explicit little-endian
 //! and versioned. A file this build cannot prove sound is ignored and rebuilt.
-use crate::index::{Directory, Entry, Kind, Settings};
+use crate::{
+    index::{Directory, Entry, Kind, Settings},
+    system::{cores, spread},
+};
 use std::{
     fs, io,
     io::Write,
@@ -15,6 +18,9 @@ use std::{
 const MAGIC: &[u8; 8] = b"BitEvIdx";
 const VERSION: u32 = 1;
 const HEADER: usize = 32;
+// Folders are written in runs of about this many bytes. Each run can be
+// checked and decoded without the others, so a launch uses every core.
+const RUN: usize = 1 << 18;
 
 /// Where a volume's change journal had been applied up to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +90,7 @@ impl std::hash::Hasher for Folding {
     }
 }
 
-pub fn checksum(bytes: &[u8]) -> u64 {
+fn sum(bytes: &[u8]) -> u64 {
     const A: u64 = 0x9e37_79b9_7f4a_7c15;
     const B: u64 = 0xd6e8_feb8_6659_fd93;
     let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -100,6 +106,16 @@ pub fn checksum(bytes: &[u8]) -> u64 {
         fold(word(&tail[..8]) ^ B, word(&tail[8..]) ^ state) ^ A,
         bytes.len() as u64 ^ B,
     )
+}
+
+/// The check over a file's body: the sums of its megabytes, taken side by
+/// side and then chained in order.
+pub fn checksum(bytes: &[u8]) -> u64 {
+    let pieces: Vec<_> = bytes.chunks(1 << 20).collect();
+    let sums = spread(&pieces, cores(), |piece| sum(piece));
+    sums.iter().fold(bytes.len() as u64, |all, &one| {
+        fold(all ^ one, 0x9e37_79b9_7f4a_7c15)
+    })
 }
 
 fn put(out: &mut Vec<u8>, mut value: u64) {
@@ -282,12 +298,24 @@ pub fn save<'a>(
     for path in &unread {
         text(&mut out, path);
     }
-    put(&mut out, dirs.len() as u64);
-    let mut previous = "";
-    for (text, dir) in dirs {
-        encode(dir, text, previous, &mut out);
-        previous = text;
+    // A run starts from a whole path and holds a count, then its folders.
+    let (mut runs, mut run, mut count, mut previous) = (vec![], vec![], 0_u64, "");
+    for (i, (text, dir)) in dirs.iter().enumerate() {
+        encode(dir, text, previous, &mut run);
+        (count, previous) = (count + 1, text);
+        if run.len() >= RUN || i + 1 == dirs.len() {
+            let mut whole = vec![];
+            put(&mut whole, count);
+            whole.append(&mut run);
+            runs.push(whole);
+            (count, previous) = (0, "");
+        }
     }
+    put(&mut out, runs.len() as u64);
+    for run in &runs {
+        put(&mut out, run.len() as u64);
+    }
+    runs.iter().for_each(|run| out.extend_from_slice(run));
     let body = out.len() - HEADER;
     let check = checksum(&out[HEADER..]);
     out[..8].copy_from_slice(MAGIC);
@@ -347,12 +375,34 @@ pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
     for _ in 0..r.size()? {
         saved.unread.push(r.text()?.into());
     }
+    // The lengths of the runs, which together make up the rest of the file.
     let count = r.size()?;
-    let mut previous = String::new();
-    for _ in 0..count {
-        saved.dirs.push(decode(&mut r, &mut previous)?);
+    if count > r.0.len() {
+        return None;
     }
-    r.0.is_empty().then_some(saved)
+    let lens: Vec<_> = (0..count).map(|_| r.size()).collect::<Option<_>>()?;
+    let mut runs = Vec::with_capacity(count);
+    for len in lens {
+        runs.push(r.bytes(len)?);
+    }
+    if !r.0.is_empty() {
+        return None;
+    }
+    let decoded = spread(&runs, cores(), |run| {
+        let mut r = Reader(run);
+        let count = r.size()?;
+        let mut previous = String::new();
+        // A folder takes more than a byte, which bounds the allocation.
+        let mut dirs = Vec::with_capacity(count.min(run.len()));
+        for _ in 0..count {
+            dirs.push(decode(&mut r, &mut previous)?);
+        }
+        r.0.is_empty().then_some(dirs)
+    });
+    for dirs in decoded {
+        saved.dirs.append(&mut dirs?);
+    }
+    Some(saved)
 }
 
 pub fn load(path: &Path, hidden: bool) -> Option<Saved> {

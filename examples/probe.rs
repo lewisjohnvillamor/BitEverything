@@ -36,8 +36,7 @@ fn main() {
     let (tx, rx) = channel();
     let shown = AtomicBool::new(false);
     let saved = cache.is_some();
-    let written = |path: &PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let (file, before) = (cache.clone(), cache.as_ref().and_then(written));
+    let file = cache.clone();
     thread::spawn(move || {
         index::run(
             Settings {
@@ -64,6 +63,7 @@ fn main() {
         )
     });
     let mut data = rx.recv().unwrap();
+    let settled = std::time::SystemTime::now();
     let after = started.elapsed().as_secs_f64() * 1000.;
     eprintln!(
         "settled after {after:.1} ms, {} entries in {} folders, {} skipped",
@@ -94,10 +94,13 @@ fn main() {
         }
         out.flush().unwrap();
     }
-    // The index is written a moment after it settles. Give that a chance
-    // when the questions end early, so the next launch can start from it.
+    // The index is written a moment after it settles. With `BIT_SAVE` set,
+    // give that a chance when the questions end early, so that the next
+    // launch can start from it.
+    let written = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
     if let Some(file) = file.filter(|_| std::env::var_os("BIT_SAVE").is_some()) {
-        while written(&file) == before && started.elapsed().as_secs() < 3600 {
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while written(&file).is_none_or(|at| at < settled) && Instant::now() < until {
             thread::sleep(std::time::Duration::from_millis(50));
         }
     }
