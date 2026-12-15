@@ -1,0 +1,30 @@
+BitEverything (headless) launch + index 118.2 ms
+Working set after launch 4.96 MiB
+All five full result sets verified.
+Return up to 1 paths
+atlas         7143 hits, median 0.458 ms, p95 0.470 ms
+invoice       7143 hits, median 0.467 ms, p95 0.474 ms
+04291            1 hits, median 0.078 ms, p95 0.090 ms
+.pdf         10000 hits, median 0.549 ms, p95 0.565 ms
+not-present      0 hits, median 0.060 ms, p95 0.077 ms
+Return up to 2000 paths
+atlas         7143 hits, median 1.302 ms, p95 1.328 ms
+invoice       7143 hits, median 1.334 ms, p95 1.411 ms
+04291            1 hits, median 0.109 ms, p95 0.117 ms
+.pdf         10000 hits, median 1.535 ms, p95 1.587 ms
+not-present      0 hits, median 0.083 ms, p95 0.100 ms
+plocate (CLI) launch + index 221.5 ms
+All five full result sets verified.
+Return up to 1 paths
+atlas         7143 hits, median 2.822 ms, p95 2.925 ms
+invoice       7143 hits, median 2.891 ms, p95 3.033 ms
+04291            1 hits, median 1.810 ms, p95 1.906 ms
+.pdf         10000 hits, median 2.993 ms, p95 3.096 ms
+not-present      0 hits, median 1.906 ms, p95 1.951 ms
+Return up to 2000 paths
+atlas         7143 hits, median 4.510 ms, p95 4.783 ms
+invoice       7143 hits, median 4.540 ms, p95 4.811 ms
+04291            1 hits, median 1.935 ms, p95 2.038 ms
+.pdf         10000 hits, median 7.236 ms, p95 7.790 ms
+not-present      0 hits, median 1.958 ms, p95 2.205 ms
+plocate on-disk index 0.41 MiB

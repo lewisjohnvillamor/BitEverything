@@ -2,23 +2,27 @@
 
 Find a file by the part of its name you remember. Start typing, use the arrow keys to select a result, then press **Enter** to open it or **Shift + Enter** to show its folder.
 
-[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/performance-0.5.md) · [MIT license](LICENSE)
+[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/performance-1.0.md) · [MIT license](LICENSE)
 
 ![BitEverything on Linux showing an example folder collection](docs/desktop.png)
 
 ## Get the app
 
-This is a preview release. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+The 1.0.0 packages are available as test builds pending publisher signing. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
 
 | Platform | Package | How to run |
 | --- | --- | --- |
-| Windows x64 | Portable ZIP | Extract it and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
-| macOS | Apple silicon or Intel app ZIP | Unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
-| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.5.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+| Windows x64 | Installer or portable ZIP | Run the per-user setup or extract the ZIP and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
+| macOS | Apple silicon or Intel DMG or ZIP | Open the disk image or unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
+| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-1.0.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
 
 The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
 
-## New in 0.5.0
+## What changed in 1.0
+
+Windows can replay NTFS journal changes for one monitored drive-letter root when the local cache is enabled. The Linux X11 shortcut listener sleeps until a key event. The desktop exposes control names, selected results and status announcements through AccessKit. [Verification and distribution](docs/verification.md) covers the native tests, storage harness and signing options.
+
+## Quick search
 
 ![Quick search with two invoice results](docs/quick.png)
 
@@ -56,10 +60,10 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 
 ## Privacy and tradeoffs
 
-- The app reads names, sizes and modification times. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
+- Indexing reads names, sizes and modification times. An explicit preview can read file contents. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
 - Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The optional local cache loads previous results while the app checks the folders. A mounted remote folder can generate filesystem traffic.
 - File notifications update changed names in batches. Directory changes and ambiguous events trigger a folder refresh. The status bar reports skipped items and limited monitoring. Use Refresh after reconnecting a drive, after permission changes, or when a filesystem drops events.
-- This is a directory walker. Windows can use the NTFS journal checkpoint to reuse an unchanged volume. It does not read the master file table. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
+- This is a directory walker. Windows can reuse unaffected folders after checking the NTFS journal. It does not read the master file table. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
 - The scanner skips symlinks, Windows reparse points (including some cloud placeholders), non-UTF-8 filenames, special files and inaccessible items. Hidden entries are off by default. Some scripts may need additional font coverage. The app follows the system theme and requires a working OpenGL desktop.
 - File content search, cloud sync and paid integrations are outside this build. MCP and payment providers would be separate opt-in components.
 

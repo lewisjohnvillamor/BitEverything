@@ -1,0 +1,1 @@
+{"volume": 1, "files": 50000, "folders": 200, "launch_and_scan_ms": [215.133, 164.825, 171.253], "update_ms": [50.701, 48.804, 51.728, 51.721, 49.591, 49.554, 48.836, 50.538, 52.953, 50.222, 50.333, 50.546], "median_scan_ms": 171.253, "median_update_ms": 50.4355, "median_count_query_ms": 0.1915}
