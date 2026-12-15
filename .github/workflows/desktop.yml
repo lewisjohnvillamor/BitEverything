@@ -50,6 +50,10 @@ jobs:
           $password = ConvertTo-SecureString "Bit-$(New-Guid)" -AsPlainText -Force
           New-LocalUser -Name bitstandard -Password $password | Out-Null
           $who = New-Object System.Management.Automation.PSCredential('bitstandard', $password)
+          # The new process inherits this one's variables, and an administrator's
+          # temporary folder is closed to it.
+          $env:TEMP = $env:TMP = New-Item -ItemType Directory -Force "$env:PUBLIC\bitstandard"
+          icacls $env:TEMP /grant 'bitstandard:(OI)(CI)M' | Out-Null
           $run = Start-Process -FilePath $built.executable -ArgumentList 'a_live_volume', '--nocapture' `
             -Credential $who -LoadUserProfile -WorkingDirectory $env:PUBLIC -Wait -PassThru `
             -RedirectStandardOutput out.txt -RedirectStandardError err.txt

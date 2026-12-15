@@ -34,3 +34,23 @@ jobs:
         run: python -u bench/startup.py
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      - name: Index the same volumes without administrator rights
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $probe = (Resolve-Path target/release/examples/probe.exe).Path
+          $place = (New-Item -ItemType Directory -Force "$env:PUBLIC\bitstandard").FullName
+          $password = ConvertTo-SecureString "Bit-$(New-Guid)" -AsPlainText -Force
+          New-LocalUser -Name bitstandard -Password $password | Out-Null
+          icacls $place /grant 'bitstandard:(OI)(CI)M' | Out-Null
+          $who = New-Object System.Management.Automation.PSCredential('bitstandard', $password)
+          $env:BIT_HIDDEN = '1'
+          # The probe answers until its input closes, which the ping holds
+          # open long enough for the index to be written.
+          foreach ($turn in 'first', 'relaunch') {
+            $line = "ping -n 100 127.0.0.1 >nul | `"$probe`" $place\index.bin C:\ D:\ >nul"
+            Start-Process -FilePath cmd.exe -ArgumentList '/c', $line -Credential $who -LoadUserProfile `
+              -WorkingDirectory $place -Wait -RedirectStandardError "$place\$turn.txt"
+            "${turn}: $(Get-Content "$place\$turn.txt" -Raw)"
+          }
