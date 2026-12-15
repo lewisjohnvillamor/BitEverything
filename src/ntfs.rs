@@ -86,7 +86,7 @@ mod live {
         io,
         os::windows::io::AsRawHandle,
         path::{Path, PathBuf},
-        sync::atomic::AtomicBool,
+        sync::{Mutex, atomic::AtomicBool},
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
@@ -287,8 +287,28 @@ mod live {
         ) -> Option<(Vec<Directory>, usize)> {
             let id = stamp(root)?.id;
             // Reading beneath the filesystem is an administrator's right.
-            let raw = open(&self.device, GENERIC_READ, 0).ok()?;
+            let raw = Raw(
+                &self.device,
+                Mutex::new(vec![open(&self.device, GENERIC_READ, 0).ok()?]),
+            );
             mft::survey(&raw, root, id, settings, stop, threads).ok()
+        }
+    }
+
+    // A volume read from several threads. Windows completes one read at a
+    // time on a handle, so each thread borrows a handle of its own.
+    struct Raw<'a>(&'a Path, Mutex<Vec<File>>);
+
+    impl mft::Source for Raw<'_> {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let spare = self.1.lock().unwrap().pop();
+            let file = match spare {
+                Some(file) => file,
+                None => open(self.0, GENERIC_READ, 0)?,
+            };
+            let read = file.read_at(offset, buf);
+            self.1.lock().unwrap().push(file);
+            read
         }
     }
 }
