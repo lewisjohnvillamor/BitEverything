@@ -4,8 +4,7 @@
 //!
 //! Prints the number of entries once the index has settled, then answers
 //! `<limit> <text>` lines with a count and that many paths. Timings of the
-//! launch go to standard error, every update of the index with them when
-//! `BIT_TRACE` is set.
+//! launch go to standard error.
 use biteverything::{
     index::{self, Settings},
     search::Query,
@@ -13,11 +12,7 @@ use biteverything::{
 use std::{
     io::{self, Write},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::channel,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc::channel},
     thread,
     time::Instant,
 };
@@ -32,9 +27,10 @@ fn main() {
         "expected an index file or - and a folder"
     );
     let hidden = std::env::var_os("BIT_HIDDEN").is_some();
-    let trace = std::env::var_os("BIT_TRACE").is_some();
     let (tx, rx) = channel();
-    let shown = AtomicBool::new(false);
+    // When each saved state was shown, and how much of the index it held.
+    let shown = Arc::new(Mutex::new(vec![]));
+    let seen = shown.clone();
     let saved = cache.is_some();
     let file = cache.clone();
     thread::spawn(move || {
@@ -48,13 +44,9 @@ fn main() {
             cache,
             Arc::new(AtomicBool::new(false)),
             |s| {
-                let after = started.elapsed().as_secs_f64() * 1000.;
-                if trace {
-                    let state = (s.scanning, s.restored, s.count, s.dirs.len());
-                    eprintln!("{after:.1} ms: scanning, restored, entries, folders {state:?}");
-                }
-                if s.restored && !shown.swap(true, Ordering::Relaxed) {
-                    eprintln!("saved index shown after {after:.1} ms, {} entries", s.count);
+                if s.restored {
+                    let after = started.elapsed().as_secs_f64() * 1000.;
+                    seen.lock().unwrap().push((after, s.count));
                 }
                 if !s.scanning {
                     let _ = tx.send(s);
@@ -65,6 +57,12 @@ fn main() {
     let mut data = rx.recv().unwrap();
     let settled = std::time::SystemTime::now();
     let after = started.elapsed().as_secs_f64() * 1000.;
+    // Volumes come back one by one. Count the saved index as shown once
+    // nearly all of it is, not when the smallest volume is.
+    let whole = |shown: &&(f64, usize)| shown.1 * 100 >= data.count * 99;
+    if let Some((after, count)) = shown.lock().unwrap().iter().find(whole) {
+        eprintln!("saved index shown after {after:.1} ms, {count} entries");
+    }
     eprintln!(
         "settled after {after:.1} ms, {} entries in {} folders, {} skipped",
         data.count,

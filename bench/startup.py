@@ -76,15 +76,15 @@ def strace(log):
     return ["strace", "-f", "-c", "-o", log.name, "-e", "trace=" + ",".join(READS)]
 
 
-def bit(roots, home, label, expect, trace=False, saved=True, name="index.bin", detail=False):
-    cache = home / name
+def bit(roots, home, label, expect, trace=False, saved=True):
+    cache = home / "index.bin"
     before = cache.stat().st_mtime_ns if cache.exists() else None
     command = [str(PROBE), str(cache)] + [str(root) for root in roots]
     log = tempfile.NamedTemporaryFile("r", suffix=".strace") if trace else None
     start = time.perf_counter()
     proc = sp.Popen((strace(log) if trace else []) + command, stdin=sp.PIPE, stdout=sp.PIPE,
                     stderr=sp.PIPE, text=True, encoding="utf8",
-                    env=dict(os.environ, BIT_HIDDEN="1", BIT_TRACE="1") if WIN else None)
+                    env=dict(os.environ, BIT_HIDDEN="1") if WIN else None)
     count = int(proc.stdout.readline())
     settled = (time.perf_counter() - start) * 1000
     found = {}
@@ -101,14 +101,11 @@ def bit(roots, home, label, expect, trace=False, saved=True, name="index.bin", d
         time.sleep(.02)
     proc.stdin.close()
     proc.wait(timeout=60)
-    notes = proc.stderr.read()
-    shown = re.search(r"saved index shown after ([\d.]+) ms", notes)
+    shown = re.search(r"saved index shown after ([\d.]+) ms", proc.stderr.read())
     first = f"saved results after {float(shown[1]):.0f} ms, " if shown else ""
     print(f"{label:36} {first}exact after {settled:.0f} ms, {count} entries{memory}")
     if trace:
         print(" " * 37 + calls(log))
-    if detail:
-        print("".join("    " + line + "\n" for line in notes.splitlines()), end="")
     if found != expect:
         raise AssertionError(f"{label}: found {found}, the disk holds {expect}")
 
@@ -224,19 +221,13 @@ if __name__ == "__main__":
                     (home / saved).unlink(missing_ok=True)
                 bit(roots, home, "BitEverything " + turn, truth(root))
                 Everything.run(home, "Everything " + turn, truth(root))
-            bit(roots, home, "BitEverything relaunch", truth(root), saved=False, detail=True)
+            bit(roots, home, "BitEverything relaunch", truth(root), saved=False)
             Everything.run(home, "Everything relaunch", truth(root))
             change(root, 0)
             bit(roots, home, "BitEverything after changes", truth(root))
             Everything.run(home, "Everything after changes", truth(root))
             for name, saved in [("BitEverything", "index.bin"), ("Everything", "Everything.db")]:
                 print(f"{name} keeps {(home / saved).stat().st_size / 2**20:.2f} MiB on disk")
-            # Each volume by itself shows which one the time goes to.
-            for volume in roots:
-                expect = truth(root) if root.drive == volume[:2] else dict.fromkeys(KINDS, 0)
-                for turn in ["first index", "relaunch"]:
-                    bit([volume], home, f"{volume} alone, {turn}", expect, name=volume[0] + ".bin",
-                        saved=turn == "first index", detail=turn == "relaunch")
         else:
             bit(roots, home, "first index", truth(root))
             cold and flush()
