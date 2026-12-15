@@ -779,8 +779,9 @@ impl Shard<'_> {
             return;
         };
         for root in self.roots {
+            // A location that has gone away is no failure to watch.
             if let Some((path, _)) = self.tree.dirs.get_key_value(root.as_path()) {
-                self.tree.watch_failed |= !watcher.watch(path);
+                self.tree.watch_failed |= !watcher.watch(path) && path.exists();
             }
         }
     }
