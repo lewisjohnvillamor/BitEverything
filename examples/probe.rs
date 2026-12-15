@@ -21,11 +21,13 @@ fn main() {
                 roots: vec![root],
                 hidden: false,
                 excluded: vec![],
+                persist: false,
             },
+            None,
             Arc::new(AtomicBool::new(false)),
             |s| {
                 if !s.scanning {
-                    let _ = tx.send(Arc::new(s));
+                    let _ = tx.send(s);
                 }
             },
         )

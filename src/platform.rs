@@ -11,10 +11,62 @@ pub fn home() -> Option<PathBuf> {
     UserDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
-fn config() -> io::Result<PathBuf> {
+fn project() -> Option<ProjectDirs> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")
+}
+
+fn config() -> io::Result<PathBuf> {
+    project()
         .map(|p| p.config_dir().join("settings.json"))
         .ok_or_else(|| io::Error::other("No settings directory available"))
+}
+
+/// Where the index is kept between launches. `fresh` discards the saved
+/// copy first, as does turning the option off.
+pub fn cache(settings: &Settings, fresh: bool) -> Option<PathBuf> {
+    let path = project()?.cache_dir().join("index.bin");
+    if fresh || !settings.persist {
+        let _ = fs::remove_file(&path);
+    }
+    settings.persist.then_some(path)
+}
+
+/// Other disks and volumes a person may want to search, for one-click adding.
+pub fn drives() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+        // Bit n of the mask is drive letter n. Fixed and removable disks only.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26_u16)
+            .filter(|n| mask >> n & 1 != 0)
+            .map(|n| [u16::from(b'A') + n, u16::from(b':'), u16::from(b'\\'), 0])
+            .filter(|root| matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3))
+            .map(|root| PathBuf::from(String::from_utf16_lossy(&root[..3])))
+            .collect()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let user = home().and_then(|h| h.file_name().map(PathBuf::from));
+        let mut places = vec![PathBuf::from("/Volumes"), "/mnt".into(), "/media".into()];
+        for base in ["/media", "/run/media"] {
+            places.extend(user.iter().map(|u| Path::new(base).join(u)));
+        }
+        // A volume is a folder on a different device than the one holding it.
+        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let mut found = vec![PathBuf::from("/")];
+        for place in places {
+            let inside = device(&place);
+            for item in fs::read_dir(&place).into_iter().flatten().flatten() {
+                let path = item.path();
+                if path.is_dir() && device(&path) != inside {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
 }
 
 pub fn load() -> (Settings, Option<String>) {
@@ -22,6 +74,7 @@ pub fn load() -> (Settings, Option<String>) {
         roots: home().into_iter().collect(),
         hidden: false,
         excluded: vec![],
+        persist: true,
     };
     match config().and_then(fs::read) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {

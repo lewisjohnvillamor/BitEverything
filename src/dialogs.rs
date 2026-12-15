@@ -3,6 +3,7 @@ use super::*;
 impl App {
     pub(super) fn settings(&mut self) {
         self.draft = self.config.clone();
+        self.drives = platform::drives();
         self.error.clear();
         self.input.clear();
         self.dialog = Some(Dialog::Settings);
@@ -136,7 +137,7 @@ impl App {
     }
     fn settings_panel(&mut self, ctx: &Context, ui: &mut Ui) -> bool {
         let mut close = false;
-        ui.label("Only names and metadata are indexed. The index stays in memory and is cleared when you quit.");
+        ui.label("Only names, sizes and dates are indexed. Nothing leaves this computer.");
         let panel_height = (ctx.screen_rect().height() - 305.).max(130.);
         ScrollArea::vertical()
             .id_salt("settings")
@@ -144,6 +145,11 @@ impl App {
             .show(ui, |ui| {
                 self.folder_lists(ui);
                 ui.checkbox(&mut self.draft.hidden, "Include hidden files and folders");
+                ui.checkbox(&mut self.draft.persist, "Keep the index between launches")
+                    .on_hover_text(
+                        "Start from the saved index and read only what changed. \
+                         Turn this off to keep the index in memory only.",
+                    );
                 #[cfg(windows)]
                 if tray::active() {
                     ui.label("Close to keep searching in the tray. Right-click the icon to quit.");
@@ -187,7 +193,7 @@ impl App {
                         Ok(()) => {
                             if self.config != self.draft {
                                 self.config = self.draft.clone();
-                                self.restart(ctx);
+                                self.restart(ctx, false);
                             }
                             close = true;
                         }
@@ -248,6 +254,22 @@ impl App {
                 if !exclude {
                     self.draft.excluded.retain(|p| !p.starts_with(&removed));
                 }
+            }
+            // Whole drives not yet covered by a location, one click each.
+            let mut drive = None;
+            let covered = |d: &&PathBuf| !self.draft.roots.iter().any(|root| d.starts_with(root));
+            if !exclude && self.drives.iter().any(|d| covered(&d)) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Add a drive").size(13.).color(MUTED));
+                    for d in self.drives.iter().filter(covered) {
+                        if ui.small_button(d.display().to_string()).clicked() {
+                            drive = Some(d.clone());
+                        }
+                    }
+                });
+            }
+            if let Some(path) = drive {
+                self.add(path, false);
             }
             if add && let Some(path) = rfd::FileDialog::new().pick_folder() {
                 self.add(path, exclude);

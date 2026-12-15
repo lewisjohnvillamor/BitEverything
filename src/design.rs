@@ -92,6 +92,7 @@ pub enum Icon {
     Home,
     Desktop,
     Download,
+    Drive,
     Settings,
     Search,
     Plus,
@@ -198,6 +199,11 @@ pub fn symbol(p: &Painter, center: Pos2, size: f32, c: Color32, icon: Icon) {
             boxy(2., 4., 20., 13., 2.);
             line(&[(12., 17.), (12., 21.)]);
             line(&[(7., 21.), (17., 21.)])
+        }
+        Drive => {
+            boxy(2., 5., 20., 14., 2.);
+            line(&[(2., 13.), (22., 13.)]);
+            line(&[(16., 16.), (18., 16.)])
         }
         Download => {
             line(&[(12., 2.), (12., 16.)]);

@@ -147,12 +147,13 @@ fn real_files_are_updated_without_explicit_reindex() {
         roots: vec![root.clone()],
         hidden: false,
         excluded: vec![excluded],
+        persist: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let quit = stop.clone();
     let (tx, rx) = mpsc::channel();
     let handle = std::thread::spawn(move || {
-        index::run(settings, quit, |s| {
+        index::run(settings, None, quit, |s| {
             let _ = tx.send(s);
         })
     });
@@ -163,7 +164,7 @@ fn real_files_are_updated_without_explicit_reindex() {
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
                 .expect("missing filesystem update");
             assert!(!s.watch_failed);
-            let results = Query::default().search(Arc::new(s), || false).unwrap();
+            let results = Query::default().search(s, || false).unwrap();
             if results.total == wanted.len()
                 && wanted
                     .iter()
@@ -189,9 +190,7 @@ fn real_files_are_updated_without_explicit_reindex() {
         let updated = rx
             .recv_timeout(until.saturating_duration_since(Instant::now()))
             .unwrap();
-        let r = Query::default()
-            .search(Arc::new(updated), || false)
-            .unwrap();
+        let r = Query::default().search(updated, || false).unwrap();
         if let Some(i) = r.position(&root.join("Keep.PDF"))
             && r.row(i).1.size == 12
         {

@@ -1,0 +1,434 @@
+//! A saved index must come back searchable at once, then converge on the
+//! disk exactly, whatever happened while nothing was watching.
+use biteverything::{
+    index::{self, Directory, Settings, Snapshot},
+    search::Query,
+    store,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(tag: &str) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("bit-{tag}-{}-{stamp}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        #[cfg(not(windows))]
+        let path = fs::canonicalize(path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// Folders written moments ago are deliberately read again on the next
+// launch. Wait until their times can be trusted, as on a disk at rest.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(2200));
+}
+
+struct Engine {
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Arc<Snapshot>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    fn start(settings: &Settings, cache: &Path) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let (settings, cache, quit) = (settings.clone(), cache.to_owned(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            index::run(settings, Some(cache), quit, move |s| {
+                let _ = tx.send(s);
+            })
+        });
+        Self {
+            stop,
+            rx,
+            thread: Some(thread),
+        }
+    }
+    fn next(&self) -> Arc<Snapshot> {
+        self.rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the index stopped publishing")
+    }
+    fn until(&self, wanted: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+        loop {
+            let s = self.next();
+            if wanted(&s) {
+                return s;
+            }
+        }
+    }
+    fn finish(mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+// Every indexed path beneath `root` with whether it is a folder and its size.
+fn listing(s: &Snapshot, root: &Path) -> BTreeMap<String, (bool, u64)> {
+    let mut all = BTreeMap::new();
+    for dir in &s.dirs {
+        for e in &dir.entries {
+            let path = dir.path.join(dir.name(e));
+            let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+            let folder = e.kind == index::Kind::Folder;
+            let size = if folder { 0 } else { e.size };
+            assert!(
+                all.insert(relative.replace('\\', "/"), (folder, size))
+                    .is_none()
+            );
+        }
+    }
+    all
+}
+
+fn disk(root: &Path, at: &Path, all: &mut BTreeMap<String, (bool, u64)>) {
+    for item in fs::read_dir(at).unwrap() {
+        let item = item.unwrap();
+        let meta = item.metadata().unwrap();
+        let path = item.path();
+        let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+        if meta.is_dir() {
+            all.insert(relative.replace('\\', "/"), (true, 0));
+            disk(root, &path, all);
+        } else if meta.is_file() {
+            all.insert(relative.replace('\\', "/"), (false, meta.len()));
+        }
+    }
+}
+
+fn saved(cache: &Path, older: Option<SystemTime>) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fs::metadata(cache)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| older.is_none_or(|o| t > o))
+    {
+        assert!(Instant::now() < until, "the index was never written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn settings(root: &Path) -> Settings {
+    Settings {
+        roots: vec![root.to_owned()],
+        hidden: false,
+        excluded: vec![],
+        persist: true,
+    }
+}
+
+#[test]
+fn a_restart_shows_saved_results_then_matches_the_disk() {
+    let tmp = Temp::new("restart");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("cache/index.bin");
+    for folder in [
+        "a/deep/deeper",
+        "b",
+        "edited",
+        "empty",
+        "moved-from",
+        "gone/inner",
+    ] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for file in [
+        "top.txt",
+        "a/One.PDF",
+        "a/deep/two.txt",
+        "a/deep/deeper/three.txt",
+        "b/four.txt",
+        "edited/grows.log",
+        "moved-from/travels.txt",
+        "gone/inner/lost.txt",
+    ] {
+        fs::write(root.join(file), b"12345").unwrap();
+    }
+    settle();
+    let config = settings(&root);
+
+    let first = Engine::start(&config, &cache);
+    let full = first.until(|s| !s.scanning);
+    assert!(!full.restored);
+    let mut before = BTreeMap::new();
+    disk(&root, &root, &mut before);
+    assert_eq!(listing(&full, &root), before);
+    saved(&cache, None);
+    first.finish();
+
+    // Everything a closed app can miss: new, deleted and renamed names, a
+    // whole new subtree, a removed subtree, and a file rewritten in place,
+    // which leaves its folder's time untouched.
+    fs::write(root.join("a/new.txt"), b"new").unwrap();
+    fs::remove_file(root.join("b/four.txt")).unwrap();
+    fs::rename(root.join("top.txt"), root.join("Top-Renamed.txt")).unwrap();
+    fs::create_dir_all(root.join("fresh/sub")).unwrap();
+    fs::write(root.join("fresh/sub/leaf.txt"), b"leaf").unwrap();
+    fs::remove_dir_all(root.join("gone")).unwrap();
+    fs::rename(
+        root.join("moved-from/travels.txt"),
+        root.join("empty/travels.txt"),
+    )
+    .unwrap();
+    let edited = fs::metadata(root.join("edited"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("edited/grows.log"))
+        .unwrap()
+        .set_len(4096)
+        .unwrap();
+    assert_eq!(
+        fs::metadata(root.join("edited"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        edited
+    );
+    let mut after = BTreeMap::new();
+    disk(&root, &root, &mut after);
+    assert_ne!(before, after);
+
+    let second = Engine::start(&config, &cache);
+    // The first thing published is the saved state, before any scanning.
+    let shown = second.next();
+    assert!(shown.restored && shown.scanning);
+    assert_eq!(listing(&shown, &root), before);
+    // Names are exact as soon as the scan settles.
+    let settled = second.until(|s| !s.scanning);
+    assert!(!settled.restored);
+    let names = |all: &BTreeMap<String, (bool, u64)>| all.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(names(&listing(&settled, &root)), names(&after));
+    // Sizes follow once the background pass reaches the edited file, or at
+    // once where a change journal reported the edit.
+    if listing(&settled, &root) != after {
+        second.until(|s| listing(s, &root) == after);
+    }
+    // Live updates keep working on restored folders.
+    fs::write(root.join("a/deep/deeper/live.txt"), b"live").unwrap();
+    second.until(|s| listing(s, &root).contains_key("a/deep/deeper/live.txt"));
+    second.finish();
+}
+
+#[test]
+fn changed_settings_and_damaged_files_never_show_stale_results() {
+    let tmp = Temp::new("settings");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("index.bin");
+    fs::create_dir_all(root.join("keep")).unwrap();
+    fs::create_dir_all(root.join("private/inner")).unwrap();
+    fs::write(root.join("keep/a.txt"), b"a").unwrap();
+    fs::write(root.join("keep/.dot"), b"dot").unwrap();
+    fs::write(root.join("private/inner/secret.txt"), b"s").unwrap();
+    settle();
+    let mut config = settings(&root);
+    // `rewritten` waits for the index file to be replaced by this run.
+    let expect = |config: &Settings, wanted: &[&str], restored: bool, rewritten: bool| {
+        let written = fs::metadata(&cache).and_then(|m| m.modified()).ok();
+        let engine = Engine::start(config, &cache);
+        let first = engine.next();
+        assert_eq!(first.restored, restored, "{wanted:?}");
+        let s = if first.scanning {
+            engine.until(|s| !s.scanning)
+        } else {
+            first
+        };
+        let found: Vec<_> = listing(&s, &root).into_keys().collect();
+        assert_eq!(found, wanted);
+        if rewritten {
+            saved(&cache, written);
+        }
+        engine.finish();
+    };
+    let all = [
+        "keep",
+        "keep/a.txt",
+        "private",
+        "private/inner",
+        "private/inner/secret.txt",
+    ];
+    expect(&config, &all, false, true);
+    // Nothing changed, so nothing is written either.
+    let untouched = fs::metadata(&cache).unwrap().modified().unwrap();
+    expect(&config, &all, true, false);
+    assert_eq!(fs::metadata(&cache).unwrap().modified().unwrap(), untouched);
+    // An added exclusion hides its subtree even though no folder changed.
+    config.excluded = vec![root.join("private")];
+    expect(&config, &["keep", "keep/a.txt"], true, true);
+    // Removing it brings the subtree back.
+    config.excluded.clear();
+    expect(&config, &all, true, true);
+    // Hidden names were never saved, so that choice starts from the disk.
+    config.hidden = true;
+    let mut with_hidden = all.to_vec();
+    with_hidden.insert(1, "keep/.dot");
+    expect(&config, &with_hidden, false, true);
+    config.hidden = false;
+    expect(&config, &all, false, true);
+
+    // Damage of any kind falls back to a scan and is replaced.
+    let good = fs::read(&cache).unwrap();
+    assert!(store::parse(&good, false).is_some());
+    for damage in 0..4 {
+        let mut bytes = good.clone();
+        match damage {
+            0 => bytes.truncate(bytes.len() / 2),
+            1 => bytes[good.len() - 3] ^= 0x10,
+            2 => bytes[9] ^= 1,
+            _ => bytes.clear(),
+        }
+        fs::write(&cache, &bytes).unwrap();
+        expect(&config, &all, false, true);
+        assert_eq!(fs::read(&cache).unwrap(), good);
+    }
+}
+
+#[test]
+fn every_saved_field_survives_and_no_input_can_panic() {
+    let mut dirs = vec![];
+    for (d, path) in ["/data", "/data/Ünïcode", "/data/Ünïcode/deep", "/other"]
+        .iter()
+        .enumerate()
+    {
+        let mut dir = Directory::new(Arc::from(Path::new(path)));
+        for i in 0..(d * 37) as i64 {
+            let name = match i % 4 {
+                0 => format!("Report-{i:04}.PDF"),
+                1 => format!("notes {i}.txt"),
+                2 => format!("Ångström-{i}.JPG"),
+                _ => format!("folder{i}"),
+            };
+            dir.push(
+                &name,
+                i % 4 == 3,
+                (i as u64) << (i % 40),
+                1_700_000_000 - i * i * 977,
+            );
+        }
+        dir.push("epoch", false, u64::MAX, i64::MIN);
+        dir.push("future", false, 0, i64::MAX);
+        dirs.push(dir);
+    }
+    dirs.push(Directory::new(Arc::from(Path::new("/data/empty"))));
+    let tmp = Temp::new("codec");
+    let file = tmp.0.join("index.bin");
+    let config = Settings {
+        roots: vec!["/data".into(), "/other".into()],
+        hidden: true,
+        excluded: vec!["/data/skip me".into()],
+        persist: true,
+    };
+    let cursors = vec![store::Cursor {
+        root: "/data".into(),
+        journal: u64::MAX - 5,
+        next: 1 << 40,
+    }];
+    let stop = AtomicBool::new(false);
+    store::save(&file, &config, dirs.iter().rev(), &cursors, &stop).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    assert!(store::parse(&bytes, false).is_none());
+    let back = store::parse(&bytes, true).unwrap();
+    assert_eq!(back.cursors, cursors);
+    assert_eq!(back.excluded, config.excluded);
+    let view = |dirs: &[Directory]| {
+        let mut all: Vec<_> = dirs
+            .iter()
+            .map(|d| {
+                let entries: Vec<_> = d
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        (
+                            d.name(e).to_owned(),
+                            d.folded(e).to_owned(),
+                            e.size,
+                            e.modified,
+                            e.kind,
+                        )
+                    })
+                    .collect();
+                (d.path.clone(), entries)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    };
+    assert_eq!(view(&back.dirs), view(&dirs));
+    // The same state always produces the same bytes.
+    store::save(&file, &config, back.dirs.iter(), &cursors, &stop).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    // A stopped indexer leaves the file alone.
+    stop.store(true, Ordering::Relaxed);
+    assert!(store::save(&file, &config, [].iter(), &[], &stop).is_err());
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+
+    // Flip, cut and splice the file thousands of ways. A wrong byte must be
+    // rejected by the checksum, and with the checksum repaired the decoder
+    // must still refuse or return something every search can read.
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for round in 0..6000 {
+        let mut bad = bytes.clone();
+        for _ in 0..1 + random() % 3 {
+            let at = 32 + random() as usize % (bad.len() - 32);
+            match random() % 4 {
+                0 => bad[at] ^= 1 << (random() % 8),
+                1 => bad[at] = random() as u8,
+                2 => bad.truncate(at.max(33)),
+                _ => bad.insert(at, random() as u8),
+            }
+        }
+        if bad == bytes {
+            continue;
+        }
+        assert!(store::parse(&bad, true).is_none(), "round {round}");
+        let (head, body) = bad.split_at_mut(32);
+        head[16..24].copy_from_slice(&(body.len() as u64).to_le_bytes());
+        head[24..32].copy_from_slice(&store::checksum(body).to_le_bytes());
+        if let Some(parsed) = store::parse(&bad, true) {
+            let snapshot = Arc::new(Snapshot {
+                count: parsed.dirs.iter().map(|d| d.entries.len()).sum(),
+                dirs: parsed.dirs.into_iter().map(Arc::new).collect(),
+                ..Default::default()
+            });
+            for text in ["", "report", "ång", "ext:pdf", "path:data"] {
+                let query = Query {
+                    text: text.into(),
+                    limit: usize::MAX,
+                    ..Default::default()
+                };
+                let results = query.search(snapshot.clone(), || false).unwrap();
+                for i in 0..results.hits.len() {
+                    let _ = results.path(i);
+                }
+            }
+        }
+    }
+}

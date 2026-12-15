@@ -60,6 +60,7 @@ struct App {
     input: String,
     dialog: Option<Dialog>,
     error: String,
+    drives: Vec<PathBuf>,
     brand: TextureHandle,
     locations: Vec<(String, Icon, PathBuf)>,
     worker: Worker,
@@ -80,13 +81,15 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
     for path in &config.roots {
         let (name, icon) = if Some(path) == home.as_ref() {
             ("Home".into(), Icon::Home)
+        } else if let Some(name) = path.file_name() {
+            (name.to_string_lossy().into_owned(), Icon::Folder)
         } else {
+            // A whole volume, such as C:\ or /.
+            let name = path.to_string_lossy();
+            let short = name.trim_end_matches('\\');
             (
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned(),
-                Icon::Folder,
+                if short.is_empty() { &name } else { short }.to_owned(),
+                Icon::Drive,
             )
         };
         list.push((name, icon, path.clone()));
@@ -117,7 +120,8 @@ impl App {
         tray::install(cc);
         let (config, message) = platform::load();
         let query = Query::default();
-        let worker = Worker::new(ctx.clone(), config.clone(), query.clone());
+        let cache = platform::cache(&config, false);
+        let worker = Worker::new(ctx.clone(), config.clone(), cache, query.clone());
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -134,6 +138,7 @@ impl App {
             dialog: None,
             input: String::new(),
             error: String::new(),
+            drives: vec![],
             brand,
             worker,
             query,
@@ -147,7 +152,8 @@ impl App {
             toast: message.map(|s| (s, Instant::now())),
         }
     }
-    fn restart(&mut self, ctx: &Context) {
+    // `fresh` reads every location again instead of starting from the saved index.
+    fn restart(&mut self, ctx: &Context, fresh: bool) {
         self.locations = locations(&self.config);
         if self
             .query
@@ -158,7 +164,10 @@ impl App {
             self.query.scope = None;
         }
         self.query.limit = PAGE;
-        self.worker = Worker::new(ctx.clone(), self.config.clone(), self.query.clone());
+        // Stop the previous indexer before its saved index is reused or removed.
+        self.worker.stop();
+        let cache = platform::cache(&self.config, fresh);
+        self.worker = Worker::new(ctx.clone(), self.config.clone(), cache, self.query.clone());
         self.results = Results::default();
         self.selected = 0;
         self.scroll = Some(0.);
@@ -246,7 +255,7 @@ impl App {
             self.focus = true;
         }
         if key(cmd, Key::R) {
-            self.restart(ctx)
+            self.restart(ctx, true)
         }
         if key(cmd, Key::Comma) {
             self.settings();
@@ -459,7 +468,7 @@ impl App {
         )
         .clicked()
         {
-            self.restart(ui.ctx());
+            self.restart(ui.ctx(), true);
         }
         if icon_button(
             ui,
@@ -559,7 +568,9 @@ impl App {
         let y = h - 20.;
         p.hline(SIDE..=w, h - 41., Stroke::new(1_f32, LINE));
         let s = &self.results.snapshot;
-        let (color, status) = if self.loading || s.scanning {
+        let (color, status) = if s.restored {
+            (BLUE, format!("Syncing changes  ·  {}", number(s.count)))
+        } else if self.loading || s.scanning {
             (BLUE, format!("Indexing  ·  {}", number(s.count)))
         } else if s.watch_failed {
             (

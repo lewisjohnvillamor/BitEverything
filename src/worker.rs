@@ -4,6 +4,7 @@ use biteverything::{
 };
 use eframe::egui::Context;
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -25,7 +26,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(ctx: Context, settings: Settings, mut query: Query) -> Self {
+    pub fn new(ctx: Context, settings: Settings, cache: Option<PathBuf>, mut query: Query) -> Self {
         let (tx, requests) = channel();
         // A hidden tray window may not paint for hours. Keep only its latest page.
         let latest = Arc::new(Mutex::new(None));
@@ -35,8 +36,8 @@ impl Worker {
         let updates = tx.clone();
         let done = stop.clone();
         thread::spawn(move || {
-            index::run(settings, done, |s| {
-                let _ = updates.send(Request::Index(Arc::new(s)));
+            index::run(settings, cache, done, move |s| {
+                let _ = updates.send(Request::Index(s));
             })
         });
         let current = revision.clone();
@@ -75,6 +76,9 @@ impl Worker {
         }
     }
 
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
     pub fn submit(&self, query: Query) {
         let id = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.tx.send(Request::Search(id, query));
@@ -91,6 +95,6 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop();
     }
 }

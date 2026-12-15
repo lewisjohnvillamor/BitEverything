@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths: ['src/**', 'assets/**', 'tests/**', 'packaging/**', 'Cargo.*', '.github/workflows/desktop.yml']
+    paths: ['src/**', 'assets/**', 'tests/**', 'packaging/**', 'bench/ntfs-image.sh', 'Cargo.*', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -29,8 +29,34 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test live index and search
-        run: cargo test --locked --no-default-features --test search
+      - name: Test the index, its saved form and the NTFS readers
+        run: cargo test --locked --no-default-features -- --nocapture
+        env:
+          # Hosted Windows runners are administrators on an NTFS system volume.
+          BIT_EXPECT_NTFS: ${{ runner.os == 'Windows' && 'admin' || '' }}
+      - name: Check the file table reader against a real NTFS volume
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ntfs-3g
+          bash bench/ntfs-image.sh "$RUNNER_TEMP/ntfs" 20000
+          BIT_NTFS_IMAGE="$RUNNER_TEMP/ntfs" cargo test --locked --no-default-features --test ntfs -- --nocapture
+      - name: Read the change journal without administrator rights
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $built = cargo test --locked --no-default-features --test ntfs --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'ntfs' }
+          $password = ConvertTo-SecureString "Bit-$(New-Guid)" -AsPlainText -Force
+          New-LocalUser -Name bitstandard -Password $password | Out-Null
+          $who = New-Object System.Management.Automation.PSCredential('bitstandard', $password)
+          $run = Start-Process -FilePath $built.executable -ArgumentList 'a_live_volume', '--nocapture' `
+            -Credential $who -LoadUserProfile -WorkingDirectory $env:PUBLIC -Wait -PassThru `
+            -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          if ($run.ExitCode -or -not (Select-String -Quiet -Path err.txt -Pattern 'journal 0x')) {
+            throw 'A standard user could not follow the change journal'
+          }
       - if: runner.os == 'Windows'
         run: ./packaging/windows.ps1
       - if: runner.os != 'Windows' && matrix.arch == 'X64'
