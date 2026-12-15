@@ -314,6 +314,7 @@ pub fn icon_button(ui: &mut Ui, r: Rect, icon: Icon, tip: &str) -> Response {
         if resp.hovered() { blue() } else { muted() },
         icon,
     );
+    accessible(ui, &resp, tip, None);
     resp.on_hover_text(tip)
 }
 
@@ -394,4 +395,51 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
     } else {
         symbol(p, xy(0., 2.), 15., color, icon)
     }
+}
+
+pub fn accessible(ui: &Ui, resp: &Response, name: &str, selected: Option<bool>) {
+    resp.widget_info(|| match selected {
+        Some(yes) => WidgetInfo::selected(WidgetType::SelectableLabel, resp.enabled(), yes, name),
+        None => WidgetInfo::labeled(WidgetType::Button, resp.enabled(), name),
+    });
+    if let Some(yes) = selected {
+        ui.ctx().accesskit_node_builder(resp.id, |n| {
+            n.set_role(accesskit::Role::ListBoxOption);
+            n.set_label(name);
+            n.set_selected(yes);
+        });
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect.shrink(1.),
+            6,
+            Stroke::new(2., blue()),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+#[test]
+fn screen_reader_controls() {
+    let ctx = Context::default();
+    setup(&ctx);
+    ctx.enable_accesskit();
+    let frame = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
+            let _ = super::nav_button(ui, 85., "Documents", Icon::Doc, true);
+        });
+    });
+    let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Search tips")
+                && node.role() == accesskit::Role::Button)
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Documents") && node.is_selected() == Some(true))
+    );
 }

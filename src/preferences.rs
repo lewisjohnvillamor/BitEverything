@@ -1,9 +1,7 @@
 use super::*;
+#[cfg(not(target_os = "linux"))]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use std::{
-    fs, io,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{fs, io};
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
@@ -47,11 +45,20 @@ impl Preferences {
         });
     }
 }
+#[cfg(target_os = "linux")]
+#[path = "x11_shortcut.rs"]
+mod x11;
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
+pub use x11::Shortcut;
+#[cfg(not(target_os = "linux"))]
 pub struct Shortcut {
     manager: Option<GlobalHotKeyManager>,
     key: Option<HotKey>,
     pending: Arc<AtomicBool>,
 }
+#[cfg(not(target_os = "linux"))]
 impl Shortcut {
     pub fn new(ctx: Context) -> Self {
         let pending = Arc::new(AtomicBool::new(false));
@@ -78,11 +85,6 @@ impl Shortcut {
         let new = if s.is_empty() {
             None
         } else {
-            if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                return Err(
-                    "Use your compositor shortcut with biteverything --quick on Wayland.".into(),
-                );
-            }
             let key = s.parse::<HotKey>().map_err(|e| e.to_string())?;
             if key.mods.is_empty() {
                 return Err("Include a modifier in the shortcut.".into());

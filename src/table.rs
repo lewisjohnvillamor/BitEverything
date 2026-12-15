@@ -63,6 +63,7 @@ impl App {
                     if desc { Icon::Down } else { Icon::Up },
                 );
             }
+            accessible(ui, &resp, &format!("Sort by {name}"), Some(active));
             if resp.clicked() {
                 self.query.descending = if active {
                     !desc
@@ -177,7 +178,9 @@ impl App {
                     self.row_focus = true;
                     self.selected = i;
                 }
-                if resp.double_clicked() {
+                if resp.double_clicked()
+                    || (resp.clicked() && !resp.clicked_by(PointerButton::Primary))
+                {
                     action = Some(Action::Open);
                 }
                 let (dir, e) = self.results.row(i);
@@ -227,6 +230,9 @@ impl App {
                     FontId::proportional(13.),
                     text_color(),
                 );
+                accessible(ui, &resp, name, Some(selected));
+                ui.ctx()
+                    .accesskit_node_builder(resp.id, |n| n.set_description(path.to_string()));
                 if resp.contains_pointer() {
                     if icon_button(
                         ui,

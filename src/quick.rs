@@ -31,6 +31,8 @@ impl App {
                 .font(FontId::proportional(21.))
                 .hint_text("Search files and folders"),
         );
+        ui.ctx()
+            .accesskit_node_builder(edit.id, |n| n.set_label("Quick search"));
         if self.focus {
             edit.request_focus();
             if let Some(mut s) = TextEdit::load_state(ui.ctx(), edit.id) {
@@ -104,10 +106,11 @@ impl App {
                     FontId::proportional(12.),
                     muted(),
                 );
+                accessible(ui, &resp, d.name(e), Some(i == self.selected));
                 if resp.clicked() {
                     self.row_focus = true;
                     self.selected = i;
-                    open = resp.double_clicked()
+                    open = resp.double_clicked() || !resp.clicked_by(PointerButton::Primary)
                 }
             }
         });

@@ -1,6 +1,6 @@
 [package]
 name = "biteverything"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2024"
 default-run = "biteverything"
 rust-version = "1.91"
@@ -10,7 +10,7 @@ repository = "https://github.com/lewisjohnvillamor/BitEverything"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:memmap2", "dep:global-hotkey", "dep:drag", "dep:directories", "dep:serde_json", "dep:windows-sys", "dep:raw-window-handle"]
+desktop = ["dep:eframe", "dep:rfd", "dep:memmap2", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:directories", "dep:serde_json", "dep:windows-sys", "dep:raw-window-handle"]
 
 [[bin]]
 name = "biteverything"
@@ -19,19 +19,18 @@ required-features = ["desktop"]
 
 [dependencies]
 memmap2 = { optional = true, version = "0.9" }
-eframe = { optional = true, version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { optional = true, version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
 notify = "8.2"
 memchr = "2.7"
 directories = { optional = true, version = "6" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { optional = true, version = "1" }
-global-hotkey = { optional = true, version = "0.7" }
 time = { version = "0.3", features = ["local-offset"] }
 rfd = { optional = true, version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { optional = true, version = "0.6" }
-windows-sys = { optional = true, version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { optional = true, version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_Security"] }
 
 [profile.release]
 strip = true
@@ -43,3 +42,7 @@ debug = 0
 
 [target.'cfg(any(windows, target_os="macos"))'.dependencies]
 drag = { optional = true, version = "=2.1.0" }
+global-hotkey = { optional = true, version = "0.7" }
+
+[target.'cfg(target_os="linux")'.dependencies]
+x11rb = { optional = true, version = "0.13" }

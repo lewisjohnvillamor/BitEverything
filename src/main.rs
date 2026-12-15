@@ -327,6 +327,10 @@ impl App {
         if copy_path || key(cmd | Modifiers::SHIFT, Key::C) {
             self.action(ctx, Action::Copy)
         }
+        let editor = Id::new(if self.quick { "quick" } else { "search" });
+        if ctx.memory(|m| m.focused().is_some_and(|id| id != editor)) && !self.row_focus {
+            return;
+        }
         if key(Modifiers::SHIFT, Key::Enter) {
             self.action(ctx, Action::Reveal)
         } else if key(Modifiers::NONE, Key::Enter) {
@@ -512,6 +516,8 @@ impl App {
                 .font(FontId::proportional(16.))
                 .hint_text(RichText::new("Search files and folders").color(muted())),
         );
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_label("Search files and folders"));
         if self.focus {
             resp.request_focus();
             if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
@@ -613,6 +619,7 @@ impl App {
             Sort::Location => "Location",
             Sort::Size => "Size",
         };
+        accessible(ui, &resp, &format!("Sort by {sort_name}"), None);
         symbol(&p, pos2(sort.left() + 14., 98.), 17., muted(), Icon::Sort);
         label(
             &p,
@@ -703,6 +710,7 @@ fn nav_button(ui: &mut Ui, y: f32, name: &str, icon: Icon, active: bool) -> Resp
     let resp = ui
         .interact(r, ui.auto_id_with("nav"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    accessible(ui, &resp, name, Some(active));
     ui.skip_ahead_auto_ids(1);
     let p = ui.painter();
     if active || resp.hovered() {
@@ -753,13 +761,15 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
         blue(),
         Icon::Close,
     );
-    ui.interact(
-        r,
-        ui.make_persistent_id(("chip", r.left() as i32)),
-        Sense::click(),
-    )
-    .on_hover_cursor(CursorIcon::PointingHand)
-    .clicked()
+    let resp = ui
+        .interact(
+            r,
+            ui.make_persistent_id(("chip", r.left() as i32)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    accessible(ui, &resp, &format!("Remove {name} filter"), None);
+    resp.clicked()
 }
 
 impl eframe::App for App {
@@ -777,7 +787,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         self.initial = false;
-        if self.focus || ctx.input(|i| i.pointer.any_pressed()) {
+        if self.focus || ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab)) {
             self.row_focus = false;
         }
         self.keyboard(ctx);
@@ -793,6 +803,21 @@ impl eframe::App for App {
                     self.table(ui, w, h);
                     self.footer(ui, w, h);
                 }
+                let status = ui.interact(
+                    Rect::from_min_size(pos2(0., h - 32.), vec2(1., 1.)),
+                    Id::new("results-status"),
+                    Sense::hover(),
+                );
+                ctx.accesskit_node_builder(status.id, |n| {
+                    n.set_role(accesskit::Role::Status);
+                    n.set_live(accesskit::Live::Polite);
+                    let mut label = format!("{} results", self.results.total);
+                    if self.selected < self.results.hits.len() {
+                        let (d, e) = self.results.row(self.selected);
+                        label.push_str(&format!(", selected {}", d.name(e)));
+                    }
+                    n.set_label(label);
+                });
                 prev.limit = self.query.limit;
                 if self.query != prev {
                     self.row_focus = false;

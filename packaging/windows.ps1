@@ -10,12 +10,22 @@ $res = (Resolve-Path target/icon.res).Path
 cargo rustc --locked --release --bin biteverything -- -C "link-arg=$res"
 if ($LASTEXITCODE) { throw 'Build failed' }
 Copy-Item target/release/biteverything.exe target/BitEverything.exe
+function Protect-BitEverythingBinary([string]$FilePath) {
+    if (-not $env:WINDOWS_CERT_SHA1) { return }
+    $signTool = Join-Path $rc.DirectoryName 'signtool.exe'
+    & $signTool sign /sha1 $env:WINDOWS_CERT_SHA1 /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $FilePath
+    if ($LASTEXITCODE) { throw 'Authenticode signature failed' }
+    & $signTool verify /pa $FilePath
+    if ($LASTEXITCODE) { throw 'Authenticode verification failed' }
+}
+Protect-BitEverythingBinary 'target/BitEverything.exe'
 Compress-Archive -Force -Path target/BitEverything.exe, LICENSE, assets/Inter-OFL.txt -DestinationPath dist/BitEverything-Windows-x64.zip
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (Test-Path $compiler) {
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
     & $compiler "/DVersion=$version" packaging/windows.iss
     if ($LASTEXITCODE) { throw 'Installer build failed' }
+    Protect-BitEverythingBinary "dist/BitEverything-$version-Windows-x64-Setup.exe"
 } else {
     Write-Warning 'Install Inno Setup 6 for the optional per-user installer'
 }

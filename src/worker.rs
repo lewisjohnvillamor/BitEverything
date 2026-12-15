@@ -59,8 +59,8 @@ impl Worker {
             {
                 cached = true;
                 let data = Arc::new(data);
-                if before == Some(stamp) {
-                    seed = Some(data.clone())
+                if stamp[0] != 0 && before.is_some() {
+                    seed = Some((data.clone(), stamp))
                 }
                 let _ = updates.send(Request::Index(data));
             }
@@ -68,7 +68,7 @@ impl Worker {
             index::run_seeded(
                 settings.clone(),
                 done.clone(),
-                || seed.filter(|_| crate::journal::checkpoint(&settings) == before),
+                || seed.and_then(|(data, stamp)| crate::journal::replay(&settings, stamp, data)),
                 |s| {
                     if cached && s.scanning {
                         return;

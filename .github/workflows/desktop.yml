@@ -50,6 +50,9 @@ jobs:
       - name: Exercise desktop cache and platform tests
         if: matrix.arch == 'X64'
         run: cargo test --locked --release --bin biteverything -- --nocapture
+      - name: Check native macOS quick search window
+        if: runner.os == 'macOS' && matrix.arch == 'X64'
+        run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"
       - uses: actions/upload-artifact@v4
         with:
           name: BitEverything-${{ runner.os }}-${{ matrix.arch }}
