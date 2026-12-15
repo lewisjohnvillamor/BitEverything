@@ -2,7 +2,7 @@
 
 Find a file by the part of its name you remember. Start typing, use the arrow keys to select a result, then press **Enter** to open it or **Shift + Enter** to show its folder.
 
-[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/benchmarks.md) · [MIT license](LICENSE)
+[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Measured comparisons with Everything and plocate](docs/optimizations.md) · [MIT license](LICENSE)
 
 ![BitEverything on Linux showing an example folder collection](docs/desktop.png)
 

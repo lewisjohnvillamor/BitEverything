@@ -1,4 +1,6 @@
-# Search measurements
+# Search measurements for 0.1.0
+
+[See the 0.1.1 measurements](optimizations.md) for live updates, memory use and the latest comparisons.
 
 **What we learned.** On one hosted Windows runner, the updated BitEverything adapter delivered results faster than Everything via its SDK in five filename queries. The first run had gone the other way on all three broad queries. Both products returned every expected path. This measures how quickly another program can obtain results under these conditions. It cannot establish which graphical app feels faster or uses less memory.
 
