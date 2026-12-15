@@ -149,6 +149,8 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
         "empty",
         "moved-from",
         "gone/inner",
+        "swap/inner/deep",
+        "swap-next/inner/deep",
     ] {
         fs::create_dir_all(root.join(folder)).unwrap();
     }
@@ -161,6 +163,10 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
         "edited/grows.log",
         "moved-from/travels.txt",
         "gone/inner/lost.txt",
+        "swap/inner/old.txt",
+        "swap/inner/deep/older.txt",
+        "swap-next/inner/new.txt",
+        "swap-next/inner/deep/newer.txt",
     ] {
         fs::write(root.join(file), b"12345").unwrap();
     }
@@ -177,8 +183,11 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
     first.finish();
 
     // Everything a closed app can miss: new, deleted and renamed names, a
-    // whole new subtree, a removed subtree, and a file rewritten in place,
-    // which leaves its folder's time untouched.
+    // whole new subtree, a removed subtree, one folder taking the name and
+    // place of another, and a file rewritten in place, which leaves its
+    // folder's time untouched.
+    fs::rename(root.join("swap"), root.join("swap-old")).unwrap();
+    fs::rename(root.join("swap-next"), root.join("swap")).unwrap();
     fs::write(root.join("a/new.txt"), b"new").unwrap();
     fs::remove_file(root.join("b/four.txt")).unwrap();
     fs::rename(root.join("top.txt"), root.join("Top-Renamed.txt")).unwrap();
@@ -226,9 +235,14 @@ fn a_restart_shows_saved_results_then_matches_the_disk() {
     if listing(&settled, &root) != after {
         second.until(|s| listing(s, &root) == after);
     }
-    // Live updates keep working on restored folders.
+    // Live updates keep working on restored folders, and a folder swapped
+    // for another under the same name brings its own contents with it.
     fs::write(root.join("a/deep/deeper/live.txt"), b"live").unwrap();
-    second.until(|s| listing(s, &root).contains_key("a/deep/deeper/live.txt"));
+    fs::rename(root.join("swap"), root.join("swap-next")).unwrap();
+    fs::rename(root.join("swap-old"), root.join("swap")).unwrap();
+    let mut live = BTreeMap::new();
+    disk(&root, &root, &mut live);
+    second.until(|s| listing(s, &root) == live);
     second.finish();
 }
 

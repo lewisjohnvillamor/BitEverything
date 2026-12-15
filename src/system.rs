@@ -187,6 +187,20 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
+/// The filesystem holding a folder, for telling volumes apart. Windows
+/// volumes copied from one another share a serial number, so there it is
+/// the volume's own name that counts.
+pub fn device(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    if let Some((name, _)) = volume(path) {
+        return Some(std::hash::BuildHasher::hash_one(
+            &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
+            name,
+        ));
+    }
+    stamp(path).map(|s| s.volume)
+}
+
 /// Whether every create, delete and rename inside a folder moves the
 /// folder's own times. Windows makes no such promise for FAT and exFAT and
 /// a network server may answer from a cache, so those are always read again.

@@ -410,12 +410,21 @@ struct Tree {
     ids: Option<HashMap<u64, Arc<Path>, Keyed>>,
     // Whether a filesystem keeps folder times current, asked once each.
     dated: Mutex<HashMap<u64, bool>>,
+    // Folders that could not be read, each counted as skipped once however
+    // often it is tried again.
+    closed: HashSet<Arc<Path>>,
 }
 
 impl Tree {
     fn insert(&mut self, dir: Arc<Directory>) {
-        if let Some(ids) = &mut self.ids {
-            ids.insert(dir.id, dir.path.clone());
+        if let Some(ids) = &mut self.ids
+            && let Some(was) = ids.insert(dir.id, dir.path.clone())
+            && was != dir.path
+            && self.dirs.get(&was).is_some_and(|d| d.id == dir.id)
+        {
+            // The folder has moved here. What is held under its old name
+            // describes nothing any more.
+            self.remove(&was);
         }
         if let Some(old) = self.dirs.insert(dir.path.clone(), dir.clone())
             && old.id != dir.id
@@ -478,32 +487,48 @@ impl Tree {
         self.skipped += skipped;
         match read {
             Ok((dir, ids)) => {
+                if !self.closed.is_empty() {
+                    self.closed.remove(&path);
+                }
                 // Preserve native enumeration order and avoid building a hash
                 // table of paths on the initial walk. Only a rescan needs a diff.
+                let same = old.as_ref().filter(|previous| previous.same(&dir));
                 let mut gone: HashSet<_> = match &old {
-                    Some(previous) if previous.same(&dir) => {
-                        previous.fresh.store(true, Ordering::Relaxed);
-                        return false;
-                    }
-                    Some(previous) => previous.folders().collect(),
-                    None => HashSet::new(),
+                    Some(previous) if same.is_none() => previous.folders().collect(),
+                    _ => HashSet::new(),
                 };
+                // Where folders are known by reference, a different one under
+                // the same name is another folder. A journal says nothing of
+                // what lay beneath the old one, so none of it carries over.
+                if self.ids.is_some() && old.as_ref().is_some_and(|previous| previous.id != dir.id)
+                {
+                    for child in gone.drain() {
+                        self.remove(&child);
+                    }
+                }
                 for (child, id) in dir.folders().zip(ids) {
-                    if !gone.remove(&child) {
+                    // A folder carries over where it was listed before and
+                    // is still held. Anything else is read.
+                    let listed = same.is_some() || gone.remove(&child);
+                    if !listed || !self.dirs.contains_key(child.as_path()) {
                         pending.push(id, child);
                     }
                 }
                 for child in gone {
                     self.remove(&child);
                 }
+                if let Some(previous) = same {
+                    previous.fresh.store(true, Ordering::Relaxed);
+                    return false;
+                }
                 self.insert(Arc::new(dir));
+                true
             }
             Err(_) => {
-                self.skipped += 1;
-                self.remove(&path);
+                self.skipped += usize::from(self.closed.insert(path.clone()));
+                self.remove(&path)
             }
         }
-        true
     }
 }
 
@@ -532,9 +557,14 @@ fn load(
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
-    let root = settings.roots.iter().any(|p| p == path.as_ref());
-    let wanted =
-        (old.is_none() || sweep) && (cfg!(target_os = "linux") || root) && settings.allows(path);
+    let wanted = if cfg!(target_os = "linux") {
+        old.is_none() || sweep
+    } else {
+        // Elsewhere one watch covers a location. A saved one is watched
+        // before any of its folders is compared.
+        old.is_none() && settings.roots.iter().any(|p| p == path.as_ref())
+    };
+    let wanted = wanted && settings.allows(path);
     let watch = wanted.then(|| tree.watcher.as_ref().is_none_or(|w| w.watch(path)));
     // A queued folder can disappear or become a link during a rename.
     // Never follow its replacement outside the selected tree.
@@ -628,6 +658,12 @@ struct Shard<'a> {
     journal: Option<(u64, i64)>,
     // Every listing is known to match the disk as of that position.
     proven: bool,
+    // The newest position for which that held with nothing left to read.
+    // Starting again from an older position than need be only repeats work.
+    safe: Option<i64>,
+    // The scan a launch or a loss of trust began has finished. Folders read
+    // again as they change afterwards are not a scan.
+    settled: bool,
     restored: bool,
     // How many folders to read side by side. One where a disk arm would
     // have to jump between them.
@@ -641,10 +677,7 @@ struct Shard<'a> {
 impl Shard<'_> {
     fn part(&self, scanning: bool, touched: bool) -> Part {
         let mut cursors = self.kept.clone();
-        if let Some((journal, next)) = self.journal
-            && self.proven
-            && !scanning
-        {
+        if let (Some((journal, _)), Some(next)) = (self.journal, self.safe) {
             let held = |root: &&PathBuf| self.tree.dirs.contains_key(root.as_path());
             cursors.extend(self.roots.iter().filter(held).map(|root| Cursor {
                 root: root.clone(),
@@ -671,9 +704,7 @@ impl Shard<'_> {
         let beneath = |d: &&Arc<Directory>| d.path.starts_with(root);
         self.dormant
             .extend(self.tree.dirs.values().filter(beneath).cloned());
-        if let Some((journal, next)) = self.journal
-            && self.proven
-        {
+        if let (Some((journal, _)), Some(next)) = (self.journal, self.safe) {
             self.kept.push(Cursor {
                 root: root.to_owned(),
                 journal,
@@ -694,7 +725,7 @@ impl Shard<'_> {
         self.order = order.into_iter().map(|o| o.1.clone()).collect();
         self.swept = 0;
         self.verified = 0;
-        self.proven = false;
+        (self.proven, self.safe, self.settled) = (false, None, false);
         for root in self.roots {
             if !dirs.contains_key(root.as_path())
                 && !self.pending.waiting.values().any(|p| p == root)
@@ -733,6 +764,25 @@ impl Shard<'_> {
                 .apply(path, had, watch, loaded, &mut self.pending, settings);
         }
         changed
+    }
+
+    // Outside Linux one watch covers a whole location. Set it on every
+    // location already held before any folder is compared with the disk,
+    // whichever of them comes first there.
+    fn guard(&mut self) {
+        let Some(watcher) = self
+            .tree
+            .watcher
+            .as_ref()
+            .filter(|_| !cfg!(target_os = "linux"))
+        else {
+            return;
+        };
+        for root in self.roots {
+            if let Some((path, _)) = self.tree.dirs.get_key_value(root.as_path()) {
+                self.tree.watch_failed |= !watcher.watch(path);
+            }
+        }
     }
 
     // Queue a folder to be read again.
@@ -811,7 +861,7 @@ impl Shard<'_> {
             }
             self.pending.waiting.retain(|_, p| !p.starts_with(root));
             self.order.retain(|p| !p.starts_with(root));
-            (self.swept, self.verified) = (0, 0);
+            (self.swept, self.verified, self.safe) = (0, 0, None);
             read = true;
         }
         if !read {
@@ -866,6 +916,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             skipped: 0,
             ids: journal.map(|_| HashMap::default()),
             dated: Mutex::default(),
+            closed: HashSet::new(),
         },
         pending: Queue::default(),
         order: vec![],
@@ -873,6 +924,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         verified: 0,
         journal,
         proven: false,
+        safe: None,
+        settled: false,
         restored: false,
         threads,
         dormant: vec![],
@@ -932,9 +985,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         volume.as_ref()?.holds(id, from).then_some(from)
     });
     let mut catching = false;
+    s.guard();
     if let (Some(from), Some((id, _))) = (resume, s.journal) {
         s.journal = Some((id, from));
-        s.proven = true;
+        (s.proven, s.safe) = (true, Some(from));
         catching = true;
     } else if s
         .tree
@@ -954,7 +1008,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     } else {
         0
     };
-    let started = Instant::now();
+    let mut started = None;
 
     // Start the background pass somewhere new each launch, so short
     // sessions still cover every folder between them.
@@ -979,10 +1033,15 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             return;
         }
         let waiting = before.is_some_and(|b| !b.load(Ordering::Relaxed));
-        let scanning = catching || !s.pending.waiting.is_empty() || s.swept < s.order.len();
-        let busy = scanning || s.verified < s.order.len();
-        if !scanning {
+        let working = catching || !s.pending.waiting.is_empty() || s.swept < s.order.len();
+        let scanning = working && !s.settled;
+        let busy = working || s.verified < s.order.len();
+        if !working {
+            s.settled = true;
             tabled = 2;
+            // Names are right from here. Whoever shares this disk need not
+            // wait for the background pass as well.
+            done.store(true, Ordering::Relaxed);
         }
         if !busy && !s.proven {
             // Nothing is left unchecked. From here a journal position is
@@ -990,23 +1049,27 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             s.proven = true;
             changed |= s.journal.is_some();
         }
-        if !busy {
-            done.store(true, Ordering::Relaxed);
+        if s.proven && !working {
+            s.safe = s.journal.map(|j| j.1);
         }
         // Publish before waiting, so restored results show at once and a
         // finished scan is never held back behind a quiet filesystem.
         if ((show || changed) && (!busy || last.elapsed() >= PROGRESS)) || scanning != reported {
             hub.update(index, s.part(scanning, changed));
+            if changed {
+                told = s.journal.map_or(0, |j| j.1);
+            }
             (show, changed) = (false, false);
             reported = scanning;
             last = Instant::now();
-            told = s.journal.map_or(0, |j| j.1);
         }
 
+        if !waiting {
+            started.get_or_insert_with(Instant::now);
+        }
         if tabled < 2
-            && !waiting
-            && (tabled == 0 || started.elapsed() >= PATIENCE)
-            && let Some(v) = &mut volume
+            && (tabled == 0 || started.is_some_and(|at| at.elapsed() >= PATIENCE))
+            && let Some(v) = volume.as_mut().filter(|_| !waiting)
         {
             changed |= s.survey(v, tabled == 0);
             tabled += 1;
@@ -1031,7 +1094,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 watch::Change::Lost => batch.rebuild = true,
             }
         }
-        if let (Some(v), Some((id, from))) = (&mut volume, s.journal)
+        if let (Some(v), Some((id, mut from))) = (&mut volume, s.journal)
             && (catching || !busy || polled.elapsed() >= TICK)
         {
             polled = Instant::now();
@@ -1039,33 +1102,44 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             // A record names the folder a name changed in, and what changed.
             // The latter matters when it is itself a folder, such as a root
             // that was renamed away.
-            let known = |c: ntfs::Change| {
+            let mut known = |c: ntfs::Change| {
                 let known = |id: &u64| ids.is_some_and(|ids| ids.contains_key(id));
                 dirty.extend([c.parent, c.id].into_iter().filter(known));
             };
-            match v.changes(id, from, known) {
-                Ok((next, more)) => {
-                    s.journal = Some((id, next));
-                    catching = more;
-                    // Keep the saved position within reach of the journal
-                    // even when nothing in the index itself has changed.
-                    changed |= !busy && next - told > 8 << 20;
+            // Take every record that is waiting: days of them on a launch
+            // that resumes, a handful after that.
+            let read = loop {
+                let more = match v.changes(id, from, &mut known) {
+                    Ok((next, more)) => {
+                        from = next;
+                        more
+                    }
+                    Err(_) => break false,
+                };
+                if !more || stop.load(Ordering::Relaxed) {
+                    break true;
                 }
-                Err(_) => {
-                    // The journal was deleted or outran us. Fall back to
-                    // watching, and check every folder against the disk.
-                    s.journal = None;
-                    s.tree.ids = None;
-                    catching = false;
-                    volume = None;
-                    dirty.clear();
-                    s.tree.watcher = Watcher::new();
-                    s.tree.watch_failed = s.tree.watcher.is_none();
-                    batch.rebuild = true;
-                }
+            };
+            catching = false;
+            if read {
+                s.journal = Some((id, from));
+                // Keep the saved position within reach of the journal even
+                // when nothing in the index itself has changed.
+                changed |= !busy && from - told > 8 << 20;
+            } else {
+                // The journal was deleted or outran us. Fall back to
+                // watching, and check every folder against the disk.
+                s.journal = None;
+                s.tree.ids = None;
+                volume = None;
+                dirty.clear();
+                s.tree.watcher = Watcher::new();
+                s.tree.watch_failed = s.tree.watcher.is_none();
+                s.guard();
+                batch.rebuild = true;
             }
         }
-        if !catching && let Some(ids) = &s.tree.ids {
+        if let Some(ids) = &s.tree.ids {
             // List each changed folder once, however many records named it.
             for id in dirty.drain() {
                 if let Some(path) = ids.get(&id) {
@@ -1136,6 +1210,15 @@ fn beneath(path: &Path, root: &Path) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || ends(rest, false) || ends(root, true))
 }
 
+// The locations on one filesystem, which one worker looks after.
+struct Group {
+    device: Option<u64>,
+    // The mechanical disk beneath, if it is one.
+    spindle: Option<u64>,
+    roots: Vec<PathBuf>,
+    saved: Vec<Directory>,
+}
+
 const SAVE_SCANNING: Duration = Duration::from_secs(5 * 60);
 const SAVE_SETTLED: Duration = Duration::from_secs(30 * 60);
 
@@ -1169,31 +1252,49 @@ pub fn run(
     {
         saved.dirs.retain(|d| settings.allows(&d.path));
     }
+    // Which filesystem and disk a location is on can take long to learn
+    // from a sleeping drive or a server that has gone. Each is asked on a
+    // thread of its own and given only so long to answer.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, root) in settings.roots.iter().cloned().enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || tx.send((i, system::device(&root), system::spindle(&root))));
+    }
+    drop(tx);
+    let mut places = vec![(None, None); settings.roots.len()];
+    let until = Instant::now() + PATIENCE;
+    while let Ok((i, device, spindle)) = rx.recv_timeout(until - Instant::now()) {
+        places[i] = (device, spindle);
+    }
     // One worker per filesystem: separate disks are read side by side and a
     // slow or sleeping drive never holds up another.
-    let mut groups: Vec<(Option<u64>, Vec<PathBuf>, Vec<Directory>)> = vec![];
-    for root in &settings.roots {
-        let volume = system::stamp(root).map(|s| s.volume);
+    let mut groups: Vec<Group> = vec![];
+    for (root, (device, spindle)) in settings.roots.iter().zip(places) {
         match groups
             .iter_mut()
-            .find(|g| volume.is_some() && g.0 == volume)
+            .find(|g| device.is_some() && g.device == device)
         {
-            Some(group) => group.1.push(root.clone()),
-            None => groups.push((volume, vec![root.clone()], vec![])),
+            Some(group) => group.roots.push(root.clone()),
+            None => groups.push(Group {
+                device,
+                spindle,
+                roots: vec![root.clone()],
+                saved: vec![],
+            }),
         }
     }
     // Saved folders come sorted, so one mostly belongs where the last did.
     let mut last = 0;
     for dir in saved.dirs {
-        let holds = |g: &(_, Vec<PathBuf>, _)| g.1.iter().any(|root| dir.path.starts_with(root));
-        let here = |g: &(_, Vec<PathBuf>, _)| g.1.iter().any(|root| beneath(&dir.path, root));
+        let holds = |g: &Group| g.roots.iter().any(|root| dir.path.starts_with(root));
+        let here = |g: &Group| g.roots.iter().any(|root| beneath(&dir.path, root));
         if !groups.get(last).is_some_and(here) {
             match groups.iter().position(holds) {
                 Some(group) => last = group,
                 None => continue,
             }
         }
-        groups[last].2.push(dir);
+        groups[last].saved.push(dir);
     }
     // A folder listed under different exclusions has to be listed again.
     let forced: Vec<PathBuf> = saved
@@ -1238,16 +1339,16 @@ pub fn run(
     }
     // Volumes that share a mechanical disk take turns instead of dragging
     // its heads back and forth between them.
-    let spindles: Vec<_> = groups.iter().map(|g| system::spindle(&g.1[0])).collect();
+    let spindles: Vec<_> = groups.iter().map(|g| g.spindle).collect();
     let cores = system::cores();
     let done: Vec<_> = groups.iter().map(|_| AtomicBool::new(false)).collect();
     std::thread::scope(|scope| {
-        for (i, (_, roots, dirs)) in groups.iter_mut().enumerate() {
+        for (i, group) in groups.iter_mut().enumerate() {
             let before = (0..i)
                 .rev()
                 .find(|&j| spindles[i].is_some() && spindles[j] == spindles[i])
                 .map(|j| &done[j]);
-            let (dirs, roots) = (std::mem::take(dirs), &*roots);
+            let (dirs, roots) = (std::mem::take(&mut group.saved), &*group.roots);
             let (hub, done, settings, stop) = (&hub, &done[i], &settings, &*stop);
             let (cursors, unread, forced) = (&saved.cursors, &saved.unread, &forced);
             let threads = if spindles[i].is_some() { 1 } else { cores };
@@ -1264,7 +1365,7 @@ pub fn run(
         // moment's work on one changed folder is not a scan. `owed` is set
         // while the file still holds what the settings no longer cover.
         let (mut written, mut since, mut first, mut failed) = (0, Instant::now(), true, false);
-        let mut began = Some(Instant::now());
+        let (mut began, mut positions) = (Some(Instant::now()), 0);
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(TICK / 2);
             let Some(path) = &cache else {
@@ -1282,7 +1383,11 @@ pub fn run(
                 Some(at) => at.elapsed().min(since.elapsed()) >= SAVE_SCANNING,
                 // A write that failed is tried again later, not at once.
                 None if failed => since.elapsed() >= SAVE_SCANNING,
-                None => first || since.elapsed() >= SAVE_SETTLED,
+                // A journal position that was not in the file before spares
+                // the next launch a look at every folder.
+                None => {
+                    first || snapshot.cursors.len() > positions || since.elapsed() >= SAVE_SETTLED
+                }
             };
             if !due || (revision == written && !owed) {
                 continue;
@@ -1291,7 +1396,7 @@ pub fn run(
             failed = store::save(path, &settings, dirs, &snapshot.cursors, &stop).is_err();
             since = Instant::now();
             if !failed {
-                written = revision;
+                (written, positions) = (revision, snapshot.cursors.len());
                 first &= snapshot.scanning;
                 owed &= snapshot.scanning;
             }
