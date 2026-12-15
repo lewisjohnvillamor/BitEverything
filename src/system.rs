@@ -107,26 +107,29 @@ mod win {
     /// The volume holding `path`, named `\\?\Volume{...}\` after its top
     /// folder, and its filesystem. A network drive has no such name.
     pub fn volume(path: &Path) -> Option<(String, String)> {
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let mut mount = vec![0_u16; path.len().max(MAX_PATH as usize) + 1];
-        let (mut name, mut kind) = ([0_u16; 64], [0_u16; 16]);
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut mount = vec![0_u16; wide.len().max(MAX_PATH as usize) + 1];
+        let (mut name, mut kind, mut serial) = ([0_u16; 64], [0_u16; 16], 0);
         // Every string is NUL terminated and every buffer sized as declared.
         let ok = unsafe {
-            GetVolumePathNameW(path.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) != 0
+            GetVolumePathNameW(wide.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) != 0
                 && GetVolumeNameForVolumeMountPointW(mount.as_ptr(), name.as_mut_ptr(), 64) != 0
                 && GetVolumeInformationW(
                     name.as_ptr(),
                     null_mut(),
                     0,
-                    null_mut(),
+                    &mut serial,
                     null_mut(),
                     null_mut(),
                     kind.as_mut_ptr(),
                     16,
                 ) != 0
         };
+        // A path that leads through a link onto another volume would be
+        // named after the wrong one. The folder itself knows where it is.
+        let here = ok && super::stamp(path).is_some_and(|s| s.volume == u64::from(serial));
         let text = |s: &[u16]| String::from_utf16_lossy(s.split(|&c| c == 0).next().unwrap());
-        ok.then(|| (text(&name), text(&kind)))
+        here.then(|| (text(&name), text(&kind)))
     }
 
     /// One fixed-size device query on an open volume.
@@ -174,10 +177,21 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
             ) != 0
     };
     let attributes = info.dwFileAttributes;
-    if !ok
-        || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
-        || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
+    // A junction or symbolic link stands in for another place and is never
+    // followed. Any other tag marks an ordinary folder that a driver fills
+    // in, as a cloud folder is.
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    let linked = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && (unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileAttributeTagInfo,
+                (&raw mut tag).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        } == 0
+            || tag.ReparseTag & 0x2000_0000 != 0);
+    if !ok || attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || linked {
         return None;
     }
     Some(Stamp {
@@ -290,8 +304,8 @@ pub fn dated(_: &Path) -> bool {
 }
 
 /// The mechanical disk under a folder, when there is one. Two volumes on
-/// the same platters are scanned in turn so their heads do not fight. A disk
-/// that takes discards is flash or a virtual disk, whatever else it claims.
+/// the same platters are scanned in turn so their heads do not fight. A
+/// virtual disk often claims to spin. One that also takes discards does not.
 #[cfg(target_os = "linux")]
 pub fn spindle(path: &Path) -> Option<u64> {
     use std::{
@@ -310,7 +324,11 @@ pub fn spindle(path: &Path) -> Option<u64> {
     let says = |what: &str| std::fs::read_to_string(disk.join("queue").join(what));
     let spins = says("rotational").ok()?.trim() == "1";
     let discards = says("discard_max_bytes").is_ok_and(|bytes| bytes.trim() != "0");
-    (spins && !discards).then(|| BuildHasherDefault::<DefaultHasher>::default().hash_one(disk))
+    // The buses a virtual machine's disks sit on.
+    let place = disk.to_string_lossy().to_ascii_lowercase();
+    let hosted = place.contains("virtio") || place.contains("vmbus");
+    (spins && !(hosted && discards))
+        .then(|| BuildHasherDefault::<DefaultHasher>::default().hash_one(disk))
 }
 
 #[cfg(windows)]
@@ -323,16 +341,33 @@ pub fn spindle(path: &Path) -> Option<u64> {
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let seeks: DEVICE_SEEK_PENALTY_DESCRIPTOR = ask(
+    let seeks: Option<DEVICE_SEEK_PENALTY_DESCRIPTOR> = ask(
         &volume,
         IOCTL_STORAGE_QUERY_PROPERTY,
         &query(StorageDeviceSeekPenaltyProperty),
-    )?;
+    );
     let trim = query(StorageDeviceTrimProperty);
     let trims: Option<DEVICE_TRIM_DESCRIPTOR> = ask(&volume, IOCTL_STORAGE_QUERY_PROPERTY, &trim);
+    let device = query(StorageDeviceProperty);
+    let device: Option<STORAGE_DEVICE_DESCRIPTOR> =
+        ask(&volume, IOCTL_STORAGE_QUERY_PROPERTY, &device);
     let disk: STORAGE_DEVICE_NUMBER = ask(&volume, IOCTL_STORAGE_GET_DEVICE_NUMBER, &())?;
-    (seeks.IncursSeekPenalty && !trims.is_some_and(|t| t.TrimEnabled))
-        .then_some(disk.DeviceNumber.into())
+    let bus = device.map_or(0, |d| d.BusType);
+    // Flash by its nature, and the buses that carry a virtual machine's disks.
+    let flash = [BusTypeNvme, BusTypeSd, BusTypeMmc, BusTypeSCM, BusTypeUfs].contains(&bus);
+    let hosted = [
+        BusTypeSas,
+        BusTypeiScsi,
+        BusTypeVirtual,
+        BusTypeFileBackedVirtual,
+        BusTypeSpaces,
+    ]
+    .contains(&bus);
+    // A disk that will not say is taken to seek, as a hard disk behind a
+    // USB bridge often will not.
+    let seeks = seeks.is_none_or(|s| s.IncursSeekPenalty);
+    let trims = trims.is_some_and(|t| t.TrimEnabled);
+    (seeks && !flash && !(hosted && trims)).then_some(disk.DeviceNumber.into())
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

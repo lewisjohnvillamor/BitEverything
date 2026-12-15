@@ -526,24 +526,28 @@ pub fn survey(
         slots += span.end - span.record;
     }
 
-    // Whole clusters and whole records both divide a chunk.
+    // Whole clusters and whole records both divide a chunk. Each thread
+    // reads its own stretch of the table from start to end, chunk by chunk.
+    // Where a disk has no arm to move, the stretches are read side by side.
     let chunk = CHUNK.max(cluster) as usize;
-    let mut pieces = vec![];
+    let per = (chunk as u64 / record).max(1);
+    let mut stretches = vec![];
     for span in &spans {
+        let share = (span.end - span.record).div_ceil(threads.max(1) as u64);
+        let share = share.next_multiple_of(per).max(per);
         let mut number = span.record;
         while number < span.end {
-            let count = (span.end - number).min(chunk as u64 / record) as usize;
-            pieces.push((number, count));
-            number += count as u64;
+            let end = span.end.min(number + share);
+            stretches.push((number, end));
+            number = end;
         }
     }
-    // Each thread reads its own stretch of the table from start to end.
-    // Where a disk has no arm to move, the stretches are read side by side.
-    let read = |pieces: &[(u64, usize)]| -> io::Result<Table> {
+    let read = |&(mut number, end): &(u64, u64)| -> io::Result<Table> {
         let mut table = Table::default();
         let mut buffer = vec![0; chunk];
-        for &(number, count) in pieces {
+        while number < end {
             halt()?;
+            let count = (end - number).min(per) as usize;
             let bytes = count * size;
             let buf = &mut buffer[..bytes.next_multiple_of(cluster as usize)];
             map.read(source, number * record / cluster, buf)?;
@@ -553,17 +557,11 @@ pub fn survey(
             for (i, raw) in buf[..bytes].chunks_exact_mut(size).enumerate() {
                 table.add(raw, number as u32 + i as u32, slot + i);
             }
+            number += count as u64;
         }
         Ok(table)
     };
-    let share = pieces.len().div_ceil(threads.max(1)).max(1);
-    let parts: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = pieces
-            .chunks(share)
-            .map(|mine| scope.spawn(|| read(mine)))
-            .collect();
-        workers.into_iter().map(|w| w.join().unwrap()).collect()
-    });
+    let parts = system::spread(&stretches, threads, read);
     let mut table = Table::default();
     for part in parts {
         let part = part?;

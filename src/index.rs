@@ -254,11 +254,12 @@ fn is_visible(meta: &fs::Metadata, _hidden: bool) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        let attrs = meta.file_attributes();
-        if attrs & 0x400 != 0 || (!_hidden && attrs & 2 != 0) {
+        if !_hidden && meta.file_attributes() & 2 != 0 {
             return false;
         }
     }
+    // A link is neither. A cloud or compressed system file, though it
+    // carries link data on Windows, is the ordinary file it looks like.
     meta.is_file() || meta.is_dir()
 }
 
@@ -524,8 +525,13 @@ impl Tree {
                 self.insert(Arc::new(dir));
                 true
             }
-            Err(_) => {
+            Err(e) => {
                 self.skipped += usize::from(self.closed.insert(path.clone()));
+                // A folder that is there but may not be listed keeps what
+                // was known of it. A file table can know more than a listing.
+                if e.kind() == io::ErrorKind::PermissionDenied && old.is_some() {
+                    return false;
+                }
                 self.remove(&path)
             }
         }
@@ -664,6 +670,9 @@ struct Shard<'a> {
     // The scan a launch or a loss of trust began has finished. Folders read
     // again as they change afterwards are not a scan.
     settled: bool,
+    // The folders in `order` are being compared with the disk in the
+    // background, behind a journal that has already been replayed.
+    checking: bool,
     restored: bool,
     // How many folders to read side by side. One where a disk arm would
     // have to jump between them.
@@ -725,7 +734,7 @@ impl Shard<'_> {
         self.order = order.into_iter().map(|o| o.1.clone()).collect();
         self.swept = 0;
         self.verified = 0;
-        (self.proven, self.safe, self.settled) = (false, None, false);
+        (self.proven, self.safe, self.settled, self.checking) = (false, None, false, false);
         for root in self.roots {
             if !dirs.contains_key(root.as_path())
                 && !self.pending.waiting.values().any(|p| p == root)
@@ -846,6 +855,12 @@ impl Shard<'_> {
     // of a visit to every folder. `whole` picks the roots that are entire
     // volumes, and otherwise the rest. Returns whether anything was read.
     fn survey(&mut self, volume: &mut Volume, whole: bool) -> bool {
+        // The table on disk lags what the system still holds in memory. The
+        // journal has those changes, so it is replayed from before they
+        // could have been written out, as measured before the read begins.
+        let lag = self
+            .journal
+            .and_then(|(id, next)| Some((id, volume.since(id, LAG).ok()?.min(next))));
         let mut read = false;
         for root in self.roots {
             let wanted = whole == root.parent().is_none() && self.settings.allows(root);
@@ -868,12 +883,7 @@ impl Shard<'_> {
         if !read {
             return false;
         }
-        // The table on disk lags what the system still holds in memory. The
-        // journal has those changes, so replay it from before they could have
-        // been written out. Without one, compare every folder's time instead.
-        let lag = self
-            .journal
-            .and_then(|(id, next)| Some((id, volume.since(id, LAG).ok()?.min(next))));
+        // Without a journal, every folder's time is compared instead.
         match lag {
             Some(journal) => self.journal = Some(journal),
             None => self.distrust(),
@@ -927,6 +937,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         proven: false,
         safe: None,
         settled: false,
+        checking: false,
         restored: false,
         threads,
         dormant: vec![],
@@ -991,6 +1002,21 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         s.journal = Some((id, from));
         (s.proven, s.safe) = (true, Some(from));
         catching = true;
+        // A journal knows only what Windows wrote. Another system that
+        // mounts the volume keeps none. Where looking costs no seek, each
+        // folder's time is still compared in the background, so that such
+        // changes surface as well.
+        if threads > 1 {
+            let mut order: Vec<_> = s
+                .tree
+                .dirs
+                .values()
+                .map(|d| (d.id & RECORD, &d.path))
+                .collect();
+            order.sort_unstable_by_key(|o| o.0);
+            s.order = order.into_iter().map(|o| o.1.clone()).collect();
+            (s.verified, s.checking) = (s.order.len(), true);
+        }
     } else if s
         .tree
         .dirs
@@ -1034,9 +1060,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             return;
         }
         let waiting = before.is_some_and(|b| !b.load(Ordering::Relaxed));
-        let working = catching || !s.pending.waiting.is_empty() || s.swept < s.order.len();
+        let sweeping = s.swept < s.order.len();
+        let working = catching || !s.pending.waiting.is_empty() || (sweeping && !s.checking);
         let scanning = working && !s.settled;
-        let busy = working || s.verified < s.order.len();
+        let busy = working || sweeping || s.verified < s.order.len();
         if !working {
             s.settled = true;
             tabled = 2;
@@ -1156,7 +1183,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         // Enough folders to keep every thread busy between two looks at
         // what else has happened.
         let width = if threads > 1 { threads * 128 } else { 1 };
-        if s.swept < s.order.len() {
+        if sweeping && !(s.checking && !s.pending.waiting.is_empty()) {
+            let began = Instant::now();
             let end = s.order.len().min(s.swept + width);
             let known = |p: &&Arc<Path>| s.tree.dirs.contains_key(*p);
             let batch = s.order[s.swept..end]
@@ -1166,6 +1194,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 .collect();
             s.swept = end;
             changed |= s.read(batch, true);
+            if s.checking {
+                // In the background, at half speed.
+                std::thread::sleep(began.elapsed());
+                if end == s.order.len() {
+                    s.order = vec![];
+                    (s.swept, s.verified, s.checking) = (0, 0, false);
+                }
+            }
         } else if !s.pending.waiting.is_empty() {
             let batch = std::iter::from_fn(|| s.pending.pop()).take(width);
             let batch = batch.map(Arc::from).collect();
