@@ -45,11 +45,10 @@ jobs:
           New-LocalUser -Name bitstandard -Password $password | Out-Null
           icacls $place /grant 'bitstandard:(OI)(CI)M' | Out-Null
           $who = New-Object System.Management.Automation.PSCredential('bitstandard', $password)
-          $env:BIT_HIDDEN = '1'
-          # The probe answers until its input closes, which the ping holds
-          # open long enough for the index to be written.
+          $env:BIT_HIDDEN = $env:BIT_SAVE = '1'
+          # The probe leaves once its input closes and its index is written.
           foreach ($turn in 'first', 'relaunch') {
-            $line = "ping -n 100 127.0.0.1 >nul | `"$probe`" $place\index.bin C:\ D:\ >nul"
+            $line = "ping -n 2 127.0.0.1 >nul | `"$probe`" $place\index.bin C:\ D:\ >nul"
             Start-Process -FilePath cmd.exe -ArgumentList '/c', $line -Credential $who -LoadUserProfile `
               -WorkingDirectory $place -Wait -RedirectStandardError "$place\$turn.txt"
             "${turn}: $(Get-Content "$place\$turn.txt" -Raw)"

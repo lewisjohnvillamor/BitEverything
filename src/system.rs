@@ -238,7 +238,8 @@ pub fn dated(_: &Path) -> bool {
 }
 
 /// The mechanical disk under a folder, when there is one. Two volumes on
-/// the same platters are scanned in turn so their heads do not fight.
+/// the same platters are scanned in turn so their heads do not fight. A disk
+/// that takes discards is flash or a virtual disk, whatever else it claims.
 #[cfg(target_os = "linux")]
 pub fn spindle(path: &Path) -> Option<u64> {
     use std::{
@@ -254,9 +255,10 @@ pub fn spindle(path: &Path) -> Option<u64> {
     } else {
         &node
     };
-    let rotational = std::fs::read_to_string(disk.join("queue/rotational")).ok()?;
-    (rotational.trim() == "1")
-        .then(|| BuildHasherDefault::<DefaultHasher>::default().hash_one(disk))
+    let says = |what: &str| std::fs::read_to_string(disk.join("queue").join(what));
+    let spins = says("rotational").ok()?.trim() == "1";
+    let discards = says("discard_max_bytes").is_ok_and(|bytes| bytes.trim() != "0");
+    (spins && !discards).then(|| BuildHasherDefault::<DefaultHasher>::default().hash_one(disk))
 }
 
 #[cfg(windows)]
@@ -264,14 +266,21 @@ pub fn spindle(path: &Path) -> Option<u64> {
     let (name, _) = volume(path)?;
     // Without its closing separator the name is the volume, not its top folder.
     let volume = open(Path::new(name.strip_suffix('\\')?), 0, 0).ok()?;
-    let query = STORAGE_PROPERTY_QUERY {
-        PropertyId: StorageDeviceSeekPenaltyProperty,
+    let query = |property| STORAGE_PROPERTY_QUERY {
+        PropertyId: property,
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let seeks: DEVICE_SEEK_PENALTY_DESCRIPTOR = ask(&volume, IOCTL_STORAGE_QUERY_PROPERTY, &query)?;
+    let seeks: DEVICE_SEEK_PENALTY_DESCRIPTOR = ask(
+        &volume,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        &query(StorageDeviceSeekPenaltyProperty),
+    )?;
+    let trim = query(StorageDeviceTrimProperty);
+    let trims: Option<DEVICE_TRIM_DESCRIPTOR> = ask(&volume, IOCTL_STORAGE_QUERY_PROPERTY, &trim);
     let disk: STORAGE_DEVICE_NUMBER = ask(&volume, IOCTL_STORAGE_GET_DEVICE_NUMBER, &())?;
-    seeks.IncursSeekPenalty.then_some(disk.DeviceNumber.into())
+    (seeks.IncursSeekPenalty && !trims.is_some_and(|t| t.TrimEnabled))
+        .then_some(disk.DeviceNumber.into())
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

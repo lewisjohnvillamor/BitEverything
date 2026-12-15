@@ -36,6 +36,8 @@ fn main() {
     let (tx, rx) = channel();
     let shown = AtomicBool::new(false);
     let saved = cache.is_some();
+    let written = |path: &PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let (file, before) = (cache.clone(), cache.as_ref().and_then(written));
     thread::spawn(move || {
         index::run(
             Settings {
@@ -91,5 +93,12 @@ fn main() {
             writeln!(out, "{}", results.path(i).display()).unwrap();
         }
         out.flush().unwrap();
+    }
+    // The index is written a moment after it settles. Give that a chance
+    // when the questions end early, so the next launch can start from it.
+    if let Some(file) = file.filter(|_| std::env::var_os("BIT_SAVE").is_some()) {
+        while written(&file) == before && started.elapsed().as_secs() < 3600 {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }

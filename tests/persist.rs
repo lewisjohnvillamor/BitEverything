@@ -362,6 +362,10 @@ fn every_saved_field_survives_and_no_input_can_panic() {
     let back = store::parse(&bytes, true).unwrap();
     assert_eq!(back.cursors, cursors);
     assert_eq!(back.excluded, config.excluded);
+    // Folders that are listed but were never read are named, to be read next time.
+    assert_eq!(back.unread.len(), 9 + 18 + 27);
+    assert!(back.unread.contains(&"/data/Ünïcode/folder3".into()));
+    assert!(!back.unread.contains(&"/data/empty".into()));
     let view = |dirs: &[Directory]| {
         let mut all: Vec<_> = dirs
             .iter()

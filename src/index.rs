@@ -1,13 +1,13 @@
 //! Immutable per-directory blocks let searches keep reading while a folder changes.
 use crate::{
     ntfs::{self, Volume},
-    store::{self, Cursor},
+    store::{self, Cursor, Keyed},
     system::{self, Stamp},
     watch::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -398,13 +398,13 @@ impl Queue {
 }
 
 struct Tree {
-    dirs: HashMap<Arc<Path>, Arc<Directory>>,
+    dirs: HashMap<Arc<Path>, Arc<Directory>, Keyed>,
     watcher: Option<Watcher>,
     skipped: usize,
     watch_failed: bool,
     // Folders by NTFS file reference, kept only while a change journal
     // reports changes that way.
-    ids: Option<HashMap<u64, Arc<Path>>>,
+    ids: Option<HashMap<u64, Arc<Path>, Keyed>>,
     // Whether a filesystem keeps folder times current, asked once each.
     dated: Mutex<HashMap<u64, bool>>,
 }
@@ -826,6 +826,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     roots: &[PathBuf],
     saved: Vec<Directory>,
     cursors: &[Cursor],
+    unread: &[PathBuf],
     forced: &[PathBuf],
     settings: &Settings,
     stop: &AtomicBool,
@@ -848,11 +849,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         stop,
         roots,
         tree: Tree {
-            dirs: HashMap::new(),
+            dirs: HashMap::default(),
             watch_failed: journal.is_none() && watcher.is_none(),
             watcher,
             skipped: 0,
-            ids: journal.map(|_| HashMap::new()),
+            ids: journal.map(|_| HashMap::default()),
             dated: Mutex::default(),
         },
         pending: Queue::default(),
@@ -865,20 +866,26 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         threads,
     };
 
-    // Keep the saved folders a root still reaches through saved listings,
-    // and queue any folder a listing names that the file did not hold.
-    let mut saved: HashMap<_, _> = saved.into_iter().map(|d| (d.path.clone(), d)).collect();
-    let mut reach = VecDeque::from(roots.to_vec());
-    while let Some(path) = reach.pop_front() {
-        match saved.remove(path.as_path()) {
-            Some(dir) => {
-                reach.extend(dir.folders());
-                s.tree.insert(Arc::new(dir));
-            }
-            None => s.pending.push(0, path),
+    // The file lists each folder after the one that holds it. A folder
+    // whose parent is missing has nothing leading to it and is dropped.
+    for dir in saved {
+        let parent = dir.path.parent();
+        if roots
+            .iter()
+            .any(|root| root.as_os_str() == dir.path.as_os_str())
+            || parent.is_some_and(|p| s.tree.dirs.contains_key(p))
+        {
+            s.tree.insert(Arc::new(dir));
         }
     }
-    drop(saved);
+    let unread = unread
+        .iter()
+        .filter(|p| roots.iter().any(|root| p.starts_with(root)));
+    for path in roots.iter().chain(unread.filter(|p| settings.allows(p))) {
+        if !s.tree.dirs.contains_key(path.as_path()) {
+            s.pending.push(0, path.clone());
+        }
+    }
     s.restored = !s.tree.dirs.is_empty();
     // A listing saved under other exclusions is read under the current ones.
     for parent in forced {
@@ -914,8 +921,13 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // Reading the file table costs the same however little of it is wanted.
     // A whole volume is read that way at once, and anything else only when
     // a scan has not finished by itself within a few seconds. Counts the
-    // two readings, neither of which follows a resumed journal.
-    let mut tabled = if catching { 2 } else { 0 };
+    // two readings. Neither follows a resumed journal, nor helps a saved
+    // index without one, whose folders are compared with the disk regardless.
+    let mut tabled = if catching || (s.restored && s.journal.is_none()) {
+        2
+    } else {
+        0
+    };
     let started = Instant::now();
 
     // Start the background pass somewhere new each launch, so short
@@ -1085,6 +1097,19 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     }
 }
 
+// Whether `path` lies in `root`, judged by their bytes alone. A saved path
+// was built from its root, so this is nearly always enough. The slower
+// comparison of their parts settles the rest.
+fn beneath(path: &Path, root: &Path) -> bool {
+    let root = root.as_os_str().as_encoded_bytes();
+    let rest = path.as_os_str().as_encoded_bytes().strip_prefix(root);
+    let ends = |bytes: &[u8], last: bool| {
+        let at = if last { bytes.last() } else { bytes.first() };
+        at.is_some_and(|&b| std::path::is_separator(b.into()))
+    };
+    rest.is_some_and(|rest| rest.is_empty() || ends(rest, false) || ends(root, true))
+}
+
 const SAVE_SCANNING: Duration = Duration::from_secs(5 * 60);
 const SAVE_SETTLED: Duration = Duration::from_secs(30 * 60);
 
@@ -1092,16 +1117,29 @@ const SAVE_SETTLED: Duration = Duration::from_secs(30 * 60);
 /// With a `cache` file the previous index is searchable immediately and only
 /// what changed since is read from disk.
 pub fn run(
-    settings: Settings,
+    mut settings: Settings,
     cache: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     publish: impl Fn(Arc<Snapshot>) + Sync,
 ) {
+    // A location inside another is already covered by it. Listed twice, its
+    // folders would be read twice and found twice.
+    let mut roots = std::mem::take(&mut settings.roots);
+    roots.sort();
+    roots.dedup();
+    let outermost = |root: &&PathBuf| !roots.iter().any(|r| r != *root && root.starts_with(r));
+    settings.roots = roots.iter().filter(outermost).cloned().collect();
     let mut saved = cache
         .as_deref()
         .and_then(|path| store::load(path, settings.hidden))
         .unwrap_or_default();
-    saved.dirs.retain(|d| settings.allows(&d.path));
+    // Every saved folder was allowed when it was read. Only a location taken
+    // away or an exclusion added since can have changed that.
+    if !saved.roots.iter().all(|r| settings.roots.contains(r))
+        || !settings.excluded.iter().all(|e| saved.excluded.contains(e))
+    {
+        saved.dirs.retain(|d| settings.allows(&d.path));
+    }
     // One worker per filesystem: separate disks are read side by side and a
     // slow or sleeping drive never holds up another.
     let mut groups: Vec<(Option<u64>, Vec<PathBuf>, Vec<Directory>)> = vec![];
@@ -1115,13 +1153,18 @@ pub fn run(
             None => groups.push((volume, vec![root.clone()], vec![])),
         }
     }
+    // Saved folders come sorted, so one mostly belongs where the last did.
+    let mut last = 0;
     for dir in saved.dirs {
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|g| g.1.iter().any(|root| dir.path.starts_with(root)))
-        {
-            group.2.push(dir);
+        let holds = |g: &(_, Vec<PathBuf>, _)| g.1.iter().any(|root| dir.path.starts_with(root));
+        let here = |g: &(_, Vec<PathBuf>, _)| g.1.iter().any(|root| beneath(&dir.path, root));
+        if !groups.get(last).is_some_and(here) {
+            match groups.iter().position(holds) {
+                Some(group) => last = group,
+                None => continue,
+            }
         }
+        groups[last].2.push(dir);
     }
     // A folder listed under different exclusions has to be listed again.
     let forced: Vec<PathBuf> = saved
@@ -1172,11 +1215,12 @@ pub fn run(
                 .map(|j| &done[j]);
             let (dirs, roots) = (std::mem::take(dirs), &*roots);
             let (hub, done, settings, stop) = (&hub, &done[i], &settings, &*stop);
-            let (cursors, forced) = (&saved.cursors, &forced);
+            let (cursors, unread, forced) = (&saved.cursors, &saved.unread, &forced);
             let threads = if spindles[i].is_some() { 1 } else { cores };
             scope.spawn(move || {
                 shard(
-                    i, roots, dirs, cursors, forced, settings, stop, hub, before, done, threads,
+                    i, roots, dirs, cursors, unread, forced, settings, stop, hub, before, done,
+                    threads,
                 )
             });
         }

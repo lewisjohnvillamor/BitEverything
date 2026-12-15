@@ -26,10 +26,14 @@ pub struct Cursor {
 
 #[derive(Default)]
 pub struct Saved {
+    /// Every folder that had been read, each after the folder that holds it.
     pub dirs: Vec<Directory>,
     pub cursors: Vec<Cursor>,
-    /// The exclusions the listings were read under.
+    /// The locations and exclusions the listings were read under.
+    pub roots: Vec<PathBuf>,
     pub excluded: Vec<PathBuf>,
+    /// Folders a listing names that had not been read, or could not be.
+    pub unread: Vec<PathBuf>,
 }
 
 // Fold a 128-bit product back into 64 bits. Two words per multiply keeps
@@ -37,6 +41,47 @@ pub struct Saved {
 fn fold(a: u64, b: u64) -> u64 {
     let wide = u128::from(a) * u128::from(b);
     wide as u64 ^ (wide >> 64) as u64
+}
+
+/// Hashes for the index's own tables with the same step. Folder paths are
+/// hashed by the million, and this takes a fraction of the standard
+/// hasher's time. Each table draws its own secret, so names chosen to
+/// collide in one build of one table collide nowhere else.
+#[derive(Clone)]
+pub(crate) struct Keyed(u64);
+
+impl Default for Keyed {
+    fn default() -> Self {
+        Self(std::hash::BuildHasher::hash_one(
+            &std::hash::RandomState::new(),
+            0,
+        ))
+    }
+}
+
+impl std::hash::BuildHasher for Keyed {
+    type Hasher = Folding;
+    fn build_hasher(&self) -> Folding {
+        Folding(self.0)
+    }
+}
+
+pub(crate) struct Folding(u64);
+
+impl std::hash::Hasher for Folding {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word) ^ (chunk.len() as u64) << 56);
+        }
+    }
+    fn write_u64(&mut self, word: u64) {
+        self.0 = fold(self.0 ^ word, 0x9e37_79b9_7f4a_7c15);
+    }
+    fn finish(&self) -> u64 {
+        fold(self.0, 0xd6e8_feb8_6659_fd93)
+    }
 }
 
 pub fn checksum(bytes: &[u8]) -> u64 {
@@ -215,16 +260,27 @@ pub fn save<'a>(
     // every platform. Its folder is scanned again on the next launch instead.
     let mut dirs: Vec<_> = dirs.filter_map(|d| Some((d.path.to_str()?, d))).collect();
     dirs.sort_unstable_by_key(|d| d.0);
+    // Naming the folders still to be read spares the next launch from
+    // following every listing to find them.
+    let held: std::collections::HashSet<&Path, Keyed> = dirs.iter().map(|d| &*d.1.path).collect();
+    let unread = dirs.iter().flat_map(|d| d.1.folders());
+    let unread: Vec<_> = unread.filter(|p| !held.contains(p.as_path())).collect();
     let mut out = vec![0; HEADER];
-    put(&mut out, settings.excluded.len() as u64);
-    for path in &settings.excluded {
-        text(&mut out, path);
+    for paths in [&settings.roots, &settings.excluded] {
+        put(&mut out, paths.len() as u64);
+        for path in paths {
+            text(&mut out, path);
+        }
     }
     put(&mut out, cursors.len() as u64);
     for c in cursors {
         text(&mut out, &c.root);
         out.extend_from_slice(&c.journal.to_le_bytes());
         out.extend_from_slice(&c.next.to_le_bytes());
+    }
+    put(&mut out, unread.len() as u64);
+    for path in &unread {
+        text(&mut out, path);
     }
     put(&mut out, dirs.len() as u64);
     let mut previous = "";
@@ -276,6 +332,9 @@ pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
     let mut r = Reader(body);
     let mut saved = Saved::default();
     for _ in 0..r.size()? {
+        saved.roots.push(r.text()?.into());
+    }
+    for _ in 0..r.size()? {
         saved.excluded.push(r.text()?.into());
     }
     for _ in 0..r.size()? {
@@ -284,6 +343,9 @@ pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
             journal: r.fixed()?,
             next: r.fixed()? as i64,
         });
+    }
+    for _ in 0..r.size()? {
+        saved.unread.push(r.text()?.into());
     }
     let count = r.size()?;
     let mut previous = String::new();
