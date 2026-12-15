@@ -25,7 +25,13 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(ctx: Context, settings: Settings, mut query: Query) -> Self {
+    pub fn new(
+        ctx: Context,
+        mut settings: Settings,
+        mut query: Query,
+        persist: bool,
+        warm: bool,
+    ) -> Self {
         let (tx, requests) = channel();
         // A hidden tray window may not paint for hours. Keep only its latest page.
         let latest = Arc::new(Mutex::new(None));
@@ -35,9 +41,64 @@ impl Worker {
         let updates = tx.clone();
         let done = stop.clone();
         thread::spawn(move || {
-            index::run(settings, done, |s| {
-                let _ = updates.send(Request::Index(Arc::new(s)));
-            })
+            let path = crate::cache::location();
+            if let Some(p) = &path {
+                settings.excluded.push(p.parent().unwrap().to_owned());
+            }
+            let mut cached = false;
+            let before = if persist {
+                crate::journal::checkpoint(&settings)
+            } else {
+                None
+            };
+            let mut seed = None;
+            if warm
+                && persist
+                && let Some(p) = &path
+                && let Some((data, stamp)) = crate::cache::load(p, &settings)
+            {
+                cached = true;
+                let data = Arc::new(data);
+                if before == Some(stamp) {
+                    seed = Some(data.clone())
+                }
+                let _ = updates.send(Request::Index(data));
+            }
+            let mut saved = None;
+            index::run_seeded(
+                settings.clone(),
+                done.clone(),
+                || seed.filter(|_| crate::journal::checkpoint(&settings) == before),
+                |s| {
+                    if cached && s.scanning {
+                        return;
+                    }
+                    cached = false;
+                    let ready = !s.scanning;
+                    let data = Arc::new(s);
+                    let _ = updates.send(Request::Index(data.clone()));
+                    if persist
+                        && ready
+                        && let Some(p) = &path
+                        && saved.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 300)
+                    {
+                        saved = Some(std::time::Instant::now());
+                        if let Err(e) = crate::cache::save(
+                            p,
+                            &settings,
+                            &data,
+                            if data.skipped == 0 && !data.watch_failed {
+                                before.unwrap_or_default()
+                            } else {
+                                [0, 0]
+                            },
+                            &done,
+                        ) {
+                            eprintln!("Cache write failed {e}");
+                        }
+                    }
+                },
+            )
         });
         let current = revision.clone();
         let quit = stop.clone();
@@ -58,10 +119,17 @@ impl Worker {
                     break;
                 }
                 if let Some(snapshot) = &data
-                    && let Some(results) = query.search(snapshot.clone(), || {
+                    && let Some(mut results) = query.search(snapshot.clone(), || {
                         current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed)
                     })
                 {
+                    if results.total == 0 && !results.snapshot.scanning {
+                        results.suggestion =
+                            biteverything::filters::suggest(&results.snapshot, &query, || {
+                                current.load(Ordering::Relaxed) != id
+                                    || quit.load(Ordering::Relaxed)
+                            });
+                    }
                     *output.lock().unwrap() = Some((id, results));
                     ctx.request_repaint();
                 }

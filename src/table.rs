@@ -14,7 +14,7 @@ impl App {
             (modified, w - 105., "Modified", Sort::Modified),
             (w - 105., w - 24., "Size", Sort::Size),
         ];
-        p.hline(left..=w - 24., 154., Stroke::new(1_f32, LINE));
+        p.hline(left..=w - 24., 154., Stroke::new(1_f32, line()));
         for (x, end, name, sort) in cols {
             let resp = ui
                 .interact(
@@ -29,11 +29,11 @@ impl App {
                     && self.query.text.is_empty());
             let desc = self.query.descending || self.query.sort == Sort::Best;
             let c = if resp.hovered() {
-                BLUE
+                blue()
             } else if active {
-                TEXT
+                text_color()
             } else {
-                MUTED
+                muted()
             };
             let right = sort == Sort::Size;
             let title = p.text(
@@ -97,17 +97,30 @@ impl App {
                 ("No matches", "Try a shorter name or remove a filter.")
             };
             let center = area.center();
-            p.circle_filled(center - vec2(0., 53.), 32., SELECT);
-            symbol(&p, center - vec2(0., 53.), 31., BLUE, Icon::Search);
-            p.text(center, Align2::CENTER_CENTER, title, bold(19.), INK);
+            p.circle_filled(center - vec2(0., 53.), 32., select());
+            symbol(&p, center - vec2(0., 53.), 31., blue(), Icon::Search);
+            p.text(center, Align2::CENTER_CENTER, title, bold(19.), ink());
             p.text(
                 center + vec2(0., 30.),
                 Align2::CENTER_CENTER,
                 sub,
                 FontId::proportional(14.),
-                MUTED,
+                muted(),
             );
             if !self.loading && !self.results.snapshot.scanning {
+                if let Some(word) = &self.results.suggestion {
+                    if ui
+                        .put(
+                            Rect::from_center_size(center + vec2(0., 74.), vec2(270., 34.)),
+                            Button::new(format!("Search for “{word}”")),
+                        )
+                        .clicked()
+                    {
+                        self.query.text = word.clone();
+                        self.focus = true
+                    }
+                    return;
+                }
                 let settings = self.results.snapshot.count == 0;
                 if ui
                     .put(
@@ -151,9 +164,17 @@ impl App {
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                 let r = rect(left - 8., raw.top() + 1., width + 16., ROW - 2.);
                 let resp = ui
-                    .interact(r, ui.make_persistent_id(("row", i)), Sense::click())
+                    .interact(
+                        r,
+                        ui.make_persistent_id(("row", i)),
+                        Sense::click_and_drag(),
+                    )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                if resp.drag_started() && !self.waiting {
+                    self.drag = Some(self.results.path(i));
+                }
                 if resp.clicked() || resp.secondary_clicked() {
+                    self.row_focus = true;
                     self.selected = i;
                 }
                 if resp.double_clicked() {
@@ -176,7 +197,7 @@ impl App {
                 let y = r.center().y;
                 let selected = self.selected == i;
                 if selected || resp.contains_pointer() {
-                    p.rect_filled(r, 8, if selected { SELECT } else { HOVER });
+                    p.rect_filled(r, 8, if selected { select() } else { hover() });
                 }
                 file_icon(p, pos2(left + 21., y), e.kind, dir.folded(e));
                 clipped(
@@ -189,7 +210,7 @@ impl App {
                     } else {
                         FontId::proportional(14.)
                     },
-                    INK,
+                    ink(),
                 );
                 clipped(
                     p,
@@ -197,14 +218,14 @@ impl App {
                     modified - location - 16.,
                     short.as_deref().unwrap_or(&path),
                     FontId::proportional(13.),
-                    MUTED,
+                    muted(),
                 );
                 label(
                     p,
                     pos2(modified + 8., y),
                     platform::modified(e.modified, now),
                     FontId::proportional(13.),
-                    TEXT,
+                    text_color(),
                 );
                 if resp.contains_pointer() {
                     if icon_button(
@@ -239,7 +260,7 @@ impl App {
                             platform::bytes(e.size)
                         },
                         FontId::proportional(13.),
-                        TEXT,
+                        text_color(),
                     );
                 }
                 resp.on_hover_text(format!("{}\n{}", name, path))
@@ -247,6 +268,7 @@ impl App {
                         ui.set_min_width(164.);
                         for (name, a) in [
                             ("Open", Action::Open),
+                            ("Preview", Action::Preview),
                             ("Show in folder", Action::Reveal),
                             ("Copy full path", Action::Copy),
                         ] {

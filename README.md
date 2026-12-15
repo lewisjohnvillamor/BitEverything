@@ -14,9 +14,15 @@ This is a preview release. Open the latest successful **Desktop builds** run and
 | --- | --- | --- |
 | Windows x64 | Portable ZIP | Extract it and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
 | macOS | Apple silicon or Intel app ZIP | Unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
-| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.1.1-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.5.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
 
 The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
+
+## New in 0.5.0
+
+Press **Ctrl + Shift + Space** to bring up quick search from another app on Windows, macOS or X11. Customize or disable the shortcut in Settings. On Wayland bind `biteverything --quick` in your compositor. Ctrl/Cmd + J switches layouts. Escape minimizes quick search.
+
+Settings also includes system, light and dark themes, launch at sign-in and an optional local cache. [How startup, monitoring and privacy work](docs/desktop.md).
 
 ## Find the right file
 
@@ -24,6 +30,8 @@ The first launch scans your home directory in the background. Start searching wh
 
 | Type | Matches |
 | --- | --- |
+| `*.png size:>1mb` | PNG files larger than 1 MiB |
+| `date:today` or `date:7d` | Modified today or in the last seven days |
 | `deck final` | Both words, in either order |
 | `"annual report" -draft` | The phrase without the word “draft” |
 | `ext:pdf,docx invoice` | An invoice in either file type |
@@ -33,6 +41,8 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl/Cmd + D | Save or remove the current search text |
+| Space after selecting a row, or F3 | Preview |
 | Ctrl/Cmd + K or F | Focus search and select the query |
 | ↑ / ↓ or Page Up / Down | Move through matches |
 | Enter / Shift + Enter | Open / show in folder |
@@ -45,10 +55,10 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 ## Privacy and tradeoffs
 
 - The app reads names, sizes and modification times. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
-- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index lives in memory and is rebuilt on launch. A mounted remote folder can generate filesystem traffic.
+- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The optional local cache loads previous results while the app checks the folders. A mounted remote folder can generate filesystem traffic.
 - File notifications update changed names in batches. Directory changes and ambiguous events trigger a folder refresh. The status bar reports skipped items and limited monitoring. Use Refresh after reconnecting a drive, after permission changes, or when a filesystem drops events.
-- This is a directory walker. It does not read the NTFS master file table or USN journal. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
-- The scanner skips symlinks, Windows reparse points (including some cloud placeholders), non-UTF-8 filenames, special files and inaccessible items. Hidden entries are off by default. Some scripts may need additional font coverage. The app uses a light theme and requires a working OpenGL desktop.
+- This is a directory walker. Windows can use the NTFS journal checkpoint to reuse an unchanged volume. It does not read the master file table. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
+- The scanner skips symlinks, Windows reparse points (including some cloud placeholders), non-UTF-8 filenames, special files and inaccessible items. Hidden entries are off by default. Some scripts may need additional font coverage. The app follows the system theme and requires a working OpenGL desktop.
 - File content search, cloud sync and paid integrations are outside this build. MCP and payment providers would be separate opt-in components.
 
 ## Build from source

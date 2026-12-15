@@ -11,3 +11,11 @@ cargo rustc --locked --release --bin biteverything -- -C "link-arg=$res"
 if ($LASTEXITCODE) { throw 'Build failed' }
 Copy-Item target/release/biteverything.exe target/BitEverything.exe
 Compress-Archive -Force -Path target/BitEverything.exe, LICENSE, assets/Inter-OFL.txt -DestinationPath dist/BitEverything-Windows-x64.zip
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+if (Test-Path $compiler) {
+    $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+    & $compiler "/DVersion=$version" packaging/windows.iss
+    if ($LASTEXITCODE) { throw 'Installer build failed' }
+} else {
+    Write-Warning 'Install Inno Setup 6 for the optional per-user installer'
+}

@@ -1,8 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod cache;
 mod design;
 mod dialogs;
+mod journal;
 mod platform;
+mod preferences;
+mod quick;
 mod table;
 #[cfg(windows)]
 mod tray;
@@ -41,6 +45,7 @@ const MOD: &str = if cfg!(target_os = "macos") {
 const ROW: f32 = 46.;
 
 enum Dialog {
+    Preview(PathBuf, String),
     Help,
     Settings,
     Open(PathBuf),
@@ -48,12 +53,21 @@ enum Dialog {
 
 #[derive(Copy, Clone)]
 enum Action {
+    Preview,
     Open,
     Reveal,
     Copy,
 }
 
 struct App {
+    prefs: preferences::Preferences,
+    options: preferences::Preferences,
+    shortcut: preferences::Shortcut,
+    quick: bool,
+    full_size: Vec2,
+    drag: Option<PathBuf>,
+    initial: bool,
+    row_focus: bool,
     home: Option<PathBuf>,
     config: Settings,
     draft: Settings,
@@ -117,7 +131,17 @@ impl App {
         tray::install(cc);
         let (config, message) = platform::load();
         let query = Query::default();
-        let worker = Worker::new(ctx.clone(), config.clone(), query.clone());
+        let prefs = preferences::Preferences::load();
+        prefs.apply_theme(ctx);
+        let mut shortcut = preferences::Shortcut::new(ctx.clone());
+        let message = message.or_else(|| shortcut.set(&prefs.hotkey).err());
+        let worker = Worker::new(
+            ctx.clone(),
+            config.clone(),
+            query.clone(),
+            prefs.cache,
+            true,
+        );
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -127,6 +151,14 @@ impl App {
             TextureOptions::LINEAR,
         );
         Self {
+            options: prefs.clone(),
+            prefs,
+            shortcut,
+            quick: false,
+            full_size: vec2(1080., 720.),
+            drag: None,
+            initial: true,
+            row_focus: false,
             home: platform::home(),
             locations: locations(&config),
             draft: config.clone(),
@@ -158,7 +190,13 @@ impl App {
             self.query.scope = None;
         }
         self.query.limit = PAGE;
-        self.worker = Worker::new(ctx.clone(), self.config.clone(), self.query.clone());
+        self.worker = Worker::new(
+            ctx.clone(),
+            self.config.clone(),
+            self.query.clone(),
+            self.prefs.cache,
+            false,
+        );
         self.results = Results::default();
         self.selected = 0;
         self.scroll = Some(0.);
@@ -192,6 +230,7 @@ impl App {
         }
         let path = self.results.path(self.selected);
         match action {
+            Action::Preview => self.preview(path),
             Action::Copy => {
                 ctx.copy_text(path.to_string_lossy().into_owned());
                 self.notify("Path copied");
@@ -242,6 +281,16 @@ impl App {
         }
         let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
         let cmd = Modifiers::COMMAND;
+        if key(cmd, Key::J) {
+            self.switch_mode(ctx, !self.quick);
+        }
+        if key(cmd, Key::D) {
+            self.bookmark();
+        }
+        if key(Modifiers::NONE, Key::F3) || (self.row_focus && key(Modifiers::NONE, Key::Space)) {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t==" ")));
+            self.action(ctx, Action::Preview);
+        }
         if key(cmd, Key::K) || key(cmd, Key::F) {
             self.focus = true;
         }
@@ -255,6 +304,10 @@ impl App {
             self.dialog = Some(Dialog::Help)
         }
         if key(Modifiers::NONE, Key::Escape) {
+            if self.quick {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                return;
+            }
             if self.query.text.is_empty() {
                 self.query.scope = None;
                 self.query.kind = None;
@@ -279,7 +332,7 @@ impl App {
         } else if key(Modifiers::NONE, Key::Enter) {
             self.action(ctx, Action::Open)
         }
-        let height = ctx.screen_rect().height() - 197.;
+        let height = ctx.screen_rect().height() - if self.quick { 120. } else { 197. };
         let step = (height / ROW).floor() as isize;
         for (code, delta) in [
             (Key::ArrowDown, 1),
@@ -288,6 +341,7 @@ impl App {
             (Key::PageUp, -step),
         ] {
             if key(Modifiers::NONE, code) {
+                self.row_focus = true;
                 self.selected = self
                     .selected
                     .saturating_add_signed(delta)
@@ -305,14 +359,14 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui, h: f32) {
         let p = ui.painter().clone();
         p.rect_filled(rect(0., 0., SIDE, h), 0, rgb(0xf6f8fb));
-        p.vline(SIDE, 0. ..=h, Stroke::new(1_f32, LINE));
+        p.vline(SIDE, 0. ..=h, Stroke::new(1_f32, line()));
         p.image(
             self.brand.id(),
             rect(21., 22., 32., 32.),
             rect(0., 0., 1., 1.),
-            WHITE,
+            Color32::WHITE,
         );
-        label(&p, pos2(63., 38.), "BitEverything", bold(17.), INK);
+        label(&p, pos2(63., 38.), "BitEverything", bold(17.), ink());
 
         let mut nav = ui.new_child(UiBuilder::new().max_rect(rect(0., 71., SIDE, h - 134.)));
         ScrollArea::vertical().id_salt("nav").show(&mut nav, |ui| {
@@ -320,7 +374,7 @@ impl App {
             ui.set_min_height(locations_y + 32. + self.locations.len() as f32 * 36.);
             let top = ui.max_rect().top();
             let p = ui.painter().clone();
-            label(&p, pos2(24., top + 10.), "Library", bold(12.), MUTED);
+            label(&p, pos2(24., top + 10.), "Library", bold(12.), muted());
             for (i, (name, icon, kind)) in LIBRARY.iter().enumerate() {
                 let active =
                     self.query.kind == *kind && (kind.is_some() || self.query.scope.is_none());
@@ -333,7 +387,7 @@ impl App {
                 }
             }
             let y = top + locations_y;
-            label(&p, pos2(24., y + 10.), "Locations", bold(12.), MUTED);
+            label(&p, pos2(24., y + 10.), "Locations", bold(12.), muted());
             if icon_button(
                 ui,
                 rect(SIDE - 42., y - 3., 26., 26.),
@@ -363,8 +417,49 @@ impl App {
                     self.focus = true;
                 }
             }
+            let y = y + 29. + self.locations.len() as f32 * 36. + 10.;
+            ui.set_min_height(y - top + 78. + self.prefs.saved.len() as f32 * 36.);
+            if nav_button(ui, y, "Quick search", Icon::Search, false)
+                .on_hover_text(format!("{MOD} J"))
+                .clicked()
+            {
+                self.switch_mode(ui.ctx(), true)
+            }
+            if nav_button(
+                ui,
+                y + 36.,
+                if self.prefs.saved.contains(&self.query.text) {
+                    "Unsave search"
+                } else {
+                    "Save search"
+                },
+                Icon::Plus,
+                false,
+            )
+            .on_hover_text(format!("{MOD} D"))
+            .clicked()
+            {
+                self.bookmark()
+            }
+            for (i, name) in self.prefs.saved.iter().enumerate() {
+                if nav_button(
+                    ui,
+                    y + 72. + i as f32 * 36.,
+                    name,
+                    Icon::Search,
+                    *name == self.query.text,
+                )
+                .clicked()
+                {
+                    self.query = Query {
+                        text: name.clone(),
+                        ..Default::default()
+                    };
+                    self.focus = true
+                }
+            }
         });
-        p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1_f32, LINE));
+        p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1_f32, line()));
         if nav_button(ui, h - 48., "Settings", Icon::Settings, false).clicked() {
             self.settings();
         }
@@ -376,7 +471,7 @@ impl App {
         let bar = rect(x, 18., w - x - 104., 42.);
         let id = Id::new("search");
         let focused = ui.memory(|m| m.has_focus(id)) || self.focus;
-        p.rect_filled(bar, 11, WHITE);
+        p.rect_filled(bar, 11, surface());
         if focused {
             p.rect_stroke(
                 bar.expand(2.),
@@ -402,7 +497,7 @@ impl App {
             &p,
             pos2(x + 21., 39.),
             20.,
-            if focused { BLUE } else { MUTED },
+            if focused { blue() } else { muted() },
             Icon::Search,
         );
         let edit = rect(x + 39., 19., bar.width() - 110., 40.);
@@ -415,7 +510,7 @@ impl App {
                 .vertical_align(Align::Center)
                 .desired_width(edit.width())
                 .font(FontId::proportional(16.))
-                .hint_text(RichText::new("Search files and folders").color(MUTED)),
+                .hint_text(RichText::new("Search files and folders").color(muted())),
         );
         if self.focus {
             resp.request_focus();
@@ -431,14 +526,14 @@ impl App {
         }
         if self.query.text.is_empty() {
             let key = rect(bar.right() - 62., 28., 52., 22.);
-            p.rect_filled(key, 5, HOVER);
-            p.rect_stroke(key, 5, Stroke::new(1_f32, LINE), StrokeKind::Inside);
+            p.rect_filled(key, 5, hover());
+            p.rect_stroke(key, 5, Stroke::new(1_f32, line()), StrokeKind::Inside);
             p.text(
                 key.center(),
                 Align2::CENTER_CENTER,
                 format!("{MOD} K"),
                 FontId::proportional(11.),
-                MUTED,
+                muted(),
             );
         } else if icon_button(
             ui,
@@ -476,16 +571,16 @@ impl App {
         } else {
             LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
         };
-        let title_rect = p.text(pos2(x, 98.), Align2::LEFT_CENTER, title, bold(23.), INK);
+        let title_rect = p.text(pos2(x, 98.), Align2::LEFT_CENTER, title, bold(23.), ink());
         let count = if self.loading {
             "…".into()
         } else {
             number(self.results.total)
         };
-        let galley = p.layout_no_wrap(count, bold(12.), MUTED);
+        let galley = p.layout_no_wrap(count, bold(12.), muted());
         let badge = rect(title_rect.right() + 10., 87., galley.size().x + 16., 22.);
-        p.rect_filled(badge, 11, HOVER);
-        p.galley(badge.center() - galley.size() / 2., galley, MUTED);
+        p.rect_filled(badge, 11, hover());
+        p.galley(badge.center() - galley.size() / 2., galley, muted());
         let mut start = badge.right() + 12.;
         if self.query.kind.is_some() && !self.query.text.is_empty() {
             let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
@@ -508,7 +603,7 @@ impl App {
             .interact(sort, Id::new("sort"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if resp.hovered() {
-            p.rect_filled(sort, 7, HOVER);
+            p.rect_filled(sort, 7, hover());
         }
         let sort_name = match self.query.sort {
             Sort::Best if self.query.text.is_empty() => "Newest first",
@@ -518,15 +613,15 @@ impl App {
             Sort::Location => "Location",
             Sort::Size => "Size",
         };
-        symbol(&p, pos2(sort.left() + 14., 98.), 17., MUTED, Icon::Sort);
+        symbol(&p, pos2(sort.left() + 14., 98.), 17., muted(), Icon::Sort);
         label(
             &p,
             pos2(sort.left() + 30., 98.),
             sort_name,
             FontId::proportional(13.),
-            TEXT,
+            text_color(),
         );
-        symbol(&p, pos2(sort.right() - 11., 98.), 14., MUTED, Icon::Down);
+        symbol(&p, pos2(sort.right() - 11., 98.), 14., muted(), Icon::Down);
         Popup::menu(&resp).show(|ui| {
             ui.set_min_width(145.);
             for (sort, desc, name) in [
@@ -557,10 +652,10 @@ impl App {
     fn footer(&mut self, ui: &Ui, w: f32, h: f32) {
         let p = ui.painter();
         let y = h - 20.;
-        p.hline(SIDE..=w, h - 41., Stroke::new(1_f32, LINE));
+        p.hline(SIDE..=w, h - 41., Stroke::new(1_f32, line()));
         let s = &self.results.snapshot;
         let (color, status) = if self.loading || s.scanning {
-            (BLUE, format!("Indexing  ·  {}", number(s.count)))
+            (blue(), format!("Indexing  ·  {}", number(s.count)))
         } else if s.watch_failed {
             (
                 rgb(0xc77512),
@@ -584,7 +679,7 @@ impl App {
             pos2(SIDE + 40., y),
             status,
             FontId::proportional(12.),
-            MUTED,
+            muted(),
         );
         let hint = if w > 930. {
             format!(
@@ -598,7 +693,7 @@ impl App {
             Align2::RIGHT_CENTER,
             hint,
             FontId::proportional(12.),
-            MUTED,
+            muted(),
         );
     }
 }
@@ -617,7 +712,7 @@ fn nav_button(ui: &mut Ui, y: f32, name: &str, icon: Icon, active: bool) -> Resp
         p,
         pos2(34., y + 17.),
         18.,
-        if active { BLUE } else { rgb(0x617087) },
+        if active { blue() } else { rgb(0x617087) },
         icon,
     );
     clipped(
@@ -630,7 +725,7 @@ fn nav_button(ui: &mut Ui, y: f32, name: &str, icon: Icon, active: bool) -> Resp
         } else {
             FontId::proportional(14.)
         },
-        if active { BLUE } else { TEXT },
+        if active { blue() } else { text_color() },
     );
     resp
 }
@@ -642,20 +737,20 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
     }
     let r = rect(*x, 86., width, 24.);
     *x += width + 6.;
-    ui.painter().rect_filled(r, 7, SELECT);
+    ui.painter().rect_filled(r, 7, select());
     clipped(
         ui.painter(),
         pos2(r.left() + 8., 98.),
         width - 30.,
         name,
         bold(12.),
-        BLUE,
+        blue(),
     );
     symbol(
         ui.painter(),
         pos2(r.right() - 12., 98.),
         12.,
-        BLUE,
+        blue(),
         Icon::Close,
     );
     ui.interact(
@@ -670,35 +765,56 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll();
-        let prev = self.query.clone();
+        let mut prev = self.query.clone();
+        palette(ctx.theme() == Theme::Dark);
+        if self.shortcut.take() || (self.initial && std::env::args_os().any(|a| a == "--quick")) {
+            self.dialog = None;
+            self.query = Query::default();
+            self.switch_mode(ctx, true);
+        }
+        #[cfg(windows)]
+        if self.initial && tray::active() && std::env::args_os().any(|a| a == "--tray") {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        self.initial = false;
+        if self.focus || ctx.input(|i| i.pointer.any_pressed()) {
+            self.row_focus = false;
+        }
         self.keyboard(ctx);
         CentralPanel::default()
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(surface()))
             .show(ctx, |ui| {
                 let (w, h) = (ui.max_rect().width(), ui.max_rect().height());
-                self.sidebar(ui, h);
-                self.toolbar(ui, w);
+                if self.quick {
+                    self.quick_panel(ui)
+                } else {
+                    self.sidebar(ui, h);
+                    self.toolbar(ui, w);
+                    self.table(ui, w, h);
+                    self.footer(ui, w, h);
+                }
+                prev.limit = self.query.limit;
                 if self.query != prev {
+                    self.row_focus = false;
                     self.selected = 0;
                     self.scroll = Some(0.);
                     self.query.limit = PAGE;
                     self.waiting = true;
                     self.worker.submit(self.query.clone());
                 }
-                self.table(ui, w, h);
-                self.footer(ui, w, h);
+
                 if let Some((msg, start)) = &self.toast
                     && start.elapsed() < Duration::from_secs(4)
                 {
                     let r = rect(SIDE + 24., h - 90., w - SIDE - 48., 38.);
-                    ui.painter().rect_filled(r, 10, INK);
+                    ui.painter().rect_filled(r, 10, ink());
                     clipped(
                         ui.painter(),
                         r.left_center() + vec2(14., 0.),
                         r.width() - 28.,
                         msg,
                         FontId::proportional(14.),
-                        WHITE,
+                        surface(),
                     );
                     ctx.request_repaint_after(
                         Duration::from_secs(4) - start.elapsed().min(Duration::from_secs(4)),
@@ -706,6 +822,30 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
+        if let Some(path) = self.drag.take() {
+            #[cfg(any(windows, target_os = "macos"))]
+            if drag::start_drag(
+                _frame,
+                drag::DragItem::Files(vec![path]),
+                drag::Image::Raw(include_bytes!("../assets/window.png").to_vec()),
+                |_, _| {},
+                Default::default(),
+            )
+            .is_err()
+            {
+                self.notify("Drag unavailable")
+            }
+            #[cfg(target_os = "linux")]
+            if let Ok(mut child) = std::process::Command::new("dragon-drop")
+                .arg("--and-exit")
+                .arg(path)
+                .spawn()
+            {
+                std::thread::spawn(move || child.wait());
+            } else {
+                self.notify("Install dragon-drop for drag support")
+            }
+        }
     }
 }
 

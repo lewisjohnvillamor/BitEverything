@@ -31,6 +31,10 @@ cat >"$root/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$root/Info.plist"
-codesign --force --sign - "$bundle"
+codesign --force --sign "${APPLE_SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --strict "$bundle"
 ditto -c -k --keepParent "$bundle" "dist/$name-$version-macOS-$(lipo -archs "$root/MacOS/$name").zip"
+stage=$(mktemp -d)
+ditto "$bundle" "$stage/$name.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "dist/$name-$version-macOS-$(lipo -archs "$root/MacOS/$name").dmg"

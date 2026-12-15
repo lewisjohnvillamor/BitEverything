@@ -11,7 +11,7 @@ pub fn home() -> Option<PathBuf> {
     UserDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
-fn config() -> io::Result<PathBuf> {
+pub fn config() -> io::Result<PathBuf> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")
         .map(|p| p.config_dir().join("settings.json"))
         .ok_or_else(|| io::Error::other("No settings directory available"))

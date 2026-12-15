@@ -1,0 +1,26 @@
+[Setup]
+AppId=BitEverything
+AppName=BitEverything
+AppVersion={#Version}
+DefaultDirName={localappdata}\Programs\BitEverything
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\dist
+OutputBaseFilename=BitEverything-{#Version}-Windows-x64-Setup
+UninstallDisplayIcon={app}\BitEverything.exe
+SetupIconFile=..\assets\icon.ico
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+
+[Files]
+Source: "..\target\BitEverything.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"
+Source: "..\assets\Inter-OFL.txt"; DestDir: "{app}"
+
+[Icons]
+Name: "{autoprograms}\BitEverything"; Filename: "{app}\BitEverything.exe"
+
+[UninstallDelete]
+Type: files; Name: "{userstartup}\BitEverything.cmd"

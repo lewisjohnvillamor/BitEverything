@@ -1,0 +1,157 @@
+use super::*;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use std::{
+    fs, io,
+    sync::atomic::{AtomicBool, Ordering},
+};
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
+pub struct Preferences {
+    pub cache: bool,
+    pub hotkey: String,
+    pub saved: Vec<String>,
+    pub startup: bool,
+    pub theme: String,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            cache: false,
+            hotkey: "Ctrl+Shift+Space".into(),
+            saved: vec![],
+            startup: false,
+            theme: "System".into(),
+        }
+    }
+}
+impl Preferences {
+    pub fn load() -> Self {
+        platform::config()
+            .ok()
+            .and_then(|p| fs::read(p.with_file_name("preferences.json")).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self) -> io::Result<()> {
+        let p = platform::config()?.with_file_name("preferences.json");
+        fs::create_dir_all(p.parent().unwrap())?;
+        let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(tmp, p)
+    }
+    pub fn apply_theme(&self, ctx: &Context) {
+        ctx.set_theme(match self.theme.as_str() {
+            "Light" => ThemePreference::Light,
+            "Dark" => ThemePreference::Dark,
+            _ => ThemePreference::System,
+        });
+    }
+}
+pub struct Shortcut {
+    manager: Option<GlobalHotKeyManager>,
+    key: Option<HotKey>,
+    pending: Arc<AtomicBool>,
+}
+impl Shortcut {
+    pub fn new(ctx: Context) -> Self {
+        let pending = Arc::new(AtomicBool::new(false));
+        let signal = pending.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state == HotKeyState::Pressed {
+                signal.store(true, Ordering::Release);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                ctx.request_repaint();
+            }
+        }));
+        Self {
+            manager: None,
+            key: None,
+            pending,
+        }
+    }
+    pub fn take(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+    pub fn set(&mut self, s: &str) -> Result<(), String> {
+        let new = if s.is_empty() {
+            None
+        } else {
+            if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                return Err(
+                    "Use your compositor shortcut with biteverything --quick on Wayland.".into(),
+                );
+            }
+            let key = s.parse::<HotKey>().map_err(|e| e.to_string())?;
+            if key.mods.is_empty() {
+                return Err("Include a modifier in the shortcut.".into());
+            }
+            Some(key)
+        };
+        if self.key == new {
+            return Ok(());
+        }
+        if self.manager.is_none() {
+            self.manager = Some(GlobalHotKeyManager::new().map_err(|e| e.to_string())?)
+        }
+        let manager = self.manager.as_ref().unwrap();
+        if let Some(key) = new {
+            manager
+                .register(key)
+                .map_err(|_| "Shortcut unavailable. Choose another combination.".to_string())?;
+        }
+        if let Some(key) = self.key {
+            let _ = manager.unregister(key);
+        }
+        self.key = new;
+        Ok(())
+    }
+}
+pub fn startup(enabled: bool) -> io::Result<()> {
+    let base = directories::BaseDirs::new().ok_or(io::ErrorKind::NotFound)?;
+    let exe = std::env::current_exe()?;
+    let path = exe.to_str().ok_or(io::ErrorKind::InvalidData)?;
+    if path.contains(['\n', '\r', '"']) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(target_os = "linux")]
+    let (file, data) = (
+        base.config_dir().join("autostart/biteverything.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=BitEverything\nExec=\"{}\"\n",
+            path.replace('\\', "\\\\\\\\")
+                .replace('$', "\\\\$")
+                .replace('`', "\\\\`")
+                .replace('%', "%%")
+        ),
+    );
+    #[cfg(target_os = "macos")]
+    let (file, data) = (
+        base.home_dir()
+            .join("Library/LaunchAgents/com.biteverything.search.plist"),
+        format!(
+            "<plist version=\"1.0\"><dict><key>Label</key><string>com.biteverything.search</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
+            path.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        ),
+    );
+    #[cfg(windows)]
+    let (file, data) = (
+        base.config_dir()
+            .join("Microsoft/Windows/Start Menu/Programs/Startup/BitEverything.cmd"),
+        format!(
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nstart \"\" \"{}\" --tray\r\n",
+            path.replace('%', "%%")
+        ),
+    );
+    if enabled {
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, data)
+    } else if file.try_exists()? {
+        fs::remove_file(file)
+    } else {
+        Ok(())
+    }
+}

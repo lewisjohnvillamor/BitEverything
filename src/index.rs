@@ -301,6 +301,7 @@ pub struct Snapshot {
 }
 
 struct Tree {
+    watched_root: Option<PathBuf>,
     dirs: HashMap<Arc<Path>, Arc<Directory>>,
     watcher: Option<RecommendedWatcher>,
     skipped: usize,
@@ -354,6 +355,7 @@ impl Tree {
         // Inotify needs one watch per directory. Register just before reading
         // each one, avoiding a second recursive walk and watches on exclusions.
         if old.is_none()
+            && self.watched_root.as_deref() != Some(&path)
             && (cfg!(target_os = "linux") || settings.roots.iter().any(|p| p == path.as_ref()))
         {
             let mode = if cfg!(target_os = "linux") {
@@ -394,7 +396,16 @@ impl Tree {
     }
 }
 
-pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)) {
+pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl FnMut(Snapshot)) {
+    run_seeded(settings, stop, || None, publish)
+}
+/// Use a complete, verified snapshot only after recursive monitoring starts.
+pub fn run_seeded(
+    settings: Settings,
+    stop: Arc<AtomicBool>,
+    seed: impl FnOnce() -> Option<Arc<Snapshot>>,
+    mut publish: impl FnMut(Snapshot),
+) {
     let (tx, rx) = mpsc::sync_channel(4096);
     let overflow = Arc::new(AtomicBool::new(false));
     let lost = overflow.clone();
@@ -411,23 +422,48 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
     })
     .ok();
     let mut tree = Tree {
+        watched_root: None,
         dirs: HashMap::new(),
         watch_failed: watcher.is_none(),
         watcher,
         skipped: 0,
     };
     let mut pending = VecDeque::from(settings.roots.clone());
+    let mut reuse = HashMap::new();
+    if cfg!(windows)
+        && let [root] = settings.roots.as_slice()
+        && safe_directory(root)
+        && let Some(w) = tree.watcher.as_mut()
+        && w.watch(root, RecursiveMode::Recursive).is_ok()
+    {
+        tree.watched_root = Some(root.clone());
+        if let Some(data) = seed() {
+            reuse.extend(data.dirs.iter().map(|d| (d.path.clone(), d.clone())));
+        }
+    }
     let mut last = Instant::now();
     loop {
         while let Some(path) = pending.pop_front() {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            tree.refresh(path, &mut pending, &settings, &stop);
+            if !reuse.is_empty()
+                && let Some(dir) = reuse.remove(path.as_path())
+                && settings.allows(&path)
+                && safe_directory(&path)
+            {
+                pending.extend(dir.folders());
+                tree.dirs.insert(dir.path.clone(), dir);
+            } else {
+                tree.refresh(path, &mut pending, &settings, &stop);
+            }
             if last.elapsed() > Duration::from_millis(400) && !pending.is_empty() {
                 publish(tree.snapshot(true));
                 last = Instant::now();
             }
+        }
+        if reuse.capacity() > 0 {
+            reuse = HashMap::new();
         }
         publish(tree.snapshot(false));
         loop {
@@ -439,11 +475,19 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return,
             };
-            std::thread::sleep(Duration::from_millis(125));
+            // Keep single saves responsive. Batch longer when writes keep arriving.
+            let mut batch = vec![first];
+            let start = Instant::now();
+            while batch.len() < 4096 && start.elapsed() < Duration::from_millis(180) {
+                match rx.recv_timeout(Duration::from_millis(45)) {
+                    Ok(e) => batch.push(e),
+                    Err(_) => break,
+                }
+            }
             let mut dirty = HashMap::<PathBuf, HashSet<String>>::new();
             let mut changed = false;
             let mut rebuild = overflow.swap(false, Ordering::AcqRel);
-            for event in std::iter::once(first).chain(rx.try_iter().take(4096)) {
+            for event in batch {
                 let Ok(e) = event else {
                     rebuild = true;
                     continue;
@@ -485,8 +529,16 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                 }
             }
             if rebuild {
-                pending.extend(tree.dirs.keys().map(|p| p.to_path_buf()));
+                pending.clear();
                 pending.extend(settings.roots.iter().cloned());
+                let mut children: Vec<_> = tree
+                    .dirs
+                    .keys()
+                    .filter(|p| !settings.roots.contains(&p.to_path_buf()))
+                    .map(|p| p.to_path_buf())
+                    .collect();
+                children.sort_unstable();
+                pending.extend(children);
             } else {
                 for (path, names) in dirty {
                     let Some(block) = tree.dirs.get_mut(path.as_path()) else {
