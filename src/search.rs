@@ -128,79 +128,24 @@ impl Query {
     pub fn search(&self, snapshot: Arc<Snapshot>, cancel: impl Fn() -> bool) -> Option<Results> {
         let start = Instant::now();
         let terms = parse(&self.text);
-        let (paths, terms): (Vec<_>, Vec<_>) = terms
+        let (paths, mut terms): (Vec<_>, Vec<_>) = terms
             .into_iter()
             .partition(|t| matches!(t.field, Field::Path(_)));
-        // A negative result on a block avoids one substring search per entry.
-        // A positive block can span boundaries, so always confirm each name.
-        let required = terms
+        // Scan the longest required literal across each contiguous block.
+        // Reuse each match position as we walk the entry offsets, then test
+        // any remaining terms only on the candidate names.
+        let primary = terms
             .iter()
-            .filter_map(|t| match &t.field {
-                Field::Name(f) if !t.negate => Some(f),
+            .enumerate()
+            .filter_map(|(index, t)| match &t.field {
+                Field::Name(f) if !t.negate => Some((index, f.needle().len())),
                 _ => None,
             })
-            .max_by_key(|f| f.needle().len());
-        let mut hits = Vec::new();
-        for (di, dir) in snapshot.dirs.iter().enumerate() {
-            if cancel() {
-                return None;
-            }
-            if let Some(scope) = &self.scope
-                && !dir.path.starts_with(scope)
-            {
-                continue;
-            }
-            if dir.entries.len() >= 8
-                && required.is_some_and(|f| f.find(dir.names.as_bytes()).is_none())
-            {
-                continue;
-            }
-            if !paths.is_empty() {
-                let path = dir.path.to_string_lossy().to_lowercase();
-                if paths.iter().any(|t| {
-                    matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
-                }) {continue;}
-            }
-            'entries: for (ei, e) in dir.entries.iter().enumerate() {
-                if ei % 4096 == 0 && cancel() {
-                    return None;
-                }
-                if self.kind.is_some_and(|k| k != e.kind) {
-                    continue;
-                }
-                let name = dir.folded(e);
-                let mut rank = 2;
-                for term in &terms {
-                    let found = match &term.field {
-                        Field::Name(f) => {
-                            let pos = f.find(name.as_bytes());
-                            if pos == Some(0) && !term.negate {
-                                rank = if name.len() == f.needle().len() { 0 } else { 1 };
-                            }
-                            pos.is_some()
-                        }
-                        Field::Extension(ext) => {
-                            e.kind != Kind::Folder
-                                && name
-                                    .rsplit_once('.')
-                                    .is_some_and(|(_, suffix)| ext.iter().any(|s| s == suffix))
-                        }
-                        Field::Path(_) => unreachable!(),
-                    };
-                    if found == term.negate {
-                        continue 'entries;
-                    }
-                }
-                hits.push(Hit {
-                    dir: di as u32,
-                    entry: ei as u32,
-                    rank,
-                });
-            }
-        }
-        if cancel() {
-            return None;
-        }
+            .max_by_key(|(_, len)| *len);
+        let required = primary.map(|(i, _)| match terms.swap_remove(i).field {
+            Field::Name(f) => f,
+            _ => unreachable!(),
+        });
         let compare = |a: &Hit, b: &Hit| -> Ordering {
             let (ad, ae) = snapshot.resolve(*a);
             let (bd, be) = snapshot.resolve(*b);
@@ -226,10 +171,109 @@ impl Query {
                 .then_with(|| ad.path.cmp(&bd.path))
                 .then_with(|| ad.name(ae).cmp(bd.name(be)))
         };
+        // A prefix of k results is sufficient. After every batch discard
+        // everything beyond the kth element. The cutoff can only improve,
+        // so later candidates behind it never need to enter the buffer.
+        let mut total = 0;
+        let mut cutoff = None;
+        let batch = self.limit.saturating_mul(4).max(256);
+        let mut hits = Vec::new();
+        for (di, dir) in snapshot.dirs.iter().enumerate() {
+            if cancel() {
+                return None;
+            }
+            if let Some(scope) = &self.scope
+                && !dir.path.starts_with(scope)
+            {
+                continue;
+            }
+            let bytes = dir.names.as_bytes();
+            let mut position = None;
+            if !paths.is_empty() {
+                let path = dir.path.to_string_lossy().to_lowercase();
+                if paths.iter().any(|t| {
+                    matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
+                }) {
+                    continue;
+                }
+            }
+            'entries: for (ei, e) in dir.entries.iter().enumerate() {
+                if ei % 4096 == 0 && cancel() {
+                    return None;
+                }
+                if self.kind.is_some_and(|k| k != e.kind) {
+                    continue;
+                }
+                let name = dir.folded(e);
+                let mut rank = 2;
+                if let Some(f) = &required {
+                    let start = e.start as usize;
+                    if position.is_none_or(|p| p < start) {
+                        let Some(offset) = f.find(&bytes[start..]) else {
+                            break;
+                        };
+                        position = Some(start + offset);
+                    }
+                    let pos = position.unwrap();
+                    // A hit spanning names, or in a display-only spelling,
+                    // cannot qualify. Restart at the next folded name.
+                    if pos + f.needle().len() > start + name.len() {
+                        continue;
+                    }
+                    if pos == start {
+                        rank = u8::from(name.len() != f.needle().len());
+                    }
+                }
+                for term in &terms {
+                    let found = match &term.field {
+                        Field::Name(f) => {
+                            let pos = f.find(name.as_bytes());
+                            if pos == Some(0) && !term.negate {
+                                rank = rank.min(u8::from(name.len() != f.needle().len()));
+                            }
+                            pos.is_some()
+                        }
+                        Field::Extension(ext) => {
+                            e.kind != Kind::Folder
+                                && name
+                                    .rsplit_once('.')
+                                    .is_some_and(|(_, suffix)| ext.iter().any(|s| s == suffix))
+                        }
+                        Field::Path(_) => unreachable!(),
+                    };
+                    if found == term.negate {
+                        continue 'entries;
+                    }
+                }
+                total += 1;
+                if self.limit == 0 {
+                    continue;
+                }
+                let hit = Hit {
+                    dir: di as u32,
+                    entry: ei as u32,
+                    rank,
+                };
+                if cutoff
+                    .as_ref()
+                    .is_some_and(|end| compare(&hit, end) != Ordering::Less)
+                {
+                    continue;
+                }
+                hits.push(hit);
+                if hits.len() == batch {
+                    let (_, last, _) = hits.select_nth_unstable_by(self.limit - 1, compare);
+                    cutoff = Some(*last);
+                    hits.truncate(self.limit);
+                }
+            }
+        }
+        if cancel() {
+            return None;
+        }
         // Select only the visible prefix. More results are requested as the
         // user approaches the end, so broad queries need no full sort.
-        let total = hits.len();
-        if total > self.limit {
+        if hits.len() > self.limit {
             hits.select_nth_unstable_by(self.limit, compare);
             hits.truncate(self.limit);
             hits.shrink_to_fit();

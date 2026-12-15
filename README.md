@@ -14,7 +14,7 @@ This is a preview release. Open the latest successful **Desktop builds** run and
 | --- | --- | --- |
 | Windows x64 | Portable ZIP | Extract it and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
 | macOS | Apple silicon or Intel app ZIP | Unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
-| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.1.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-0.1.1-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
 
 The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
 
@@ -46,7 +46,7 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 
 - The app reads names, sizes and modification times. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
 - Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index lives in memory and is rebuilt on launch. A mounted remote folder can generate filesystem traffic.
-- File notifications refresh affected directories. The status bar reports skipped items and limited monitoring. Use Refresh after reconnecting a drive, after permission changes, or when a filesystem drops events.
+- File notifications update changed names in batches. Directory changes and ambiguous events trigger a folder refresh. The status bar reports skipped items and limited monitoring. Use Refresh after reconnecting a drive, after permission changes, or when a filesystem drops events.
 - This is a directory walker. It does not read the NTFS master file table or USN journal. Whole-volume indexing can cost substantially more than Everything's specialized Windows mode. Try your user folders first.
 - The scanner skips symlinks, Windows reparse points (including some cloud placeholders), non-UTF-8 filenames, special files and inaccessible items. Hidden entries are off by default. Some scripts may need additional font coverage. The app uses a light theme and requires a working OpenGL desktop.
 - File content search, cloud sync and paid integrations are outside this build. MCP and payment providers would be separate opt-in components.
@@ -68,6 +68,6 @@ The search engine can be built separately with `cargo build --locked --no-defaul
 
 ## Implementation
 
-The scanner groups names into immutable directory blocks. A search thread reads shared snapshots, skips blocks without required text and abandons superseded searches. For broad queries it counts all hits but orders only the first 2,000 initially. Scrolling requests larger pages. The desktop renders only visible rows and uses a steady caret to avoid idle redraws.
+The scanner follows filesystem enumeration order and stores compact, immutable blocks of names. It collects metadata on the first pass and looks up individual files on small edits. Searches run in memory. The search thread scans each block for the longest requested word, then checks the remaining terms only on candidate names. For broad queries it counts every hit, keeps at most 8,000 candidates during initial selection and orders the best 2,000. Scrolling requests larger pages. The desktop renders only visible rows and uses a steady caret to avoid idle redraws.
 
 Rust source is [MIT licensed](LICENSE). The bundled [Inter](https://github.com/rsms/inter) subsets use the [SIL Open Font License](assets/Inter-OFL.txt). Everything is a separate product by voidtools. Its executable and SDK are fetched only by the isolated Windows comparison job and are never distributed with BitEverything.

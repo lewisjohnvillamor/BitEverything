@@ -169,7 +169,7 @@ fn real_files_are_updated_without_explicit_reindex() {
                     .iter()
                     .all(|p| results.position(&root.join(p)).is_some())
             {
-                break;
+                break results;
             }
         }
     };
@@ -181,6 +181,174 @@ fn real_files_are_updated_without_explicit_reindex() {
     expect(&["renamed", "renamed/first.txt"]);
     fs::remove_file(root.join("renamed/first.txt")).unwrap();
     expect(&["renamed"]);
+    fs::write(root.join("Keep.PDF"), b"original").unwrap();
+    let before = expect(&["renamed", "Keep.PDF"]);
+    fs::write(root.join("Keep.PDF"), b"resized file").unwrap();
+    let until = Instant::now() + Duration::from_secs(12);
+    loop {
+        let updated = rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap();
+        let r = Query::default()
+            .search(Arc::new(updated), || false)
+            .unwrap();
+        if let Some(i) = r.position(&root.join("Keep.PDF"))
+            && r.row(i).1.size == 12
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        before
+            .row(before.position(&root.join("Keep.PDF")).unwrap())
+            .1
+            .size,
+        8
+    );
+    fs::write(root.join("B.txt"), b"second").unwrap();
+    fs::write(root.join("A.txt"), b"first").unwrap();
+    expect(&["renamed", "Keep.PDF", "B.txt", "A.txt"]);
+    fs::rename(root.join("A.txt"), root.join("C.txt")).unwrap();
+    fs::remove_file(root.join("B.txt")).unwrap();
+    expect(&["renamed", "Keep.PDF", "C.txt"]);
     stop.store(true, Ordering::Release);
     handle.join().unwrap();
+}
+
+#[test]
+fn block_matches_obey_boundaries_case_and_filters() {
+    let mut dir = Directory::new(Arc::from(Path::new("example")));
+    let mut names = vec![
+        "xxa".to_string(),
+        "aaa".to_string(),
+        "bbb".to_string(),
+        "bb".to_string(),
+        "İSTANBUL.JPG".to_string(),
+        "Ångström".to_string(),
+        "ẞdata".to_string(),
+    ];
+    for i in 0..800 {
+        names.push(format!(
+            "Report-{i:04}.{}",
+            if i % 3 == 0 { "PDF" } else { "txt" }
+        ));
+    }
+    for name in &names {
+        dir.push(name, false, 0, 0);
+    }
+    let snapshot = Arc::new(Snapshot {
+        count: names.len(),
+        dirs: vec![Arc::new(dir)],
+        ..Default::default()
+    });
+    for pattern in [
+        "a",
+        "aa",
+        "aaa",
+        "aaaB",
+        "ab",
+        "bb",
+        "i\u{307}st",
+        "ång",
+        "ß",
+        "Report",
+        "p",
+        "PDF",
+        "TXT",
+        "00",
+    ] {
+        let q = Query {
+            text: pattern.into(),
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        let r = q.search(snapshot.clone(), || false).unwrap();
+        let mut expected: Vec<_> = names
+            .iter()
+            .filter(|s| s.to_lowercase().contains(&pattern.to_lowercase()))
+            .cloned()
+            .collect();
+        let mut actual: Vec<_> = (0..r.total)
+            .map(|i| {
+                let (dir, e) = r.row(i);
+                dir.name(e).to_owned()
+            })
+            .collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "{pattern}");
+    }
+    let q = Query {
+        text: "report 00 -009 ext:pdf".into(),
+        kind: Some(Kind::Document),
+        ..Default::default()
+    };
+    assert_eq!(
+        q.search(snapshot.clone(), || false).unwrap().total,
+        names
+            .iter()
+            .filter(|s| s.starts_with("Report")
+                && s.contains("00")
+                && !s.contains("009")
+                && s.ends_with(".PDF"))
+            .count()
+    );
+}
+
+#[test]
+fn bounded_selection_agrees_with_full_sort_across_batches() {
+    let mut data = Snapshot::default();
+    for d in 0..7 {
+        let mut block = Directory::new(Arc::from(PathBuf::from(format!("dir{d}"))));
+        for i in 0..1500 {
+            let suffix = if i % 3 == 0 { "jpg" } else { "pdf" };
+            block.push(
+                &format!(
+                    "{}-{i:04}.{suffix}",
+                    if i % 4 == 0 { "Item" } else { "my-item" }
+                ),
+                false,
+                (i * 71) as u64 % 239,
+                (i * 23) % 41,
+            );
+        }
+        data.count += block.entries.len();
+        data.dirs.push(Arc::new(block));
+    }
+    let data = Arc::new(data);
+    for sort in [
+        Sort::Best,
+        Sort::Location,
+        Sort::Name,
+        Sort::Modified,
+        Sort::Size,
+    ] {
+        for descending in [false, true] {
+            let mut q = Query {
+                sort,
+                descending,
+                limit: usize::MAX,
+                text: "item".into(),
+                ..Default::default()
+            };
+            let all = q.search(data.clone(), || false).unwrap();
+            for limit in [0, 1, 87, 2000] {
+                q.limit = limit;
+                let page = q.search(data.clone(), || false).unwrap();
+                assert_eq!(page.total, 10500);
+                assert_eq!(page.hits.len(), limit);
+                assert!(
+                    page.hits.capacity() <= limit.saturating_mul(4).max(256).next_power_of_two()
+                );
+                for i in 0..limit {
+                    assert_eq!(page.path(i), all.path(i));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_entries() {
+    assert!(std::mem::size_of::<biteverything::index::Entry>() <= 24);
 }

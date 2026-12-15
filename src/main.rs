@@ -17,6 +17,7 @@ use eframe::egui::*;
 use platform::number;
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use worker::Worker;
@@ -109,7 +110,7 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, logo: &IconData) -> Self {
         let ctx = &cc.egui_ctx;
         design::setup(ctx);
         #[cfg(windows)]
@@ -117,7 +118,6 @@ impl App {
         let (config, message) = platform::load();
         let query = Query::default();
         let worker = Worker::new(ctx.clone(), config.clone(), query.clone());
-        let logo = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap();
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -714,10 +714,13 @@ fn main() -> eframe::Result {
     if tray::activate_existing() {
         return Ok(());
     }
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap();
+    // Share a single decoded 128px icon between the window and sidebar.
+    let icon = Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),
+    );
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_icon(icon)
+            .with_icon(icon.clone())
             .with_inner_size([1080., 720.])
             .with_min_inner_size([780., 520.]),
         centered: true,
@@ -726,6 +729,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BitEverything",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, &icon)))),
     )
 }

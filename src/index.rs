@@ -59,12 +59,15 @@ impl Kind {
     }
 }
 
+// 24 bytes on the supported 64-bit targets. A name lives in the parent
+// block, so the index never needs an allocation or a full path per result.
+#[derive(Clone, Copy)]
 pub struct Entry {
     pub size: u64,
     pub modified: i64,
-    start: u32,
-    len: u32,
-    folded_len: u32,
+    pub(crate) start: u32,
+    folded_len: u16,
+    has_original: bool,
     pub kind: Kind,
 }
 
@@ -82,46 +85,163 @@ impl Directory {
             names: String::new(),
         }
     }
-    pub fn name(&self, e: &Entry) -> &str {
-        &self.names[e.start as usize..(e.start + e.len) as usize]
-    }
+
     pub fn folded(&self, e: &Entry) -> &str {
-        if e.folded_len == 0 {
-            return self.name(e);
-        }
-        let start = (e.start + e.len) as usize;
-        &self.names[start..start + e.folded_len as usize]
+        let start = e.start as usize;
+        &self.names[start..start + usize::from(e.folded_len)]
     }
+
+    pub fn name(&self, e: &Entry) -> &str {
+        if !e.has_original {
+            return self.folded(e);
+        }
+        let original = &self.names[e.start as usize + usize::from(e.folded_len)..];
+        // File names cannot contain NUL. Only mixed-case names carry a
+        // second spelling, and only display / path operations decode it.
+        &original[..memchr::memchr(0, original.as_bytes()).unwrap()]
+    }
+
     pub fn push(&mut self, name: &str, folder: bool, size: u64, modified: i64) {
-        let start = self.names.len() as u32;
-        self.names.push_str(name);
-        let folded_len = if name.chars().any(char::is_uppercase) {
+        let start = self.names.len();
+        let has_original = if name.is_ascii() {
+            self.names.push_str(name);
+            let mixed = name.as_bytes().iter().any(u8::is_ascii_uppercase);
+            if mixed {
+                self.names[start..].make_ascii_lowercase();
+            }
+            mixed
+        } else {
             let folded = name.to_lowercase();
             self.names.push_str(&folded);
-            folded.len() as u32
-        } else {
-            0
+            folded != name
         };
-        let mut entry = Entry {
-            start,
-            len: name.len() as u32,
-            folded_len,
+        let folded = &self.names[start..];
+        let entry = Entry {
+            start: u32::try_from(start).expect("directory name block exceeds 4 GiB"),
+            folded_len: u16::try_from(folded.len()).expect("oversize filename"),
+            has_original,
             size,
             modified,
-            kind: Kind::Folder,
+            kind: if folder {
+                Kind::Folder
+            } else {
+                Kind::of(folded)
+            },
         };
-        if !folder {
-            entry.kind = Kind::of(self.folded(&entry));
+        if has_original {
+            self.names.push_str(name);
+            self.names.push('\0');
         }
         self.entries.push(entry);
     }
-    fn subdirs(&self) -> HashSet<PathBuf> {
+
+    // Resolve a batch of file events from their final state. A rename can
+    // generate create, write and delete notifications for the same name.
+    // Return None to fall back to enumeration for a directory change, an
+    // ambiguous event, or a large burst. Never read file contents.
+    fn patch_files(&self, changes: &HashSet<String>, settings: &Settings) -> Option<Directory> {
+        if changes.is_empty() || changes.len() > 128 || !safe_directory(&self.path) {
+            return None;
+        }
+        // On case-insensitive volumes two paths from a case-only rename
+        // can both resolve to the new file. Enumerate to get its actual name.
+        if cfg!(any(windows, target_os = "macos")) && changes.len() > 1 {
+            let mut folded = HashSet::new();
+            if changes.iter().any(|n| !folded.insert(n.to_lowercase())) {
+                return None;
+            }
+        }
+        let mut updates = Vec::with_capacity(changes.len());
+        for name in changes {
+            let meta = match fs::symlink_metadata(self.path.join(name)) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            if meta.is_dir() {
+                return None;
+            }
+            if is_visible(&meta, settings.hidden) {
+                updates.push((name, meta.len(), modified(&meta)));
+            }
+        }
+
+        // Copy untouched spans verbatim, without looking up sibling metadata
+        // or normalizing their names again. Old readers keep their snapshot.
+        let mut next = Directory::new(self.path.clone());
+        next.entries
+            .reserve_exact(self.entries.len() + updates.len());
+        let extra: usize = updates.iter().map(|(name, _, _)| name.len() * 2 + 1).sum();
+        next.names.reserve_exact(self.names.len() + extra);
+        let single = if changes.len() == 1 {
+            changes.iter().next()
+        } else {
+            None
+        };
+        for (i, e) in self.entries.iter().enumerate() {
+            let name = self.name(e);
+            if single.map_or_else(|| changes.contains(name), |s| s == name) {
+                if e.kind == Kind::Folder {
+                    return None;
+                }
+                continue;
+            }
+            let end = self
+                .entries
+                .get(i + 1)
+                .map_or(self.names.len(), |n| n.start as usize);
+            next.entries.push(Entry {
+                start: next.names.len() as u32,
+                ..*e
+            });
+            next.names.push_str(&self.names[e.start as usize..end]);
+        }
+        for (name, size, time) in updates {
+            next.push(name, false, size, time);
+        }
+        next.entries.shrink_to_fit();
+        next.names.shrink_to_fit();
+        Some(next)
+    }
+
+    fn folders(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.entries
             .iter()
             .filter(|e| e.kind == Kind::Folder)
             .map(|e| self.path.join(self.name(e)))
-            .collect()
     }
+}
+
+fn is_visible(meta: &fs::Metadata, _hidden: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let attrs = meta.file_attributes();
+        if attrs & 0x400 != 0 || (!_hidden && attrs & 2 != 0) {
+            return false;
+        }
+    }
+    meta.is_file() || meta.is_dir()
+}
+
+fn modified(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_secs() as i64)
+}
+
+fn safe_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+        }
+        m.is_dir()
+    })
 }
 
 fn read(
@@ -131,6 +251,13 @@ fn read(
     stop: &AtomicBool,
 ) -> io::Result<Directory> {
     let mut dir = Directory::new(path.clone());
+    // Filter exclusions once per directory, avoiding full paths in the file loop.
+    let excluded: Vec<_> = settings
+        .excluded
+        .iter()
+        .filter(|p| p.parent() == Some(path.as_ref()))
+        .filter_map(|p| p.file_name())
+        .collect();
     for item in fs::read_dir(&path)? {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -148,30 +275,16 @@ fn read(
         if !settings.hidden && name.starts_with('.') {
             continue;
         }
-        if !settings.excluded.is_empty() && settings.excluded.contains(&file.path()) {
+        if excluded.contains(&os_name.as_os_str()) {
             continue;
         }
         let Ok(meta) = file.metadata() else {
             *skipped += 1;
             continue;
         };
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            let attrs = meta.file_attributes();
-            if attrs & 0x400 != 0 || (!settings.hidden && attrs & 2 != 0) {
-                continue;
-            }
+        if is_visible(&meta, settings.hidden) {
+            dir.push(name, meta.is_dir(), meta.len(), modified(&meta));
         }
-        if !meta.is_file() && !meta.is_dir() {
-            continue;
-        }
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |t| t.as_secs() as i64);
-        dir.push(name, meta.is_dir(), meta.len(), modified);
     }
     dir.entries.shrink_to_fit();
     dir.names.shrink_to_fit();
@@ -215,7 +328,7 @@ impl Tree {
             if let Some(w) = &mut self.watcher {
                 let _ = w.unwatch(path);
             }
-            for child in dir.subdirs() {
+            for child in dir.folders() {
                 self.remove(&child);
             }
         }
@@ -230,17 +343,7 @@ impl Tree {
         let path: Arc<Path> = path.into();
         // A queued folder can disappear or become a link during a rename.
         // Never follow its replacement outside the selected tree.
-        let safe = fs::symlink_metadata(&path).is_ok_and(|m| {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if m.file_attributes() & 0x400 != 0 {
-                    return false;
-                }
-            }
-            m.is_dir()
-        });
-        if !safe || !settings.allows(&path) {
+        if !safe_directory(&path) || !settings.allows(&path) {
             self.remove(&path);
             if settings.roots.iter().any(|p| p == path.as_ref()) {
                 self.skipped += 1;
@@ -266,12 +369,21 @@ impl Tree {
         }
         match read(path.clone(), settings, &mut self.skipped, stop) {
             Ok(dir) => {
-                let before = old.map_or_else(HashSet::new, |d| d.subdirs());
-                let after = dir.subdirs();
-                for gone in before.difference(&after) {
-                    self.remove(gone);
+                // Preserve native enumeration order and avoid building a hash
+                // table of paths on the initial walk. Only a rescan needs a diff.
+                if let Some(previous) = old {
+                    let mut gone: HashSet<_> = previous.folders().collect();
+                    for child in dir.folders() {
+                        if !gone.remove(&child) {
+                            pending.push_back(child);
+                        }
+                    }
+                    for child in gone {
+                        self.remove(&child);
+                    }
+                } else {
+                    pending.extend(dir.folders());
                 }
-                pending.extend(after.difference(&before).cloned());
                 self.dirs.insert(path, Arc::new(dir));
             }
             Err(_) => {
@@ -287,7 +399,10 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
     let overflow = Arc::new(AtomicBool::new(false));
     let lost = overflow.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if matches!(&event,Ok(e) if matches!(e.kind,EventKind::Access(_)) && !e.need_rescan()) {
+        if let Ok(e) = &event
+            && matches!(e.kind, EventKind::Access(_))
+            && !e.need_rescan()
+        {
             return;
         }
         if tx.try_send(event).is_err() {
@@ -325,8 +440,8 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                 Err(_) => return,
             };
             std::thread::sleep(Duration::from_millis(125));
-            let mut dirty = HashSet::new();
-            let mut removed = false;
+            let mut dirty = HashMap::<PathBuf, HashSet<String>>::new();
+            let mut changed = false;
             let mut rebuild = overflow.swap(false, Ordering::AcqRel);
             for event in std::iter::once(first).chain(rx.try_iter().take(4096)) {
                 let Ok(e) = event else {
@@ -342,7 +457,16 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                         && tree.dirs.contains_key(p)
                         && settings.allows(&path)
                     {
-                        dirty.insert(p.to_owned());
+                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                            if settings.hidden || !name.starts_with('.') {
+                                dirty
+                                    .entry(p.to_owned())
+                                    .or_default()
+                                    .insert(name.to_owned());
+                            }
+                        } else {
+                            pending.push_back(p.to_owned());
+                        }
                     }
                     if tree.dirs.contains_key(path.as_path())
                         && (!path.exists()
@@ -353,9 +477,9 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                             ))
                     {
                         tree.remove(&path);
-                        removed = true;
+                        changed = true;
                         if path.is_dir() && settings.allows(&path) {
-                            dirty.insert(path);
+                            pending.push_back(path);
                         }
                     }
                 }
@@ -364,9 +488,19 @@ pub fn run(settings: Settings, stop: Arc<AtomicBool>, publish: impl Fn(Snapshot)
                 pending.extend(tree.dirs.keys().map(|p| p.to_path_buf()));
                 pending.extend(settings.roots.iter().cloned());
             } else {
-                pending.extend(dirty);
+                for (path, names) in dirty {
+                    let Some(block) = tree.dirs.get_mut(path.as_path()) else {
+                        continue;
+                    };
+                    if let Some(next) = block.patch_files(&names, &settings) {
+                        *block = Arc::new(next);
+                        changed = true;
+                    } else {
+                        pending.push_back(path);
+                    }
+                }
             }
-            if removed || !pending.is_empty() {
+            if changed || !pending.is_empty() {
                 break;
             }
         }
