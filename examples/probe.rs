@@ -4,7 +4,8 @@
 //!
 //! Prints the number of entries once the index has settled, then answers
 //! `<limit> <text>` lines with a count and that many paths. Timings of the
-//! launch go to standard error.
+//! launch go to standard error, every update of the index with them when
+//! `BIT_TRACE` is set.
 use biteverything::{
     index::{self, Settings},
     search::Query,
@@ -31,6 +32,7 @@ fn main() {
         "expected an index file or - and a folder"
     );
     let hidden = std::env::var_os("BIT_HIDDEN").is_some();
+    let trace = std::env::var_os("BIT_TRACE").is_some();
     let (tx, rx) = channel();
     let shown = AtomicBool::new(false);
     let saved = cache.is_some();
@@ -45,8 +47,12 @@ fn main() {
             cache,
             Arc::new(AtomicBool::new(false)),
             |s| {
+                let after = started.elapsed().as_secs_f64() * 1000.;
+                if trace {
+                    let state = (s.scanning, s.restored, s.count, s.dirs.len());
+                    eprintln!("{after:.1} ms: scanning, restored, entries, folders {state:?}");
+                }
                 if s.restored && !shown.swap(true, Ordering::Relaxed) {
-                    let after = started.elapsed().as_secs_f64() * 1000.;
                     eprintln!("saved index shown after {after:.1} ms, {} entries", s.count);
                 }
                 if !s.scanning {
