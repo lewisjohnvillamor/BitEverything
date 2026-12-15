@@ -362,6 +362,9 @@ pub struct Snapshot {
     pub restored: bool,
     /// Change journal positions this state is exact for.
     pub cursors: Vec<Cursor>,
+    /// Saved folders of locations that are not there now, such as an
+    /// unplugged drive. They are kept, unsearched, for when it returns.
+    pub dormant: Vec<Arc<Directory>>,
 }
 
 // Record numbers order an NTFS file table. The top 16 bits count reuse.
@@ -573,6 +576,7 @@ struct Part {
     watch_failed: bool,
     restored: bool,
     cursors: Vec<Cursor>,
+    dormant: Vec<Arc<Directory>>,
 }
 
 struct Hub<F> {
@@ -600,6 +604,7 @@ impl<F: Fn(Arc<Snapshot>)> Hub<F> {
             all.watch_failed |= part.watch_failed;
             all.restored |= part.restored;
             all.cursors.extend(part.cursors.iter().cloned());
+            all.dormant.extend(part.dormant.iter().cloned());
         }
         all.restored &= all.scanning;
         let all = Arc::new(all);
@@ -627,23 +632,26 @@ struct Shard<'a> {
     // How many folders to read side by side. One where a disk arm would
     // have to jump between them.
     threads: usize,
+    // What was known of locations that have gone away, and the journal
+    // positions it was exact for.
+    dormant: Vec<Arc<Directory>>,
+    kept: Vec<Cursor>,
 }
 
 impl Shard<'_> {
     fn part(&self, scanning: bool, touched: bool) -> Part {
-        let cursors = match self.journal {
-            Some((journal, next)) if self.proven && !scanning => self
-                .roots
-                .iter()
-                .filter(|root| self.tree.dirs.contains_key(root.as_path()))
-                .map(|root| Cursor {
-                    root: root.clone(),
-                    journal,
-                    next,
-                })
-                .collect(),
-            _ => vec![],
-        };
+        let mut cursors = self.kept.clone();
+        if let Some((journal, next)) = self.journal
+            && self.proven
+            && !scanning
+        {
+            let held = |root: &&PathBuf| self.tree.dirs.contains_key(root.as_path());
+            cursors.extend(self.roots.iter().filter(held).map(|root| Cursor {
+                root: root.clone(),
+                journal,
+                next,
+            }));
+        }
         Part {
             touched,
             dirs: self.tree.dirs.values().cloned().collect(),
@@ -653,6 +661,24 @@ impl Shard<'_> {
             watch_failed: self.tree.watch_failed,
             restored: self.restored,
             cursors,
+            dormant: self.dormant.clone(),
+        }
+    }
+
+    // A location has gone away, as a drive does when unplugged. Set what
+    // was known of it aside, so that its return costs a check, not a scan.
+    fn retire(&mut self, root: &Path) {
+        let beneath = |d: &&Arc<Directory>| d.path.starts_with(root);
+        self.dormant
+            .extend(self.tree.dirs.values().filter(beneath).cloned());
+        if let Some((journal, next)) = self.journal
+            && self.proven
+        {
+            self.kept.push(Cursor {
+                root: root.to_owned(),
+                journal,
+                next,
+            });
         }
     }
 
@@ -692,6 +718,16 @@ impl Shard<'_> {
         let mut changed = false;
         for ((old, path), (watch, loaded)) in jobs.into_iter().zip(loaded) {
             let had = old.is_some();
+            if self.roots.iter().any(|root| **root == *path) {
+                match &loaded {
+                    Loaded::Gone if had => self.retire(&path),
+                    Loaded::Read(Ok(_), _) => {
+                        self.dormant.retain(|d| !d.path.starts_with(&path));
+                        self.kept.retain(|c| *c.root != *path);
+                    }
+                    _ => {}
+                }
+            }
             changed |= self
                 .tree
                 .apply(path, had, watch, loaded, &mut self.pending, settings);
@@ -724,6 +760,9 @@ impl Shard<'_> {
             }
         }
         if self.tree.dirs.contains_key(path.as_path()) && (structural || !path.exists()) {
+            if self.roots.contains(&path) && !path.exists() {
+                self.retire(&path);
+            }
             self.tree.remove(&path);
             batch.changed = true;
             if path.is_dir() && settings.allows(&path) {
@@ -836,11 +875,26 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         proven: false,
         restored: false,
         threads,
+        dormant: vec![],
+        kept: vec![],
     };
 
     // The file lists each folder after the one that holds it. A folder
     // whose parent is missing has nothing leading to it and is dropped.
+    let absent: Vec<_> = roots
+        .iter()
+        .filter(|r| system::stamp(r).is_none())
+        .collect();
+    s.kept = cursors
+        .iter()
+        .filter(|c| absent.contains(&&c.root))
+        .cloned()
+        .collect();
     for dir in saved {
+        if absent.iter().any(|root| beneath(&dir.path, root)) {
+            s.dormant.push(Arc::new(dir));
+            continue;
+        }
         let parent = dir.path.parent();
         if roots
             .iter()
@@ -1105,6 +1159,9 @@ pub fn run(
         .as_deref()
         .and_then(|path| store::load(path, settings.hidden))
         .unwrap_or_default();
+    // A file read under other locations or exclusions names folders these
+    // settings do not cover, until it is written again.
+    let mut owed = saved.roots != settings.roots || saved.excluded != settings.excluded;
     // Every saved folder was allowed when it was read. Only a location taken
     // away or an exclusion added since can have changed that.
     if !saved.roots.iter().all(|r| settings.roots.contains(r))
@@ -1165,9 +1222,14 @@ pub fn run(
                     watch_failed: false,
                     restored: false,
                     cursors: vec![],
+                    dormant: vec![],
                 })
                 .collect(),
-            Arc::default(),
+            // Nothing is settled before the first worker says so.
+            Arc::new(Snapshot {
+                scanning: !groups.is_empty(),
+                ..Snapshot::default()
+            }),
             0,
         )),
     };
@@ -1196,9 +1258,13 @@ pub fn run(
                 )
             });
         }
-        // Write the index when a scan settles, and occasionally after, so a
-        // crash or a long first scan costs minutes of work rather than all of it.
-        let (mut written, mut settled, mut since) = (0, false, Instant::now());
+        // Write the index when the first scan settles and now and then after,
+        // so that a crash or a long scan costs minutes of work, not all of it.
+        // A scan under way is written only once it has run that long: a
+        // moment's work on one changed folder is not a scan. `owed` is set
+        // while the file still holds what the settings no longer cover.
+        let (mut written, mut since, mut first, mut failed) = (0, Instant::now(), true, false);
+        let mut began = Some(Instant::now());
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(TICK / 2);
             let Some(path) = &cache else {
@@ -1208,21 +1274,27 @@ pub fn run(
                 let state = hub.state.lock().unwrap();
                 (state.1.clone(), state.2)
             };
-            settled &= !snapshot.scanning;
-            let due = if snapshot.scanning {
-                since.elapsed() >= SAVE_SCANNING
-            } else {
-                !settled || since.elapsed() >= SAVE_SETTLED
+            began = began.filter(|_| snapshot.scanning);
+            if snapshot.scanning && began.is_none() {
+                began = Some(Instant::now());
+            }
+            let due = match began {
+                Some(at) => at.elapsed().min(since.elapsed()) >= SAVE_SCANNING,
+                // A write that failed is tried again later, not at once.
+                None if failed => since.elapsed() >= SAVE_SCANNING,
+                None => first || since.elapsed() >= SAVE_SETTLED,
             };
-            if revision == written || !due {
+            if !due || (revision == written && !owed) {
                 continue;
             }
-            let dirs = snapshot.dirs.iter().map(|d| &**d);
-            let saved = store::save(path, &settings, dirs, &snapshot.cursors, &stop);
-            // A failed write is tried again at the next interval, not the next tick.
-            written = revision;
-            settled = !snapshot.scanning && saved.is_ok();
+            let dirs = snapshot.dirs.iter().chain(&snapshot.dormant).map(|d| &**d);
+            failed = store::save(path, &settings, dirs, &snapshot.cursors, &stop).is_err();
             since = Instant::now();
+            if !failed {
+                written = revision;
+                first &= snapshot.scanning;
+                owed &= snapshot.scanning;
+            }
         }
     });
 }

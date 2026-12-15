@@ -26,7 +26,7 @@ fn config() -> io::Result<PathBuf> {
 pub fn cache(settings: &Settings, fresh: bool) -> Option<PathBuf> {
     let path = project()?.cache_dir().join("index.bin");
     if fresh || !settings.persist {
-        let _ = fs::remove_file(&path);
+        biteverything::store::clear(&path, true);
     }
     settings.persist.then_some(path)
 }

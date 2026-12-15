@@ -315,6 +315,83 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     }
 }
 
+// The names the saved file holds, wherever in it they are.
+fn kept(cache: &Path) -> Vec<String> {
+    let saved = store::parse(&fs::read(cache).unwrap(), false).expect("a readable index");
+    let names = |d: &Directory| {
+        d.entries
+            .iter()
+            .map(|e| d.name(e).to_owned())
+            .collect::<Vec<_>>()
+    };
+    saved.dirs.iter().flat_map(names).collect()
+}
+
+#[test]
+fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
+    let tmp = Temp::new("locations");
+    let (here, away) = (tmp.0.join("here"), tmp.0.join("away"));
+    let cache = tmp.0.join("cache").join("index.bin");
+    for root in [&here, &away] {
+        fs::create_dir_all(root.join("inner")).unwrap();
+    }
+    fs::write(here.join("inner/stays.txt"), b"1").unwrap();
+    fs::write(away.join("inner/travels.txt"), b"2").unwrap();
+    settle();
+    let mut config = settings(&here);
+    config.roots.push(away.clone());
+    let launch = |config: &Settings, rewritten: bool| {
+        let written = fs::metadata(&cache).and_then(|m| m.modified()).ok();
+        let engine = Engine::start(config, &cache);
+        let first = engine.next();
+        let s = engine.until(|s| !s.scanning);
+        if rewritten {
+            saved(&cache, written);
+        }
+        engine.finish();
+        (first, s)
+    };
+    let has = |s: &Snapshot, name: &str| {
+        s.dirs
+            .iter()
+            .any(|d| d.entries.iter().any(|e| d.name(e) == name))
+    };
+    let (_, full) = launch(&config, true);
+    assert!(has(&full, "stays.txt") && has(&full, "travels.txt"));
+    // What a stopped save leaves behind is cleared away by the next launch.
+    let litter = cache.with_extension("4242-7.tmp");
+    fs::write(&litter, b"half a file").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // A drive unplugged: its files are no longer found, but what was known
+    // of them is kept for its return.
+    let parked = tmp.0.join("parked");
+    fs::rename(&away, &parked).unwrap();
+    let (_, without) = launch(&config, false);
+    assert!(has(&without, "stays.txt") && !has(&without, "travels.txt"));
+    assert!(!litter.exists());
+    assert!(kept(&cache).contains(&"travels.txt".to_owned()));
+    let (_, still) = launch(&config, false);
+    assert!(!has(&still, "travels.txt") && kept(&cache).contains(&"travels.txt".to_owned()));
+    // Plugged back in, it is searchable from the first moment.
+    fs::rename(&parked, &away).unwrap();
+    let (first, back) = launch(&config, false);
+    assert!(first.restored && has(&first, "travels.txt") && has(&back, "travels.txt"));
+
+    // A location taken out of the settings leaves the file as well.
+    config.roots.pop();
+    let (_, narrowed) = launch(&config, true);
+    assert!(has(&narrowed, "stays.txt") && !has(&narrowed, "travels.txt"));
+    assert_eq!(kept(&cache), ["inner", "stays.txt"]);
+}
+
 #[test]
 fn every_saved_field_survives_and_no_input_can_panic() {
     let mut dirs = vec![];

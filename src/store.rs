@@ -16,7 +16,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"BitEvIdx";
-const VERSION: u32 = 1;
+// Goes up with every change to the layout, so no build reads another's file.
+const VERSION: u32 = 2;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -192,7 +193,9 @@ fn encode(dir: &Directory, path: &str, previous: &str, out: &mut Vec<u8>) {
     out.extend_from_slice(dir.names.as_bytes());
 }
 
-fn decode(r: &mut Reader, previous: &mut String) -> Option<Directory> {
+// `budget` is how many more bytes of paths a run may unfold to. A crafted
+// run could otherwise repeat one long path for a few bytes each time.
+fn decode(r: &mut Reader, previous: &mut String, budget: &mut usize) -> Option<Directory> {
     let shared = r.size()?;
     let suffix = r.text()?;
     if !previous.is_char_boundary(shared) {
@@ -200,6 +203,7 @@ fn decode(r: &mut Reader, previous: &mut String) -> Option<Directory> {
     }
     previous.truncate(shared);
     previous.push_str(suffix);
+    *budget = budget.checked_sub(previous.len())?;
     let mut dir = Directory::new(Arc::from(Path::new(previous.as_str())));
     dir.fresh = AtomicBool::new(false);
     dir.id = r.number()?;
@@ -323,14 +327,23 @@ pub fn save<'a>(
     out[12..16].copy_from_slice(&u32::from(settings.hidden).to_le_bytes());
     out[16..24].copy_from_slice(&(body as u64).to_le_bytes());
     out[24..32].copy_from_slice(&check.to_le_bytes());
+    // The names of someone's files are for their eyes only.
+    let (mut folder, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
+    folder.recursive(true);
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        folder.create(parent)?;
     }
     // Readers only ever see a complete file. A crash leaves the old one.
     static SERIAL: AtomicU32 = AtomicU32::new(0);
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
-    let written = fs::File::create(&tmp).and_then(|mut file| {
+    let written = file.open(&tmp).and_then(|mut file| {
         file.write_all(&out)?;
         file.sync_data()
     });
@@ -391,11 +404,11 @@ pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
     let decoded = spread(&runs, cores(), |run| {
         let mut r = Reader(run);
         let count = r.size()?;
-        let mut previous = String::new();
+        let (mut previous, mut budget) = (String::new(), (run.len() << 8) + (1 << 16));
         // A folder takes more than a byte, which bounds the allocation.
         let mut dirs = Vec::with_capacity(count.min(run.len()));
         for _ in 0..count {
-            dirs.push(decode(&mut r, &mut previous)?);
+            dirs.push(decode(&mut r, &mut previous, &mut budget)?);
         }
         r.0.is_empty().then_some(dirs)
     });
@@ -406,5 +419,26 @@ pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
 }
 
 pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
+    clear(path, false);
     parse(&fs::read(path).ok()?, hidden)
+}
+
+/// Remove what an interrupted save left beside the index and, with `all`,
+/// the index itself.
+pub fn clear(path: &Path, all: bool) {
+    if all {
+        let _ = fs::remove_file(path);
+    }
+    let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return;
+    };
+    for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = PathBuf::from(item.file_name());
+        let ours = name
+            .file_stem()
+            .is_some_and(|s| Path::new(s).file_stem() == Some(stem));
+        if ours && name.extension().is_some_and(|e| e == "tmp") {
+            let _ = fs::remove_file(item.path());
+        }
+    }
 }
