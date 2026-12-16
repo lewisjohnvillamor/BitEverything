@@ -11,19 +11,16 @@ pub fn home() -> Option<PathBuf> {
     UserDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
-fn project() -> Option<ProjectDirs> {
+pub fn config() -> io::Result<PathBuf> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")
-}
-
-fn config() -> io::Result<PathBuf> {
-    project()
         .map(|p| p.config_dir().join("settings.json"))
         .ok_or_else(|| io::Error::other("No settings directory available"))
 }
 
 /// Where the index is kept between launches.
 pub fn cache() -> Option<PathBuf> {
-    Some(project()?.cache_dir().join("index.bin"))
+    ProjectDirs::from("com", "BitEverything", "BitEverything")
+        .map(|p| p.cache_dir().join("index.bin"))
 }
 
 /// Other disks and volumes a person may want to search, for one-click
@@ -71,7 +68,6 @@ pub fn load() -> (Settings, Option<String>) {
         roots: home().into_iter().collect(),
         hidden: false,
         excluded: vec![],
-        persist: true,
     };
     match config().and_then(fs::read) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {

@@ -1,0 +1,21 @@
+1000000 entries, 24 bytes per fixed record
+.pdf median 50.254 ms
+invoice median 15.902 ms
+0999999 median 1.904 ms
+missing median 1.389 ms
+VmHWM:	   49816 kB
+VmRSS:	   49816 kB
+1000000 entries, 24 bytes per fixed record
+.pdf median 48.706 ms
+invoice median 14.088 ms
+0999999 median 1.697 ms
+missing median 1.572 ms
+VmHWM:	   49816 kB
+VmRSS:	   49816 kB
+1000000 entries, 24 bytes per fixed record
+.pdf median 60.806 ms
+invoice median 20.805 ms
+0999999 median 2.975 ms
+missing median 2.487 ms
+VmHWM:	   49752 kB
+VmRSS:	   49752 kB

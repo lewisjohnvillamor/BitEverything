@@ -1,0 +1,163 @@
+use super::*;
+#[cfg(not(target_os = "linux"))]
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use std::{fs, io};
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
+pub struct Preferences {
+    /// Keep the index on disk so the next launch starts from it. Named
+    /// anew so that the off switch of the old, riskier cache does not carry over.
+    pub keep_index: bool,
+    pub sidebar_expanded: bool,
+    pub hotkey: String,
+    pub saved: Vec<String>,
+    pub startup: bool,
+    pub theme: String,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            keep_index: true,
+            sidebar_expanded: false,
+            hotkey: "Ctrl+Shift+Space".into(),
+            saved: vec![],
+            startup: false,
+            theme: "System".into(),
+        }
+    }
+}
+impl Preferences {
+    pub fn load() -> Self {
+        platform::config()
+            .ok()
+            .and_then(|p| fs::read(p.with_file_name("preferences.json")).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self) -> io::Result<()> {
+        let p = platform::config()?.with_file_name("preferences.json");
+        fs::create_dir_all(p.parent().unwrap())?;
+        let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(tmp, p)
+    }
+    pub fn apply_theme(&self, ctx: &Context) {
+        ctx.set_theme(match self.theme.as_str() {
+            "Light" => ThemePreference::Light,
+            "Dark" => ThemePreference::Dark,
+            _ => ThemePreference::System,
+        });
+    }
+}
+#[cfg(target_os = "linux")]
+#[path = "x11_shortcut.rs"]
+mod x11;
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
+pub use x11::Shortcut;
+#[cfg(not(target_os = "linux"))]
+pub struct Shortcut {
+    manager: Option<GlobalHotKeyManager>,
+    key: Option<HotKey>,
+    pending: Arc<AtomicBool>,
+}
+#[cfg(not(target_os = "linux"))]
+impl Shortcut {
+    pub fn new(ctx: Context) -> Self {
+        let pending = Arc::new(AtomicBool::new(false));
+        let signal = pending.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state == HotKeyState::Pressed {
+                signal.store(true, Ordering::Release);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                ctx.request_repaint();
+            }
+        }));
+        Self {
+            manager: None,
+            key: None,
+            pending,
+        }
+    }
+    pub fn take(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+    pub fn set(&mut self, s: &str) -> Result<(), String> {
+        let new = if s.is_empty() {
+            None
+        } else {
+            let key = s.parse::<HotKey>().map_err(|e| e.to_string())?;
+            if key.mods.is_empty() {
+                return Err("Include a modifier in the shortcut.".into());
+            }
+            Some(key)
+        };
+        if self.key == new {
+            return Ok(());
+        }
+        if self.manager.is_none() {
+            self.manager = Some(GlobalHotKeyManager::new().map_err(|e| e.to_string())?)
+        }
+        let manager = self.manager.as_ref().unwrap();
+        if let Some(key) = new {
+            manager
+                .register(key)
+                .map_err(|_| "Shortcut unavailable. Choose another combination.".to_string())?;
+        }
+        if let Some(key) = self.key {
+            let _ = manager.unregister(key);
+        }
+        self.key = new;
+        Ok(())
+    }
+}
+pub fn startup(enabled: bool) -> io::Result<()> {
+    let base = directories::BaseDirs::new().ok_or(io::ErrorKind::NotFound)?;
+    let exe = std::env::current_exe()?;
+    let path = exe.to_str().ok_or(io::ErrorKind::InvalidData)?;
+    if path.contains(['\n', '\r', '"']) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(target_os = "linux")]
+    let (file, data) = (
+        base.config_dir().join("autostart/biteverything.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=BitEverything\nExec=\"{}\"\n",
+            path.replace('\\', "\\\\\\\\")
+                .replace('$', "\\\\$")
+                .replace('`', "\\\\`")
+                .replace('%', "%%")
+        ),
+    );
+    #[cfg(target_os = "macos")]
+    let (file, data) = (
+        base.home_dir()
+            .join("Library/LaunchAgents/com.biteverything.search.plist"),
+        format!(
+            "<plist version=\"1.0\"><dict><key>Label</key><string>com.biteverything.search</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
+            path.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        ),
+    );
+    #[cfg(windows)]
+    let (file, data) = (
+        base.config_dir()
+            .join("Microsoft/Windows/Start Menu/Programs/Startup/BitEverything.cmd"),
+        format!(
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nstart \"\" \"{}\" --tray\r\n",
+            path.replace('%', "%%")
+        ),
+    );
+    if enabled {
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, data)
+    } else if file.try_exists()? {
+        fs::remove_file(file)
+    } else {
+        Ok(())
+    }
+}

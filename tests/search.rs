@@ -147,7 +147,6 @@ fn real_files_are_updated_without_explicit_reindex() {
         roots: vec![root.clone()],
         hidden: false,
         excluded: vec![excluded],
-        persist: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let quit = stop.clone();
@@ -350,4 +349,54 @@ fn bounded_selection_agrees_with_full_sort_across_batches() {
 #[test]
 fn compact_entries() {
     assert!(std::mem::size_of::<biteverything::index::Entry>() <= 24);
+}
+
+#[test]
+fn metadata_and_typo() {
+    let mut dir = Directory::new(Arc::from(Path::new("Inbox")));
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    dir.push("Invoice-123.PDF", false, 2 << 20, now);
+    dir.push("old.pdf", false, 15, now - 9 * 86400);
+    dir.push("folder.pdf", true, 0, now);
+    let data = Arc::new(Snapshot {
+        dirs: vec![Arc::new(dir)],
+        count: 3,
+        ..Default::default()
+    });
+    for (text, expected) in [
+        ("*.pdf", 2),
+        ("size:>1mb date:7d", 1),
+        ("size:<100kb", 1),
+        ("size:2mb", 1),
+        ("date:today *.pdf", 1),
+        ("*.pdf -date:7d", 1),
+        ("invioce", 0),
+        ("size:>999999999999999999999gb", 0),
+    ] {
+        let q = Query {
+            text: text.into(),
+            ..Query::default()
+        };
+        assert_eq!(
+            q.search(data.clone(), || false).unwrap().total,
+            expected,
+            "{text}"
+        );
+    }
+    for typo in ["invioce", "invce", "invoce", "invoicee", "invoixe"] {
+        let q = Query {
+            text: typo.into(),
+            ..Query::default()
+        };
+        let want = if typo == "invce" {
+            None
+        } else {
+            Some("invoice")
+        };
+        assert_eq!(
+            biteverything::filters::suggest(&data, &q, || false).as_deref(),
+            want
+        );
+        assert_eq!(biteverything::filters::suggest(&data, &q, || true), None);
+    }
 }

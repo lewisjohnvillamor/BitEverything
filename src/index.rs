@@ -23,13 +23,6 @@ pub struct Settings {
     pub hidden: bool,
     #[serde(default)]
     pub excluded: Vec<PathBuf>,
-    /// Keep the index on disk so the next launch starts from it.
-    #[serde(default = "yes")]
-    pub persist: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Settings {

@@ -487,7 +487,6 @@ fn settings(hidden: bool, excluded: &[&str]) -> Settings {
         roots: vec![],
         hidden,
         excluded: excluded.iter().map(PathBuf::from).collect(),
-        persist: false,
     }
 }
 

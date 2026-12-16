@@ -77,9 +77,12 @@ jobs:
         run: bash packaging/mac.sh
       - if: runner.os == 'Linux'
         run: bash packaging/linux.sh
-      - name: Exercise Windows tray window messages
-        if: runner.os == 'Windows'
+      - name: Exercise desktop platform tests
+        if: matrix.arch == 'X64'
         run: cargo test --locked --release --bin biteverything -- --nocapture
+      - name: Check native macOS quick search window
+        if: runner.os == 'macOS' && matrix.arch == 'X64'
+        run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"
       - uses: actions/upload-artifact@v4
         with:
           name: BitEverything-${{ runner.os }}-${{ matrix.arch }}

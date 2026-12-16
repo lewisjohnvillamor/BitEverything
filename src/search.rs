@@ -46,6 +46,8 @@ enum Field {
     Name(Finder<'static>),
     Path(Finder<'static>),
     Extension(Vec<String>),
+    Size(Ordering, u64),
+    Date(i64, i64),
 }
 
 struct Term {
@@ -68,7 +70,15 @@ fn parse(text: &str) -> Vec<Term> {
         if word.is_empty() {
             return None;
         }
-        let field = if let Some(ext) = word.strip_prefix("ext:") {
+        let field = if let Some((op, n)) = word.strip_prefix("size:").and_then(crate::filters::size)
+        {
+            Field::Size(op, n)
+        } else if let Some((a, b)) = word.strip_prefix("date:").and_then(crate::filters::date) {
+            Field::Date(a, b)
+        } else if let Some(ext) = word
+            .strip_prefix("ext:")
+            .or_else(|| word.strip_prefix("*."))
+        {
             Field::Extension(
                 ext.split([',', ';'])
                     .map(|s| s.trim_start_matches('.').to_owned())
@@ -95,6 +105,7 @@ pub struct Hit {
 pub struct Results {
     pub snapshot: Arc<Snapshot>,
     pub total: usize,
+    pub suggestion: Option<String>,
     pub hits: Vec<Hit>,
     pub elapsed: Duration,
 }
@@ -233,6 +244,8 @@ impl Query {
                             }
                             pos.is_some()
                         }
+                        Field::Size(op, n) => e.kind != Kind::Folder && e.size.cmp(n) == *op,
+                        Field::Date(a, b) => (*a..=*b).contains(&e.modified),
                         Field::Extension(ext) => {
                             e.kind != Kind::Folder
                                 && name
@@ -283,6 +296,7 @@ impl Query {
         }
         hits.sort_unstable_by(compare);
         Some(Results {
+            suggestion: None,
             snapshot,
             total,
             hits,

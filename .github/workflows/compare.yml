@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/**', 'bench/**', 'examples/probe.rs', '.github/workflows/compare.yml']
+    paths: ['Cargo.*', 'src/index.rs', 'src/search.rs', 'src/filters.rs', 'src/store.rs', 'src/system.rs', 'src/ntfs.rs', 'src/mft.rs', 'src/watch.rs', 'bench/**', 'examples/probe.rs', '.github/workflows/compare.yml']
 permissions:
   contents: read
 jobs:

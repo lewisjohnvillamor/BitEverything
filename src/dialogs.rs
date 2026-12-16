@@ -3,11 +3,14 @@ use super::*;
 impl App {
     pub(super) fn settings(&mut self, ctx: &Context) {
         self.draft = self.config.clone();
+        // A dead network mount can take long to answer, so drives are
+        // listed away from the window.
         let (drives, ctx) = (self.drives.clone(), ctx.clone());
         std::thread::spawn(move || {
             *drives.lock().unwrap() = platform::drives();
             ctx.request_repaint();
         });
+        self.options = self.prefs.clone();
         self.error.clear();
         self.input.clear();
         self.dialog = Some(Dialog::Settings);
@@ -65,18 +68,28 @@ impl App {
                 ui.set_width(450.);
                 ui.spacing_mut().item_spacing.y = 10.;
                 let head = match dialog {
+                    Dialog::Preview(..) => "Preview",
                     Dialog::Settings => "Settings",
                     Dialog::Help => "Search tips",
                     Dialog::Open(_) => "Open this item?",
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(head).font(bold(22.)).color(INK));
+                    ui.label(RichText::new(head).font(bold(22.)).color(ink()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let r = ui.allocate_space(vec2(28., 28.)).1;
                         close = icon_button(ui, r, Icon::Close, "Close").clicked();
                     });
                 });
                 match &dialog {
+                    Dialog::Preview(path, text) => {
+                        ui.label(path.display().to_string());
+                        ui.separator();
+                        ScrollArea::vertical()
+                            .max_height((ctx.screen_rect().height() - 185.).max(80.))
+                            .show(ui, |ui| {
+                                ui.add(Label::new(RichText::new(text).monospace()).wrap());
+                            });
+                    }
                     Dialog::Open(path) => {
                         ui.label(
                             "This file may run a program. Only open it if you trust its source.",
@@ -93,7 +106,9 @@ impl App {
                         });
                     }
                     Dialog::Help => {
-                        Self::help(ui);
+                        ScrollArea::vertical()
+                            .max_height(ctx.screen_rect().height() - 135.)
+                            .show(ui, Self::help);
                     }
                     Dialog::Settings => {
                         close |= self.settings_panel(ctx, ui);
@@ -113,11 +128,14 @@ impl App {
             ("report -draft", "Exclude a word"),
             ("ext:pdf,docx", "Match file types"),
             ("path:Downloads", "Match a parent path"),
+            ("*.png size:>1mb", "Images larger than 1 MiB"),
+            ("date:7d", "Modified in the last 7 days"),
+            ("date:today", "Modified today"),
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     [160., 24.],
-                    Label::new(RichText::new(query).monospace().color(BLUE)),
+                    Label::new(RichText::new(query).monospace().color(blue())),
                 );
                 ui.label(desc);
             });
@@ -125,6 +143,10 @@ impl App {
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
         for (key, desc) in [
+            (format!("{MOD} B"), "Toggle sidebar labels"),
+            (format!("{MOD} J"), "Toggle quick search"),
+            (format!("{MOD} D"), "Save or remove a query"),
+            ("Space or F3".into(), "Preview after selecting a row"),
             (format!("{MOD} K"), "Focus search"),
             ("↑   ↓".into(), "Select a result"),
             ("Enter".into(), "Open selected item"),
@@ -141,19 +163,21 @@ impl App {
     }
     fn settings_panel(&mut self, ctx: &Context, ui: &mut Ui) -> bool {
         let mut close = false;
-        ui.label("Only names, sizes and dates are indexed. Nothing leaves this computer.");
+        ui.label("Only names and metadata are indexed. Saved searches stay on this device.");
         let panel_height = (ctx.screen_rect().height() - 305.).max(130.);
         ScrollArea::vertical()
             .id_salt("settings")
             .max_height(panel_height)
             .show(ui, |ui| {
+                ui.label(RichText::new("Appearance").font(bold(15.)));
+                ui.horizontal(|ui|{for mode in ["System","Light","Dark"]{ui.selectable_value(&mut self.options.theme,mode.to_string(),mode);}});
+                ui.checkbox(&mut self.options.startup,"Launch at sign-in");
+                ui.checkbox(&mut self.options.keep_index,"Keep the index between launches");
+                ui.small("Shows saved results at once, then brings them up to date. Turn off to delete the saved index.");
+                ui.horizontal(|ui|{ui.label("Global shortcut");ui.add(TextEdit::singleline(&mut self.options.hotkey).desired_width(167.).hint_text("Disabled"));if ui.button("Disable").clicked(){self.options.hotkey.clear();}});
+                ui.separator();
                 self.folder_lists(ui);
                 ui.checkbox(&mut self.draft.hidden, "Include hidden files and folders");
-                ui.checkbox(&mut self.draft.persist, "Keep the index between launches")
-                    .on_hover_text(
-                        "Start from the saved index and read only what changed. \
-                         Turn this off to keep the index in memory only.",
-                    );
                 #[cfg(windows)]
                 if tray::active() {
                     ui.label("Close to keep searching in the tray. Right-click the icon to quit.");
@@ -161,7 +185,7 @@ impl App {
             });
         ui.horizontal(|ui| {
             Frame::new()
-                .stroke(Stroke::new(1_f32, LINE))
+                .stroke(Stroke::new(1_f32, line()))
                 .corner_radius(6)
                 .inner_margin(6)
                 .show(ui, |ui| {
@@ -186,22 +210,16 @@ impl App {
             ui.label(
                 RichText::new(concat!("BitEverything  ", env!("CARGO_PKG_VERSION")))
                     .size(12.)
-                    .color(MUTED),
+                    .color(muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(Button::new(RichText::new("Save changes").color(WHITE)).fill(BLUE))
+                    .add(Button::new(RichText::new("Save changes").color(surface())).fill(blue()))
                     .clicked()
                 {
-                    match platform::save(&self.draft) {
-                        Ok(()) => {
-                            if self.config != self.draft {
-                                self.config = self.draft.clone();
-                                self.restart(ctx, false);
-                            }
-                            close = true;
-                        }
-                        Err(e) => self.error = format!("Could not save settings. {e}"),
+                    match self.save_options(ctx) {
+                        Ok(()) => close = true,
+                        Err(e) => self.error = e,
                     }
                 }
                 if ui.button("Cancel").clicked() {
@@ -243,15 +261,27 @@ impl App {
             let mut remove = None;
             for (i, path) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    // A path as short as a drive's starts at the left like the rest.
-                    let row = Layout::left_to_right(Align::Center);
-                    ui.allocate_ui_with_layout(vec2(345., 24.), row, |ui| {
-                        ui.add(Label::new(path.display().to_string()).truncate())
-                            .on_hover_text(path.display().to_string());
-                        ui.allocate_space(ui.available_size());
-                    });
+                    ui.add_sized(
+                        [345., 24.],
+                        Label::new(path.display().to_string()).truncate(),
+                    )
+                    .on_hover_text(path.display().to_string());
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
+                    }
+                });
+            }
+            // Whole drives not yet covered by a location, one click each.
+            let drives = self.drives.lock().unwrap().clone();
+            let open = |d: &&PathBuf| !list.iter().any(|root| d.starts_with(root));
+            let mut drive = None;
+            if !exclude && drives.iter().any(|d| open(&d)) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Add a drive").size(13.).color(muted()));
+                    for d in drives.iter().filter(open) {
+                        if ui.small_button(d.display().to_string()).clicked() {
+                            drive = Some(d.clone());
+                        }
                     }
                 });
             }
@@ -261,20 +291,6 @@ impl App {
                     self.draft.excluded.retain(|p| !p.starts_with(&removed));
                 }
             }
-            // Whole drives not yet covered by a location, one click each.
-            let mut drive = None;
-            let drives = self.drives.lock().unwrap().clone();
-            let open = |d: &&PathBuf| !self.draft.roots.iter().any(|root| d.starts_with(root));
-            if !exclude && drives.iter().any(|d| open(&d)) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Add a drive").size(13.).color(MUTED));
-                    for d in drives.iter().filter(open) {
-                        if ui.small_button(d.display().to_string()).clicked() {
-                            drive = Some(d.clone());
-                        }
-                    }
-                });
-            }
             if let Some(path) = drive {
                 self.add(path, false);
             }
@@ -283,5 +299,73 @@ impl App {
             }
             ui.separator();
         }
+    }
+}
+impl App {
+    pub fn bookmark(&mut self) {
+        if self.query.text.trim().is_empty() {
+            self.notify("Type a search to save it");
+            return;
+        }
+        let mut prefs = self.prefs.clone();
+        if let Some(i) = prefs.saved.iter().position(|s| s == &self.query.text) {
+            prefs.saved.remove(i);
+        } else {
+            prefs.saved.push(self.query.text.clone());
+        }
+        if prefs.save().is_ok() {
+            self.prefs = prefs
+        } else {
+            self.notify("Could not save searches")
+        }
+    }
+    pub fn preview(&mut self, path: PathBuf) {
+        #[cfg(target_os = "macos")]
+        if let Ok(mut child) = std::process::Command::new("qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .spawn()
+        {
+            std::thread::spawn(move || child.wait());
+            return;
+        }
+        let mut body = "No text preview available".to_string();
+        if let Ok(m) = path.symlink_metadata()
+            && m.is_file()
+        {
+            use std::io::Read;
+            body = format!("{}   ·   {}", platform::bytes(m.len()), body);
+            let mut data = Vec::new();
+            if let Ok(file) = std::fs::File::open(&path)
+                && file.take(16385).read_to_end(&mut data).is_ok()
+                && !data.contains(&0)
+            {
+                let more = data.len() > 16384;
+                data.truncate(16384);
+                body = String::from_utf8_lossy(&data).into_owned();
+                if more {
+                    body.push_str("\n…")
+                }
+            }
+        }
+        self.dialog = Some(Dialog::Preview(path, body))
+    }
+    fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
+        if self.options.hotkey != self.prefs.hotkey {
+            self.shortcut.set(&self.options.hotkey)?
+        }
+        if self.options.startup != self.prefs.startup {
+            preferences::startup(self.options.startup).map_err(|e| e.to_string())?
+        }
+        self.options.save().map_err(|e| e.to_string())?;
+        platform::save(&self.draft).map_err(|e| e.to_string())?;
+        let rebuild = self.config != self.draft || self.options.keep_index != self.prefs.keep_index;
+        self.prefs = self.options.clone();
+        self.prefs.apply_theme(ctx);
+        if rebuild {
+            self.config = self.draft.clone();
+            self.restart(ctx, false);
+        }
+        Ok(())
     }
 }

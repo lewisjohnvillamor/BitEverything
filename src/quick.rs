@@ -1,0 +1,172 @@
+use super::*;
+impl App {
+    pub fn switch_mode(&mut self, ctx: &Context, quick: bool) {
+        if !self.quick && quick {
+            self.full_size = ctx.screen_rect().size();
+        }
+        self.quick = quick;
+        self.focus = true;
+        self.scroll = Some(0.);
+        self.selected = 0;
+        let (min, size) = if quick {
+            (vec2(500., 310.), vec2(660., 422.))
+        } else {
+            (vec2(780., 520.), self.full_size)
+        };
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+    pub fn quick_panel(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let h = ui.available_height();
+        let p = ui.painter().clone();
+        symbol(&p, pos2(31., 34.), 24., blue(), Icon::Search);
+        let edit = ui.put(
+            rect(56., 12., w - 194., 44.),
+            TextEdit::singleline(&mut self.query.text)
+                .id(Id::new("quick"))
+                .frame(false)
+                .vertical_align(Align::Center)
+                .font(FontId::proportional(21.))
+                .hint_text("Search files and folders"),
+        );
+        ui.ctx()
+            .accesskit_node_builder(edit.id, |n| n.set_label("Quick search"));
+        if self.focus {
+            edit.request_focus();
+            if let Some(mut s) = TextEdit::load_state(ui.ctx(), edit.id) {
+                s.cursor.set_char_range(Some(text::CCursorRange::two(
+                    text::CCursor::new(0),
+                    text::CCursor::new(self.query.text.chars().count()),
+                )));
+                s.store(ui.ctx(), edit.id)
+            }
+            self.focus = false;
+        }
+        if ui
+            .put(rect(w - 131., 18., 114., 32.), Button::new("Full search"))
+            .clicked()
+        {
+            self.switch_mode(ui.ctx(), false);
+        }
+        p.hline(0. ..=w, 67., Stroke::new(1_f32, line()));
+        let area = rect(8., 75., w - 16., h - 120.);
+        let mut body = ui.new_child(UiBuilder::new().max_rect(area));
+        body.spacing_mut().item_spacing.y = 0.;
+        let mut scroll = ScrollArea::vertical().id_salt("quick-list");
+        if let Some(y) = self.scroll.take() {
+            scroll = scroll.vertical_scroll_offset(y)
+        }
+        let mut open = false;
+        let mut next = false;
+        let out = scroll.show_rows(&mut body, ROW, self.results.hits.len(), |ui, rows| {
+            next = rows.end + 24 >= self.results.hits.len()
+                && self.results.hits.len() < self.results.total;
+            for i in rows {
+                let (r, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (d, e) = self.results.row(i);
+                let p = ui.painter();
+                if i == self.selected || resp.hovered() {
+                    p.rect_filled(
+                        r.shrink(1.),
+                        8,
+                        if i == self.selected {
+                            select()
+                        } else {
+                            hover()
+                        },
+                    );
+                }
+                symbol(
+                    p,
+                    r.left_center() + vec2(24., 0.),
+                    20.,
+                    blue(),
+                    if e.kind == Kind::Folder {
+                        Icon::Folder
+                    } else {
+                        Icon::Doc
+                    },
+                );
+                clipped(
+                    p,
+                    r.left_top() + vec2(47., 15.),
+                    r.width() - 68.,
+                    d.name(e),
+                    bold(14.),
+                    ink(),
+                );
+                clipped(
+                    p,
+                    r.left_top() + vec2(47., 33.),
+                    r.width() - 68.,
+                    &d.path.to_string_lossy(),
+                    FontId::proportional(12.),
+                    muted(),
+                );
+                accessible(ui, &resp, d.name(e), Some(i == self.selected));
+                if resp.clicked() {
+                    self.row_focus = true;
+                    self.selected = i;
+                    open = resp.double_clicked() || !resp.clicked_by(PointerButton::Primary)
+                }
+            }
+        });
+        self.offset = out.state.offset.y;
+        if next && !self.waiting && self.query.limit <= self.results.hits.len() {
+            self.query.limit = self.query.limit.saturating_mul(2);
+            self.worker.submit(self.query.clone());
+        }
+        if open {
+            self.action(ui.ctx(), Action::Open)
+        }
+        if self.results.hits.is_empty() {
+            if let Some(word) = &self.results.suggestion {
+                if ui
+                    .put(
+                        Rect::from_center_size(area.center(), vec2(260., 34.)),
+                        Button::new(format!("Search for “{word}”")),
+                    )
+                    .clicked()
+                {
+                    self.query.text = word.clone();
+                    self.focus = true
+                }
+            } else {
+                p.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    if self.loading {
+                        "Indexing…"
+                    } else {
+                        "No matches"
+                    },
+                    bold(16.),
+                    muted(),
+                );
+            }
+        }
+        p.hline(0. ..=w, h - 38., Stroke::new(1_f32, line()));
+        let status = if self.results.snapshot.scanning {
+            "Updating"
+        } else {
+            "results"
+        };
+        label(
+            &p,
+            pos2(20., h - 19.),
+            format!("{} {status}", number(self.results.total)),
+            FontId::proportional(12.),
+            muted(),
+        );
+        p.text(
+            pos2(w - 20., h - 19.),
+            Align2::RIGHT_CENTER,
+            "Enter   Open      Shift Enter   Show in folder      Esc   Dismiss",
+            FontId::proportional(12.),
+            muted(),
+        );
+    }
+}

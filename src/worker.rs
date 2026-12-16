@@ -4,7 +4,6 @@ use biteverything::{
 };
 use eframe::egui::Context;
 use std::{
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -27,14 +26,14 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// `before` is the indexer this one takes over from. `fresh` discards
-    /// the saved index first, as does a setting not to keep one.
+    /// `keep` saves the index between launches. `fresh` discards the saved
+    /// copy first. `before` is the indexer this one takes over from.
     pub fn new(
         ctx: Context,
-        settings: Settings,
-        cache: Option<PathBuf>,
-        fresh: bool,
+        mut settings: Settings,
         mut query: Query,
+        keep: bool,
+        fresh: bool,
         before: Option<thread::JoinHandle<()>>,
     ) -> Self {
         let (tx, requests) = channel();
@@ -46,17 +45,23 @@ impl Worker {
         let updates = tx.clone();
         let done = stop.clone();
         let indexer = thread::spawn(move || {
-            // One indexer at a time. The one before has to be gone, with
-            // its watches and its last write, before the file is touched.
+            // One indexer at a time. The one before has to be gone, with its
+            // watches and its last write, before the file is touched.
             if let Some(before) = before {
                 let _ = before.join();
             }
-            let keep = settings.persist && !fresh;
+            let cache = crate::platform::cache();
+            if let Some(folder) = cache.as_ref().and_then(|p| p.parent()) {
+                // The index does not list the folder it is written to, and
+                // the cache of 1.0 is replaced by it.
+                settings.excluded.push(folder.to_owned());
+                let _ = std::fs::remove_file(folder.join("names.idx"));
+            }
             let cache = cache.filter(|path| {
-                if !keep {
+                if !keep || fresh {
                     biteverything::store::clear(path, true);
                 }
-                settings.persist
+                keep
             });
             index::run(settings, cache, done, move |s| {
                 let _ = updates.send(Request::Index(s));
@@ -81,10 +86,17 @@ impl Worker {
                     break;
                 }
                 if let Some(snapshot) = &data
-                    && let Some(results) = query.search(snapshot.clone(), || {
+                    && let Some(mut results) = query.search(snapshot.clone(), || {
                         current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed)
                     })
                 {
+                    if results.total == 0 && !results.snapshot.scanning {
+                        results.suggestion =
+                            biteverything::filters::suggest(&results.snapshot, &query, || {
+                                current.load(Ordering::Relaxed) != id
+                                    || quit.load(Ordering::Relaxed)
+                            });
+                    }
                     *output.lock().unwrap() = Some((id, results));
                     ctx.request_repaint();
                 }
@@ -110,6 +122,7 @@ impl Worker {
             let _ = indexer.join();
         }
     }
+
     pub fn submit(&self, query: Query) {
         let id = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.tx.send(Request::Search(id, query));
@@ -126,6 +139,6 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop();
+        self.stop.store(true, Ordering::Release);
     }
 }

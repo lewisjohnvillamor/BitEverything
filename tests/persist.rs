@@ -133,7 +133,6 @@ fn settings(root: &Path) -> Settings {
         roots: vec![root.to_owned()],
         hidden: false,
         excluded: vec![],
-        persist: true,
     }
 }
 
@@ -466,7 +465,6 @@ fn every_saved_field_survives_and_no_input_can_panic() {
         roots: vec!["/data".into(), "/other".into()],
         hidden: true,
         excluded: vec!["/data/skip me".into()],
-        persist: true,
     };
     let cursors = vec![store::Cursor {
         root: "/data".into(),

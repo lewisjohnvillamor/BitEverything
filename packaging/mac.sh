@@ -31,6 +31,28 @@ cat >"$root/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$root/Info.plist"
-codesign --force --sign - "$bundle"
+arch=$(lipo -archs "$root/MacOS/$name")
+output="dist/$name-$version-macOS-$arch"
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
+  : "${APPLE_NOTARY_PROFILE:?Supply a notarytool keychain profile for distribution builds}"
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$bundle"
+  ditto -c -k --keepParent "$bundle" target/notarize.zip
+  xcrun notarytool submit target/notarize.zip --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$bundle"
+  xcrun stapler validate "$bundle"
+else
+  codesign --force --sign - "$bundle"
+fi
 codesign --verify --strict "$bundle"
-ditto -c -k --keepParent "$bundle" "dist/$name-$version-macOS-$(lipo -archs "$root/MacOS/$name").zip"
+ditto -c -k --keepParent "$bundle" "$output.zip"
+stage=$(mktemp -d)
+ditto "$bundle" "$stage/$name.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "$output.dmg"
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$output.dmg"
+  xcrun notarytool submit "$output.dmg" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$output.dmg"
+  xcrun stapler validate "$output.dmg"
+fi
+hdiutil verify "$output.dmg"

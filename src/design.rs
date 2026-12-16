@@ -1,16 +1,53 @@
 use biteverything::index::Kind;
 use eframe::egui::*;
 
-pub const BLUE: Color32 = rgb(0x076bef);
-pub const INK: Color32 = rgb(0x1c2431);
-pub const TEXT: Color32 = rgb(0x364052);
-pub const MUTED: Color32 = rgb(0x687385);
-pub const LINE: Color32 = rgb(0xe4e8ef);
-pub const HOVER: Color32 = rgb(0xf2f5fa);
-pub const SELECT: Color32 = rgb(0xe4efff);
-pub const WHITE: Color32 = Color32::WHITE;
-
-pub const fn rgb(c: u32) -> Color32 {
+thread_local! {static DARK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+pub fn palette(dark: bool) {
+    DARK.set(dark)
+}
+pub fn blue() -> Color32 {
+    rgb(0x076bef)
+}
+pub fn ink() -> Color32 {
+    rgb(0x1c2431)
+}
+pub fn text_color() -> Color32 {
+    rgb(0x364052)
+}
+pub fn muted() -> Color32 {
+    rgb(0x687385)
+}
+pub fn line() -> Color32 {
+    rgb(0xe4e8ef)
+}
+pub fn hover() -> Color32 {
+    rgb(0xf2f5fa)
+}
+pub fn select() -> Color32 {
+    rgb(0xe4efff)
+}
+pub fn surface() -> Color32 {
+    rgb(0xffffff)
+}
+pub fn rgb(c: u32) -> Color32 {
+    let c = if DARK.get() {
+        match c {
+            0xffffff => 0x1b1c20,
+            0x076bef => 0x70b4ff,
+            0x1c2431 => 0xf5f6fa,
+            0x364052 => 0xd6dae2,
+            0x687385 | 0x617087 | 0x7b889d => 0xadb5c4,
+            0xe4e8ef => 0x36383f,
+            0xf2f5fa | 0xecf0f5 => 0x2b2d34,
+            0xe4efff | 0xdfeeff | 0xe1eeff | 0xb5d7ff => 0x203f65,
+            0xf6f8fb => 0x15161a,
+            0xcfd6e0 => 0x464951,
+            0xbf3737 => 0xff8585,
+            _ => c,
+        }
+    } else {
+        c
+    };
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -42,29 +79,31 @@ pub fn setup(ctx: &Context) {
     strong.insert(0, "Semibold".into());
     fonts.families.insert(bold(12.).family, strong);
     ctx.set_fonts(fonts);
-    ctx.set_theme(Theme::Light);
-    ctx.style_mut(|style| {
-        // Avoid waking a full OpenGL frame just to animate the caret.
-        style.visuals.text_cursor.blink = false;
-        style.visuals.panel_fill = WHITE;
-        style.visuals.window_fill = WHITE;
-        style.visuals.window_stroke = Stroke::new(1_f32, LINE);
-        style.visuals.selection.bg_fill = rgb(0xb5d7ff);
-        style.visuals.selection.stroke = Stroke::new(1_f32, BLUE);
-        style.visuals.override_text_color = Some(TEXT);
-        style.visuals.widgets.inactive.weak_bg_fill = HOVER;
-        style.visuals.widgets.inactive.bg_fill = HOVER;
-        style.visuals.widgets.hovered.weak_bg_fill = SELECT;
-        style.visuals.window_corner_radius = 14.into();
-        style.spacing.button_padding = vec2(12., 7.);
-        style.spacing.item_spacing = vec2(8., 6.);
-        style
-            .text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.));
-        style
-            .text_styles
-            .insert(TextStyle::Button, FontId::proportional(14.));
-    });
+    for theme in [Theme::Light, Theme::Dark] {
+        palette(theme == Theme::Dark);
+        ctx.style_mut_of(theme, |style| {
+            // Avoid waking a full OpenGL frame just to animate the caret.
+            style.visuals.text_cursor.blink = false;
+            style.visuals.panel_fill = surface();
+            style.visuals.window_fill = surface();
+            style.visuals.window_stroke = Stroke::new(1_f32, line());
+            style.visuals.selection.bg_fill = rgb(0xb5d7ff);
+            style.visuals.selection.stroke = Stroke::new(1_f32, blue());
+            style.visuals.override_text_color = Some(text_color());
+            style.visuals.widgets.inactive.weak_bg_fill = hover();
+            style.visuals.widgets.inactive.bg_fill = hover();
+            style.visuals.widgets.hovered.weak_bg_fill = select();
+            style.visuals.window_corner_radius = 14.into();
+            style.spacing.button_padding = vec2(12., 7.);
+            style.spacing.item_spacing = vec2(8., 6.);
+            style
+                .text_styles
+                .insert(TextStyle::Body, FontId::proportional(14.));
+            style
+                .text_styles
+                .insert(TextStyle::Button, FontId::proportional(14.));
+        });
+    }
 }
 
 pub fn label(p: &Painter, at: Pos2, text: impl ToString, font: FontId, color: Color32) {
@@ -81,6 +120,8 @@ pub fn clipped(p: &Painter, at: Pos2, width: f32, text: &str, font: FontId, colo
 
 #[derive(Copy, Clone)]
 pub enum Icon {
+    Panel,
+    Bookmark,
     All,
     Folder,
     Doc,
@@ -125,6 +166,20 @@ pub fn symbol(p: &Painter, center: Pos2, size: f32, c: Color32, icon: Icon) {
     };
     use Icon::*;
     match icon {
+        Panel => {
+            boxy(2., 4., 20., 16., 3.);
+            line(&[(9., 4.), (9., 20.)]);
+        }
+        Bookmark => line(&[
+            (5., 21.),
+            (5., 4.),
+            (6., 3.),
+            (18., 3.),
+            (19., 4.),
+            (19., 21.),
+            (12., 16.),
+            (5., 21.),
+        ]),
         All => {
             for x in [3., 14.] {
                 for y in [3., 14.] {
@@ -272,15 +327,16 @@ pub fn icon_button(ui: &mut Ui, r: Rect, icon: Icon, tip: &str) -> Response {
         .interact(r, ui.make_persistent_id(tip), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     if resp.hovered() {
-        ui.painter().rect_filled(r, 7, HOVER);
+        ui.painter().rect_filled(r, 7, hover());
     }
     symbol(
         ui.painter(),
         r.center(),
         r.height().min(32.) * 0.62,
-        if resp.hovered() { BLUE } else { MUTED },
+        if resp.hovered() { blue() } else { muted() },
         icon,
     );
+    accessible(ui, &resp, tip, None);
     resp.on_hover_text(tip)
 }
 
@@ -343,7 +399,13 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
             3,
             color,
         );
-        p.text(xy(-1., 4.), Align2::CENTER_CENTER, "PDF", bold(9.), WHITE);
+        p.text(
+            xy(-1., 4.),
+            Align2::CENTER_CENTER,
+            "PDF",
+            bold(9.),
+            Color32::WHITE,
+        );
     } else if kind == Document && matches!(icon, Icon::Doc) {
         for y in [-3., 1., 5.] {
             p.hline(
@@ -355,4 +417,51 @@ pub fn file_icon(p: &Painter, at: Pos2, kind: Kind, name: &str) {
     } else {
         symbol(p, xy(0., 2.), 15., color, icon)
     }
+}
+
+pub fn accessible(ui: &Ui, resp: &Response, name: &str, selected: Option<bool>) {
+    resp.widget_info(|| match selected {
+        Some(yes) => WidgetInfo::selected(WidgetType::SelectableLabel, resp.enabled(), yes, name),
+        None => WidgetInfo::labeled(WidgetType::Button, resp.enabled(), name),
+    });
+    if let Some(yes) = selected {
+        ui.ctx().accesskit_node_builder(resp.id, |n| {
+            n.set_role(accesskit::Role::ListBoxOption);
+            n.set_label(name);
+            n.set_selected(yes);
+        });
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect.shrink(1.),
+            6,
+            Stroke::new(2_f32, blue()),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+#[test]
+fn screen_reader_controls() {
+    let ctx = Context::default();
+    setup(&ctx);
+    ctx.enable_accesskit();
+    let frame = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
+            let _ = super::sidebar::nav_button(ui, 85., "Documents", Icon::Doc, true, false);
+        });
+    });
+    let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Search tips")
+                && node.role() == accesskit::Role::Button)
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Documents") && node.is_selected() == Some(true))
+    );
 }

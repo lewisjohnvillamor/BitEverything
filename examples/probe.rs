@@ -39,7 +39,6 @@ fn main() {
                 roots,
                 hidden,
                 excluded: vec![],
-                persist: saved,
             },
             cache,
             Arc::new(AtomicBool::new(false)),
