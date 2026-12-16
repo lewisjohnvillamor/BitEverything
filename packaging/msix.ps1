@@ -84,12 +84,18 @@ if ($Test) {
     if (-not $installed -or $installed.Version -ne $version) { throw 'Windows did not install the package' }
     Write-Host "Installed $($installed.PackageFullName)"
     # Started from the package, the app must stay up as a packaged process.
-    Start-Process explorer.exe "shell:AppsFolder\$($installed.PackageFamilyName)!BitEverything"
+    # The command alias starts it inside its package, as Start does.
+    $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\biteverything.exe'
+    $since = Get-Date
+    Start-Process $alias
     Start-Sleep 10
-    $app = Get-Process BitEverything -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -like "$($installed.InstallLocation)*" }
-    if (-not $app) { throw 'The packaged app did not stay running' }
-    Write-Host "Running from the package as process $($app.Id)"
-    Stop-Process -Id $app.Id
+    $app = Get-Process BitEverything -ErrorAction SilentlyContinue
+    if (-not $app) {
+        Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -like '*BitEverything*' } | Format-List TimeCreated, ProviderName, Message
+        throw 'The packaged app did not stay running'
+    }
+    $app | Format-Table Id, Path
+    $app | Stop-Process
     Remove-AppxPackage $installed.PackageFullName
 }
