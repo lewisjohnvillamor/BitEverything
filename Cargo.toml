@@ -10,7 +10,7 @@ repository = "https://github.com/lewisjohnvillamor/BitEverything"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:directories", "dep:serde_json", "dep:raw-window-handle", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx"]
+desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:raw-window-handle", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx"]
 
 [[bin]]
 name = "biteverything"
@@ -20,9 +20,9 @@ required-features = ["desktop"]
 [dependencies]
 eframe = { optional = true, version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
 memchr = "2.7"
-directories = { optional = true, version = "6" }
+directories = "6"
 serde = { version = "1", features = ["derive"] }
-serde_json = { optional = true, version = "1" }
+serde_json = "1"
 time = { version = "0.3", features = ["local-offset"] }
 rfd = { optional = true, version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 

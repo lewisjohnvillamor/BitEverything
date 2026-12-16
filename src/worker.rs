@@ -63,7 +63,18 @@ impl Worker {
                 }
                 keep
             });
+            // The command line and Pro search this index instead of their own.
+            let live = Arc::new(Mutex::new(None));
+            let shared = live.clone();
+            if let Some(file) = biteverything::share::places("share.json", false)
+                .into_iter()
+                .next()
+            {
+                let _ =
+                    biteverything::share::serve(file, settings.roots.clone(), live, done.clone());
+            }
             index::run(settings, cache, done, move |s| {
+                *shared.lock().unwrap() = Some(s.clone());
                 let _ = updates.send(Request::Index(s));
             })
         });

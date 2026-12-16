@@ -1,0 +1,275 @@
+//! Find files by name from the command line, as BitEverything does.
+//!
+//!   bite [options] <words>...
+//!
+//! Asks the running BitEverything for its live index. When it is not
+//! running, searches the index it saved; with none saved, builds one first.
+use biteverything::{
+    index::{self, Directory, Settings, Snapshot},
+    share::{self, Reply, Request},
+    store,
+};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::SystemTime,
+};
+
+const HELP: &str = "\
+bite: find files by name, instantly
+
+Usage: bite [options] <words>...
+
+Every word must appear in the name, in any case. Filters work as in the
+app: ext:pdf  size:>10mb  date:7d  path:projects  -word to leave out.
+
+Options:
+  -n, --limit N     show at most N results (default 50, 0 to count only)
+  -l, --long        show size and modification date
+  -d, --folder DIR  only inside DIR (. for the current folder)
+  -k, --kind KIND   folder, document, image, video, audio, archive or code
+      --json        one JSON object with every field
+  -h, --help        show this help
+
+Exit status is 0 when something matched and 1 when nothing did.";
+
+struct Options {
+    request: Request,
+    long: bool,
+    json: bool,
+}
+
+fn options() -> Result<Options, String> {
+    let mut request = Request {
+        limit: 50,
+        ..Request::default()
+    };
+    let (mut long, mut json, mut words) = (false, false, vec![]);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Err(String::new()),
+            "-l" | "--long" => long = true,
+            "--json" => json = true,
+            "-n" | "--limit" => {
+                request.limit = value(&arg)?.parse().map_err(|_| "the limit is a number")?
+            }
+            "-d" | "--folder" => {
+                let folder = PathBuf::from(value(&arg)?);
+                let folder = folder
+                    .canonicalize()
+                    .map_err(|_| format!("no folder {}", folder.display()))?;
+                // Windows spells resolved paths with \\?\, which the index does not.
+                #[cfg(windows)]
+                let folder = PathBuf::from(folder.to_string_lossy().trim_start_matches(r"\\?\"));
+                request.folder = Some(folder);
+            }
+            "-k" | "--kind" => {
+                let kind = value(&arg)?;
+                share::kind(&kind).ok_or(format!("unknown kind {kind}"))?;
+                request.kind = Some(kind);
+            }
+            // A word that looks like an option but is meant as a word.
+            "--" => words.extend(args.by_ref()),
+            _ => words.push(arg),
+        }
+    }
+    if words.is_empty() {
+        return Err(String::new());
+    }
+    request.text = words.join(" ");
+    Ok(Options {
+        request,
+        long,
+        json,
+    })
+}
+
+fn first(file: &str, config: bool) -> Option<PathBuf> {
+    share::places(file, config).into_iter().find(|p| p.exists())
+}
+
+fn settings() -> Settings {
+    first("settings.json", true)
+        .and_then(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
+        .unwrap_or_else(|| Settings {
+            roots: directories::UserDirs::new()
+                .map(|u| vec![u.home_dir().to_owned()])
+                .unwrap_or_default(),
+            hidden: false,
+            excluded: vec![],
+        })
+}
+
+// The saved index, and when it was last written.
+fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
+    let file = first("index.bin", false)?;
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let when = time(&file).max(time(&store::log_path(&file)))?;
+    let saved = store::load(&file, settings.hidden)?;
+    let dirs: Vec<Arc<Directory>> = saved
+        .dirs
+        .into_iter()
+        .filter(|d| settings.allows(&d.path))
+        .map(Arc::new)
+        .collect();
+    let count = dirs.iter().map(|d| d.entries.len()).sum();
+    Some((
+        Arc::new(Snapshot {
+            dirs,
+            count,
+            ..Snapshot::default()
+        }),
+        when,
+    ))
+}
+
+// Index the locations from nothing, and save the result for next time.
+fn build(settings: Settings) -> Arc<Snapshot> {
+    let cache = share::places("index.bin", false).into_iter().next();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let quit = stop.clone();
+    let indexer = std::thread::spawn(move || {
+        index::run(settings, cache, quit, move |s| {
+            let _ = tx.send(s);
+        })
+    });
+    let mut err = io::stderr();
+    let mut last = Arc::new(Snapshot::default());
+    for s in rx.iter() {
+        let _ = write!(err, "\rIndexing for the first time: {} files…", s.count);
+        last = s;
+        if !last.scanning {
+            break;
+        }
+    }
+    let _ = writeln!(err, "\r\x1b[K");
+    stop.store(true, Ordering::Release);
+    let _ = indexer.join();
+    last
+}
+
+fn ago(when: SystemTime) -> String {
+    let seconds = when.elapsed().map_or(0, |d| d.as_secs());
+    match seconds {
+        0..120 => format!("{seconds} seconds"),
+        120..7200 => format!("{} minutes", seconds / 60),
+        7200..172_800 => format!("{} hours", seconds / 3600),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
+fn print(reply: &Reply, o: &Options) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if o.json {
+        serde_json::to_writer(&mut out, reply)?;
+        writeln!(out)?;
+    } else if o.request.limit == 0 {
+        writeln!(out, "{}", reply.total)?;
+    } else {
+        for hit in &reply.hits {
+            if o.long {
+                let size = if hit.folder {
+                    "folder".into()
+                } else {
+                    hit.size.to_string()
+                };
+                writeln!(
+                    out,
+                    "{size:>12}  {}  {}",
+                    date(hit.modified),
+                    hit.path.display()
+                )?;
+            } else {
+                writeln!(out, "{}", hit.path.display())?;
+            }
+        }
+    }
+    out.flush()
+}
+
+/// A Unix time as a UTC date, by the inverse of Howard Hinnant's
+/// days-from-civil.
+fn date(seconds: i64) -> String {
+    let z = seconds.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn main() -> ExitCode {
+    let o = match options() {
+        Ok(o) => o,
+        Err(e) if e.is_empty() => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("bite: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let reply = match share::ask(&o.request) {
+        Some(reply) => {
+            if reply.scanning {
+                eprintln!("bite: BitEverything is still indexing; more may match.");
+            }
+            reply
+        }
+        None => {
+            let settings = settings();
+            let roots = settings.roots.clone();
+            let snapshot = match saved(&settings) {
+                Some((snapshot, when)) => {
+                    if when.elapsed().is_ok_and(|d| d.as_secs() > 600) {
+                        eprintln!(
+                            "bite: from the index saved {} ago. Open BitEverything to keep it current.",
+                            ago(when)
+                        );
+                    }
+                    snapshot
+                }
+                None => build(settings),
+            };
+            share::answer(&snapshot, &roots, &o.request)
+        }
+    };
+    if let Some(e) = &reply.error {
+        eprintln!("bite: {e}");
+        return ExitCode::from(2);
+    }
+    if let Some(folder) = &o.request.folder
+        && !reply
+            .roots
+            .iter()
+            .any(|r| folder.starts_with(r) || r.starts_with(folder))
+    {
+        eprintln!(
+            "bite: {} is outside the indexed locations.",
+            folder.display()
+        );
+    }
+    if print(&reply, &o).is_err() {
+        // A closed pipe, as `bite x | head` makes, is not an error.
+        return ExitCode::SUCCESS;
+    }
+    if reply.total > 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

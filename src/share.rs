@@ -1,0 +1,283 @@
+//! One live index for every program on this computer that wants it. The
+//! program holding the index answers searches on a loopback port; others,
+//! such as the command line and BitEverything Pro, ask it instead of
+//! reading the disk again. The port and a secret are kept in a file only
+//! this user can read, and every request must carry the secret.
+use crate::{
+    index::{Kind, Snapshot},
+    search::Query,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// Where BitEverything keeps its index, its settings and this endpoint,
+/// with the copies a Microsoft Store install writes to its own folder.
+pub fn places(file: &str, config: bool) -> Vec<PathBuf> {
+    let Some(dirs) = directories::ProjectDirs::from("com", "BitEverything", "BitEverything") else {
+        return vec![];
+    };
+    let base = if config {
+        dirs.config_dir()
+    } else {
+        dirs.cache_dir()
+    };
+    #[allow(unused_mut)]
+    let mut all = vec![base.join(file)];
+    // A packaged app's writes to AppData land in its package folder.
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let package =
+            local.join("Packages/LewisSoftwareSolutions.BitEverything_nbhgq1k6a8ygp/LocalCache");
+        for (kind, root) in [("Local", local.clone()), ("Roaming", dirs::roaming())] {
+            if let Ok(rest) = base.strip_prefix(&root) {
+                all.push(package.join(kind).join(rest).join(file));
+            }
+        }
+    }
+    all
+}
+
+#[cfg(windows)]
+mod dirs {
+    pub fn roaming() -> std::path::PathBuf {
+        std::env::var_os("APPDATA")
+            .map(Into::into)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Endpoint {
+    port: u16,
+    token: String,
+    pid: u32,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct Request {
+    #[serde(default)]
+    pub token: String,
+    pub text: String,
+    #[serde(default = "fifty")]
+    pub limit: usize,
+    /// Only inside these folders, when any are given.
+    #[serde(default)]
+    pub within: Vec<PathBuf>,
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+fn fifty() -> usize {
+    50
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Hit {
+    pub path: PathBuf,
+    pub folder: bool,
+    pub size: u64,
+    /// Unix seconds.
+    pub modified: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Reply {
+    pub total: usize,
+    pub hits: Vec<Hit>,
+    /// Files and folders indexed, and whether indexing is still running.
+    pub count: usize,
+    pub scanning: bool,
+    /// The locations the index covers.
+    pub roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub fn kind(name: &str) -> Option<Kind> {
+    Some(match name {
+        "folder" => Kind::Folder,
+        "document" => Kind::Document,
+        "image" => Kind::Image,
+        "video" => Kind::Video,
+        "audio" => Kind::Audio,
+        "archive" => Kind::Archive,
+        "code" => Kind::Code,
+        _ => return None,
+    })
+}
+
+/// Search `snapshot` as `request` asks.
+pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) -> Reply {
+    let mut reply = Reply {
+        count: snapshot.count,
+        scanning: snapshot.scanning,
+        roots: roots.to_vec(),
+        ..Reply::default()
+    };
+    let kind = match request.kind.as_deref().map(|k| (k, kind(k))) {
+        Some((_, None)) => {
+            reply.error = Some("unknown kind".into());
+            return reply;
+        }
+        Some((_, k)) => k,
+        None => None,
+    };
+    let query = Query {
+        text: request.text.clone(),
+        limit: request.limit.min(10_000),
+        within: request.within.clone(),
+        scope: request.folder.clone(),
+        kind,
+        ..Query::default()
+    };
+    if let Some(found) = query.search(snapshot.clone(), || false) {
+        reply.total = found.total;
+        for i in 0..found.hits.len() {
+            let (_, e) = found.row(i);
+            reply.hits.push(Hit {
+                path: found.path(i),
+                folder: e.kind == Kind::Folder,
+                size: e.size,
+                modified: e.modified,
+            });
+        }
+    }
+    reply
+}
+
+// Compare secrets in time that does not depend on where they differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn secret() -> String {
+    // Each RandomState is keyed from the system's random source.
+    let word = || std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0_u8);
+    format!(
+        "{:016x}{:016x}{:016x}{:016x}",
+        word(),
+        word(),
+        word(),
+        word()
+    )
+}
+
+fn private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(&tmp)?.write_all(bytes)?;
+    fs::rename(tmp, path)
+}
+
+/// Answer searches of `latest` until `stop` is set, and say where in
+/// `file`. Returns at once; the answering goes on in the background.
+pub fn serve(
+    file: PathBuf,
+    roots: Vec<PathBuf>,
+    latest: Arc<Mutex<Option<Arc<Snapshot>>>>,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let token = secret();
+    let endpoint = Endpoint {
+        port: listener.local_addr()?.port(),
+        token: token.clone(),
+        pid: std::process::id(),
+    };
+    private(&file, &serde_json::to_vec(&endpoint)?)?;
+    listener.set_nonblocking(true)?;
+    let roots = Arc::new(roots);
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let (latest, roots, token) = (latest.clone(), roots.clone(), token.clone());
+            std::thread::spawn(move || {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let Ok(mut out) = stream.try_clone() else {
+                    return;
+                };
+                // One request per line, until the asker hangs up.
+                for line in BufReader::new(stream.take(1 << 20)).lines() {
+                    let Ok(line) = line else { return };
+                    let reply = match serde_json::from_str::<Request>(&line) {
+                        Ok(r) if same(&r.token, &token) => match latest.lock().unwrap().clone() {
+                            Some(s) => answer(&s, &roots, &r),
+                            None => Reply {
+                                scanning: true,
+                                roots: roots.to_vec(),
+                                ..Reply::default()
+                            },
+                        },
+                        // A wrong secret ends the conversation.
+                        _ => return,
+                    };
+                    let Ok(mut bytes) = serde_json::to_vec(&reply) else {
+                        return;
+                    };
+                    bytes.push(b'\n');
+                    if out.write_all(&bytes).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        // Leave the endpoint to whoever wrote it last.
+        if fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Endpoint>(&b).ok())
+            .is_some_and(|e| e.pid == std::process::id())
+        {
+            let _ = fs::remove_file(&file);
+        }
+    });
+    Ok(())
+}
+
+/// Ask whichever program holds the live index, if one does.
+pub fn ask(request: &Request) -> Option<Reply> {
+    places("share.json", false)
+        .into_iter()
+        .find_map(|file| ask_at(&file, request))
+}
+
+/// Ask the program whose endpoint `file` names.
+pub fn ask_at(file: &Path, request: &Request) -> Option<Reply> {
+    {
+        let endpoint: Endpoint = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .ok()?;
+        let mut request = request.clone();
+        request.token = endpoint.token;
+        let mut bytes = serde_json::to_vec(&request).ok()?;
+        bytes.push(b'\n');
+        stream.write_all(&bytes).ok()?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).ok()?;
+        serde_json::from_str(&line).ok()
+    }
+}

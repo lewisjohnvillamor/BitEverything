@@ -22,6 +22,9 @@ pub struct Query {
     pub text: String,
     pub kind: Option<Kind>,
     pub scope: Option<PathBuf>,
+    /// When not empty, only these folders and what lies inside them. Used
+    /// to hold a caller such as an assistant to the folders it may see.
+    pub within: Vec<PathBuf>,
     pub sort: Sort,
     pub descending: bool,
     pub limit: usize,
@@ -35,6 +38,7 @@ impl Default for Query {
             text: String::new(),
             kind: None,
             scope: None,
+            within: vec![],
             sort: Sort::Best,
             descending: false,
             limit: PAGE,
@@ -151,7 +155,8 @@ impl Query {
     /// as when a term grows by a letter or a term is added. Each earlier
     /// term must be contained in one of this query's.
     pub fn narrows(&self, earlier: &Query) -> bool {
-        if self.kind != earlier.kind || self.scope != earlier.scope {
+        if self.kind != earlier.kind || self.scope != earlier.scope || self.within != earlier.within
+        {
             return false;
         }
         let words = |text: &str| -> Option<Vec<Vec<u8>>> {
@@ -281,6 +286,9 @@ impl Query {
                     return None;
                 }
                 if dir.pairs[0] & need[0] != need[0] || dir.pairs[1] & need[1] != need[1] {
+                    continue;
+                }
+                if !self.within.is_empty() && !self.within.iter().any(|w| dir.path.starts_with(w)) {
                     continue;
                 }
                 if let Some(scope) = &self.scope
