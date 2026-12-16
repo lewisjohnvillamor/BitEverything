@@ -49,7 +49,7 @@
       </Extensions>
     </Application>
     <!-- The command line search: `bite` in any terminal, not in Start. -->
-    <Application Id="Bite" Executable="bite.exe" EntryPoint="Windows.FullTrustApplication" desktop4:Subsystem="console">
+    <Application Id="Bite" Executable="bite.exe" EntryPoint="Windows.FullTrustApplication" desktop4:Subsystem="console" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="bite"
         Description="Find files by name from the command line."
