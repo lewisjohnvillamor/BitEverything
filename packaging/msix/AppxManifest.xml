@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Microsoft Store package. Identity values come from Partner Center,
+     Product management, Product identity. VERSION is filled in by msix.ps1. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 desktop rescap">
+  <Identity
+    Name="LewisSoftwareSolutions.BitEverything"
+    Publisher="CN=E16D5EE4-AF4F-4DC4-B312-F27852D941B1"
+    Version="VERSION"
+    ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>BitEverything</DisplayName>
+    <PublisherDisplayName>Lewis Software Solutions</PublisherDisplayName>
+    <Logo>Images\StoreLogo.png</Logo>
+    <Description>Find any file by the part of its name you remember, instantly.</Description>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="BitEverything" Executable="BitEverything.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="BitEverything"
+        Description="Find any file by the part of its name you remember, instantly."
+        BackgroundColor="transparent"
+        Square150x150Logo="Images\Square150x150Logo.png"
+        Square44x44Logo="Images\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Images\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Off until the person turns it on in Settings, Apps, Startup. -->
+        <uap5:Extension Category="windows.startupTask">
+          <uap5:StartupTask TaskId="BitEverythingAtSignIn" Enabled="false" DisplayName="BitEverything" />
+        </uap5:Extension>
+        <uap5:Extension Category="windows.appExecutionAlias">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="biteverything.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <!-- A desktop app that lists folders the person chooses, outside any sandbox. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

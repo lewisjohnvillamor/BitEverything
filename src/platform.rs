@@ -17,6 +17,21 @@ pub fn config() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("No settings directory available"))
 }
 
+/// Whether this copy was installed from an MSIX package, such as the
+/// Microsoft Store's. Windows then owns sign-in startup.
+pub fn packaged() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+        let mut length = 0;
+        // Asking for the length alone fails with "insufficient buffer" in a
+        // package and "no package" outside one.
+        unsafe { GetCurrentPackageFullName(&mut length, std::ptr::null_mut()) != 15700 }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Where the index is kept between launches.
 pub fn cache() -> Option<PathBuf> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")

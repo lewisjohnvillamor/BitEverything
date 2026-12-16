@@ -1,0 +1,95 @@
+# Build the Microsoft Store package from target/BitEverything.exe, which
+# windows.ps1 makes. The Store signs what it distributes, so the upload is
+# unsigned. With -Test it is also signed with a throwaway certificate for
+# the publisher name and installed here, to prove Windows accepts it.
+param([switch]$Test)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' |
+    Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $sdk) { throw 'Windows SDK MakeAppx is required' }
+$bin = $sdk.DirectoryName
+# Store versions have four parts and the last must be zero.
+$version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+$version = "$version.0"
+$layout = 'target/msix'
+Remove-Item -Recurse -Force $layout -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path "$layout/Images", dist | Out-Null
+Copy-Item target/BitEverything.exe, LICENSE, assets/Inter-OFL.txt $layout
+(Get-Content -Raw packaging/msix/AppxManifest.xml).Replace('VERSION', $version) |
+    Set-Content -Encoding utf8 "$layout/AppxManifest.xml"
+
+# Every tile the Store asks for, drawn from the one icon, centred on a
+# transparent canvas, at the 100% scale and the 200% scale Windows prefers.
+$icon = [System.Drawing.Image]::FromFile((Resolve-Path assets/icon.png))
+function Save-Tile([string]$Name, [int]$Width, [int]$Height, [double]$Fill) {
+    foreach ($scale in 100, 200) {
+        $w = $Width * $scale / 100; $h = $Height * $scale / 100
+        $bitmap = New-Object System.Drawing.Bitmap $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($bitmap)
+        $g.InterpolationMode = 'HighQualityBicubic'
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $side = [int]([Math]::Min($w, $h) * $Fill)
+        $g.DrawImage($icon, [int](($w - $side) / 2), [int](($h - $side) / 2), $side, $side)
+        $file = if ($scale -eq 100) { "$Name.png" } else { "$Name.scale-200.png" }
+        $bitmap.Save((Join-Path (Resolve-Path "$layout/Images") $file), [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bitmap.Dispose()
+    }
+}
+Save-Tile StoreLogo 50 50 1
+Save-Tile Square44x44Logo 44 44 1
+Save-Tile Square150x150Logo 150 150 0.66
+Save-Tile Wide310x150Logo 310 150 0.66
+# The taskbar and Start list use the unplated 44 px icon at exact sizes.
+foreach ($size in 16, 24, 32, 48, 256) {
+    $bitmap = New-Object System.Drawing.Bitmap $size, $size
+    $g = [System.Drawing.Graphics]::FromImage($bitmap)
+    $g.InterpolationMode = 'HighQualityBicubic'
+    $g.DrawImage($icon, 0, 0, $size, $size)
+    $path = Join-Path (Resolve-Path "$layout/Images") "Square44x44Logo.targetsize-${size}_altform-unplated.png"
+    $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bitmap.Dispose()
+}
+$icon.Dispose()
+
+# The resource index lets Windows pick the right scale of each image.
+& "$bin\makepri.exe" createconfig /cf "$layout/priconfig.xml" /dq en-US /o
+if ($LASTEXITCODE) { throw 'Could not configure resources' }
+& "$bin\makepri.exe" new /pr $layout /cf "$layout/priconfig.xml" /of "$layout/resources.pri" /o
+if ($LASTEXITCODE) { throw 'Could not index resources' }
+Remove-Item "$layout/priconfig.xml"
+
+$package = "dist/BitEverything-$version-x64.msix"
+& "$bin\makeappx.exe" pack /d $layout /p $package /o
+if ($LASTEXITCODE) { throw 'MakeAppx refused the package' }
+# Partner Center takes the package inside an upload bundle.
+Compress-Archive -Force -Path $package -DestinationPath "dist/BitEverything-$version-x64.zip"
+Move-Item -Force "dist/BitEverything-$version-x64.zip" "dist/BitEverything-$version-x64.msixupload"
+Write-Host "Store upload: dist/BitEverything-$version-x64.msixupload"
+
+if ($Test) {
+    $publisher = ([xml](Get-Content "$layout/AppxManifest.xml")).Package.Identity.Publisher
+    $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+        -FriendlyName 'BitEverything package test' -CertStoreLocation Cert:\CurrentUser\My `
+        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+    $test = 'target/BitEverything-test.msix'
+    Copy-Item $package $test
+    & "$bin\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint $test
+    if ($LASTEXITCODE) { throw 'Test signing failed' }
+    $cer = 'target/package-test.cer'
+    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+    Add-AppxPackage -Path $test
+    $installed = Get-AppxPackage -Name LewisSoftwareSolutions.BitEverything
+    if (-not $installed -or $installed.Version -ne $version) { throw 'Windows did not install the package' }
+    Write-Host "Installed $($installed.PackageFullName)"
+    # Started from the package, the app must stay up as a packaged process.
+    Start-Process explorer.exe "shell:AppsFolder\$($installed.PackageFamilyName)!BitEverything"
+    Start-Sleep 10
+    $app = Get-Process BitEverything -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "$($installed.InstallLocation)*" }
+    if (-not $app) { throw 'The packaged app did not stay running' }
+    Write-Host "Running from the package as process $($app.Id)"
+    Stop-Process -Id $app.Id
+    Remove-AppxPackage $installed.PackageFullName
+}

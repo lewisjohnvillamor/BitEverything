@@ -171,7 +171,11 @@ impl App {
             .show(ui, |ui| {
                 ui.label(RichText::new("Appearance").font(bold(15.)));
                 ui.horizontal(|ui|{for mode in ["System","Light","Dark"]{ui.selectable_value(&mut self.options.theme,mode.to_string(),mode);}});
-                ui.checkbox(&mut self.options.startup,"Launch at sign-in");
+                if platform::packaged() {
+                    ui.label("Launch at sign-in: turn on BitEverything in Windows Settings › Apps › Startup.");
+                } else {
+                    ui.checkbox(&mut self.options.startup, "Launch at sign-in");
+                }
                 ui.checkbox(&mut self.options.keep_index,"Keep the index between launches");
                 ui.small("Shows saved results at once, then brings them up to date. Turn off to delete the saved index.");
                 ui.horizontal(|ui|{ui.label("Global shortcut");ui.add(TextEdit::singleline(&mut self.options.hotkey).desired_width(167.).hint_text("Disabled"));if ui.button("Disable").clicked(){self.options.hotkey.clear();}});
