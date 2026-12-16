@@ -94,7 +94,8 @@ fn main() {
     // The index is written a moment after it settles. With `BIT_SAVE` set,
     // give that a chance when the questions end early, so that the next
     // launch can start from it.
-    let written = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let time = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let written = |file: &PathBuf| time(file).max(time(&biteverything::store::log_path(file)));
     if let Some(file) = file.filter(|_| std::env::var_os("BIT_SAVE").is_some()) {
         let until = Instant::now() + std::time::Duration::from_secs(20);
         while written(&file).is_none_or(|at| at < settled) && Instant::now() < until {

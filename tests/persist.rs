@@ -117,12 +117,15 @@ fn disk(root: &Path, at: &Path, all: &mut BTreeMap<String, (bool, u64)>) {
     }
 }
 
+// When the index file or its log of changes was last written.
+fn written(cache: &Path) -> Option<SystemTime> {
+    let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    time(cache).max(time(&store::log_path(cache)))
+}
+
 fn saved(cache: &Path, older: Option<SystemTime>) {
     let until = Instant::now() + Duration::from_secs(20);
-    while !fs::metadata(cache)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| older.is_none_or(|o| t > o))
-    {
+    while !written(cache).is_some_and(|t| older.is_none_or(|o| t > o)) {
         assert!(Instant::now() < until, "the index was never written");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -274,7 +277,7 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     let mut config = settings(&root);
     // `rewritten` waits for the index file to be replaced by this run.
     let expect = |config: &Settings, wanted: &[&str], restored: bool, rewritten: bool| {
-        let written = fs::metadata(&cache).and_then(|m| m.modified()).ok();
+        let written = written(&cache);
         let engine = Engine::start(config, &cache);
         let first = engine.next();
         assert_eq!(first.restored, restored, "{wanted:?}");
@@ -299,9 +302,9 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     ];
     expect(&config, &all, false, true);
     // Nothing changed, so nothing is written either.
-    let untouched = fs::metadata(&cache).unwrap().modified().unwrap();
+    let untouched = written(&cache);
     expect(&config, &all, true, false);
-    assert_eq!(fs::metadata(&cache).unwrap().modified().unwrap(), untouched);
+    assert_eq!(written(&cache), untouched);
     // An added exclusion hides its subtree even though no folder changed.
     config.excluded = vec![root.join("private")];
     expect(&config, &["keep", "keep/a.txt"], true, true);
@@ -319,8 +322,8 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     // Damage of any kind falls back to a scan and is replaced. The new file
     // holds the same folders, though a journal position in it may have moved.
     let good = fs::read(&cache).unwrap();
-    let held = |bytes: &[u8]| {
-        let saved = store::parse(bytes, false).expect("a readable index");
+    let held = |cache: &Path| {
+        let saved = store::load(cache, false).expect("a readable index");
         let names = |d: &Directory| d.entries.iter().map(|e| d.name(e).to_owned()).collect();
         let all: Vec<(PathBuf, Vec<String>)> = saved
             .dirs
@@ -329,6 +332,7 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
             .collect();
         all
     };
+    let before = held(&cache);
     for damage in 0..4 {
         let mut bytes = good.clone();
         match damage {
@@ -339,13 +343,13 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
         }
         fs::write(&cache, &bytes).unwrap();
         expect(&config, &all, false, true);
-        assert_eq!(held(&fs::read(&cache).unwrap()), held(&good));
+        assert_eq!(held(&cache), before);
     }
 }
 
 // The names the saved file holds, wherever in it they are.
 fn kept(cache: &Path) -> Vec<String> {
-    let saved = store::parse(&fs::read(cache).unwrap(), false).expect("a readable index");
+    let saved = store::load(cache, false).expect("a readable index");
     let names = |d: &Directory| {
         d.entries
             .iter()
@@ -369,7 +373,7 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     let mut config = settings(&here);
     config.roots.push(away.clone());
     let launch = |config: &Settings, rewritten: bool| {
-        let written = fs::metadata(&cache).and_then(|m| m.modified()).ok();
+        let written = written(&cache);
         let engine = Engine::start(config, &cache);
         let first = engine.next();
         let s = engine.until(|s| !s.scanning);
@@ -506,9 +510,11 @@ fn every_saved_field_survives_and_no_input_can_panic() {
         all
     };
     assert_eq!(view(&back.dirs), view(&dirs));
-    // The same state always produces the same bytes.
+    // The same state always produces the same bytes, after the header and
+    // the generation that ties a log of changes to this copy.
     store::save(&file, &config, back.dirs.iter(), &cursors, &stop).unwrap();
-    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert_eq!(fs::read(&file).unwrap()[40..], bytes[40..]);
+    let bytes = fs::read(&file).unwrap();
     // A stopped indexer leaves the file alone.
     stop.store(true, Ordering::Relaxed);
     assert!(store::save(&file, &config, [].iter(), &[], &stop).is_err());
@@ -561,4 +567,104 @@ fn every_saved_field_survives_and_no_input_can_panic() {
             }
         }
     }
+}
+
+#[test]
+fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
+    let tmp = Temp::new("ledger");
+    let file = tmp.0.join("index.bin");
+    let log = store::log_path(&file);
+    let config = Settings {
+        roots: vec!["/data".into()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let folder = |n: usize, extra: usize| {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/f{n:04}")).as_path()));
+        for i in 0..50 + extra {
+            dir.push(&format!("file-{i}.txt"), false, i as u64, 1_700_000_000);
+        }
+        dir
+    };
+    let mut dirs: Vec<Directory> = (0..400).map(|n| folder(n, 0)).collect();
+    let stop = AtomicBool::new(false);
+    let mut ledger = store::Ledger::default();
+    ledger
+        .save(&file, &config, dirs.iter(), &[], &stop)
+        .unwrap();
+    let base = fs::read(&file).unwrap();
+    assert!(!log.exists());
+    // Nothing changed: nothing written.
+    ledger
+        .save(&file, &config, dirs.iter(), &[], &stop)
+        .unwrap();
+    assert!(!log.exists());
+    let names = |saved: &store::Saved| {
+        saved
+            .dirs
+            .iter()
+            .map(|d| (d.path.to_path_buf(), d.entries.len()))
+            .collect::<Vec<_>>()
+    };
+    // Three rounds of a few changed, added and removed folders.
+    let mut sizes = vec![];
+    for round in 1..=3 {
+        dirs[round * 10] = folder(round * 10, round);
+        dirs.push(folder(1000 + round, 0));
+        dirs.remove(round * 50);
+        ledger
+            .save(&file, &config, dirs.iter(), &[], &stop)
+            .unwrap();
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            base,
+            "the whole copy is left alone"
+        );
+        sizes.push(fs::metadata(&log).unwrap().len());
+        let mut want: Vec<_> = dirs
+            .iter()
+            .map(|d| (d.path.to_path_buf(), d.entries.len()))
+            .collect();
+        want.sort();
+        assert_eq!(names(&store::load(&file, false).unwrap()), want);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // Each record is a small fraction of the copy.
+    assert!(
+        sizes[2] * 10 < base.len() as u64,
+        "{sizes:?} against {}",
+        base.len()
+    );
+    // A torn last record is dropped, and the rounds before it survive.
+    let whole = fs::read(&log).unwrap();
+    fs::write(&log, &whole[..whole.len() - 7]).unwrap();
+    let back = store::load(&file, false).unwrap();
+    assert!(back.dirs.iter().any(|d| d.path.ends_with("f1002")));
+    assert!(!back.dirs.iter().any(|d| d.path.ends_with("f1003")));
+    // The next save writes the lost round again, over the torn tail.
+    let mut ledger = back.ledger;
+    ledger
+        .save(&file, &config, dirs.iter(), &[], &stop)
+        .unwrap();
+    assert_eq!(names(&store::load(&file, false).unwrap()).len(), dirs.len());
+    // Changing most folders writes the whole copy again and drops the log.
+    for (n, dir) in dirs.iter_mut().enumerate() {
+        *dir = folder(n, 9);
+    }
+    ledger
+        .save(&file, &config, dirs.iter(), &[], &stop)
+        .unwrap();
+    assert!(!log.exists());
+    assert_ne!(fs::read(&file).unwrap(), base);
+    // A log left from an older copy is ignored.
+    fs::write(&log, &whole).unwrap();
+    let back = store::load(&file, false).unwrap();
+    assert!(back.dirs.iter().all(|d| d.entries.len() == 59));
 }

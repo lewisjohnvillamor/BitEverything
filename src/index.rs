@@ -1372,6 +1372,7 @@ pub fn run(
         .as_deref()
         .and_then(|path| store::load(path, settings.hidden))
         .unwrap_or_default();
+    let mut ledger = std::mem::take(&mut saved.ledger);
     // A file read under other locations or exclusions names folders these
     // settings do not cover, until it is written again.
     let mut owed = saved.roots != settings.roots || saved.excluded != settings.excluded;
@@ -1523,7 +1524,9 @@ pub fn run(
                 continue;
             }
             let dirs = snapshot.dirs.iter().chain(&snapshot.dormant).map(|d| &**d);
-            failed = store::save(path, &settings, dirs, &snapshot.cursors, &stop).is_err();
+            failed = ledger
+                .save(path, &settings, dirs, &snapshot.cursors, &stop)
+                .is_err();
             since = Instant::now();
             if !failed {
                 (written, positions) = (revision, snapshot.cursors.len());
@@ -1536,7 +1539,7 @@ pub fn run(
         let state = hub.state.lock().unwrap();
         if let Some(path) = cache.as_ref().filter(|_| state.2 != written || owed) {
             let dirs = state.1.dirs.iter().chain(&state.1.dormant).map(|d| &**d);
-            let _ = store::save(
+            let _ = ledger.save(
                 path,
                 &settings,
                 dirs,
