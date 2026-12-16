@@ -7,6 +7,7 @@ mod journal;
 mod platform;
 mod preferences;
 mod quick;
+mod sidebar;
 mod table;
 #[cfg(windows)]
 mod tray;
@@ -36,7 +37,7 @@ const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
     ("Archives", Icon::Archive, Some(Kind::Archive)),
     ("Code", Icon::Code, Some(Kind::Code)),
 ];
-const SIDE: f32 = 206.;
+const TABLE_ROW: f32 = 36.;
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -281,6 +282,9 @@ impl App {
         }
         let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
         let cmd = Modifiers::COMMAND;
+        if key(cmd, Key::B) && !self.quick {
+            self.set_sidebar(!self.prefs.sidebar_expanded);
+        }
         if key(cmd, Key::J) {
             self.switch_mode(ctx, !self.quick);
         }
@@ -336,8 +340,14 @@ impl App {
         } else if key(Modifiers::NONE, Key::Enter) {
             self.action(ctx, Action::Open)
         }
-        let height = ctx.screen_rect().height() - if self.quick { 120. } else { 197. };
-        let step = (height / ROW).floor() as isize;
+        let row = if self.quick { ROW } else { TABLE_ROW };
+        let height = ctx.screen_rect().height()
+            - if self.quick {
+                120.
+            } else {
+                self.table_top() + 42.
+            };
+        let step = (height / row).floor() as isize;
         for (code, delta) in [
             (Key::ArrowDown, 1),
             (Key::ArrowUp, -1),
@@ -350,129 +360,31 @@ impl App {
                     .selected
                     .saturating_add_signed(delta)
                     .min(self.results.hits.len().saturating_sub(1));
-                let top = self.selected as f32 * ROW;
+                let top = self.selected as f32 * row;
                 if top < self.offset {
                     self.scroll = Some(top)
-                } else if top + ROW > self.offset + height {
-                    self.scroll = Some(top + ROW - height)
+                } else if top + row > self.offset + height {
+                    self.scroll = Some(top + row - height)
                 }
             }
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, h: f32) {
-        let p = ui.painter().clone();
-        p.rect_filled(rect(0., 0., SIDE, h), 0, rgb(0xf6f8fb));
-        p.vline(SIDE, 0. ..=h, Stroke::new(1_f32, line()));
-        p.image(
-            self.brand.id(),
-            rect(21., 22., 32., 32.),
-            rect(0., 0., 1., 1.),
-            Color32::WHITE,
-        );
-        label(&p, pos2(63., 38.), "BitEverything", bold(17.), ink());
-
-        let mut nav = ui.new_child(UiBuilder::new().max_rect(rect(0., 71., SIDE, h - 134.)));
-        ScrollArea::vertical().id_salt("nav").show(&mut nav, |ui| {
-            let locations_y = 29. + LIBRARY.len() as f32 * 36. + 22.;
-            ui.set_min_height(locations_y + 32. + self.locations.len() as f32 * 36.);
-            let top = ui.max_rect().top();
-            let p = ui.painter().clone();
-            label(&p, pos2(24., top + 10.), "Library", bold(12.), muted());
-            for (i, (name, icon, kind)) in LIBRARY.iter().enumerate() {
-                let active =
-                    self.query.kind == *kind && (kind.is_some() || self.query.scope.is_none());
-                if nav_button(ui, top + 29. + i as f32 * 36., name, *icon, active).clicked() {
-                    self.query.kind = *kind;
-                    if kind.is_none() {
-                        self.query.scope = None;
-                    }
-                    self.focus = true;
-                }
-            }
-            let y = top + locations_y;
-            label(&p, pos2(24., y + 10.), "Locations", bold(12.), muted());
-            if icon_button(
-                ui,
-                rect(SIDE - 42., y - 3., 26., 26.),
-                Icon::Plus,
-                "Manage search locations",
-            )
-            .clicked()
-            {
-                self.settings();
-            }
-            for (i, (name, icon, path)) in self.locations.iter().enumerate() {
-                if nav_button(
-                    ui,
-                    y + 29. + i as f32 * 36.,
-                    name,
-                    *icon,
-                    self.query.scope.as_ref() == Some(path),
-                )
-                .on_hover_text(path.display().to_string())
-                .clicked()
-                {
-                    self.query.scope = if self.query.scope.as_ref() == Some(path) {
-                        None
-                    } else {
-                        Some(path.clone())
-                    };
-                    self.focus = true;
-                }
-            }
-            let y = y + 29. + self.locations.len() as f32 * 36. + 10.;
-            ui.set_min_height(y - top + 78. + self.prefs.saved.len() as f32 * 36.);
-            if nav_button(ui, y, "Quick search", Icon::Search, false)
-                .on_hover_text(format!("{MOD} J"))
-                .clicked()
-            {
-                self.switch_mode(ui.ctx(), true)
-            }
-            if nav_button(
-                ui,
-                y + 36.,
-                if self.prefs.saved.contains(&self.query.text) {
-                    "Unsave search"
-                } else {
-                    "Save search"
-                },
-                Icon::Plus,
-                false,
-            )
-            .on_hover_text(format!("{MOD} D"))
-            .clicked()
-            {
-                self.bookmark()
-            }
-            for (i, name) in self.prefs.saved.iter().enumerate() {
-                if nav_button(
-                    ui,
-                    y + 72. + i as f32 * 36.,
-                    name,
-                    Icon::Search,
-                    *name == self.query.text,
-                )
-                .clicked()
-                {
-                    self.query = Query {
-                        text: name.clone(),
-                        ..Default::default()
-                    };
-                    self.focus = true
-                }
-            }
-        });
-        p.hline(17. ..=SIDE - 17., h - 61., Stroke::new(1_f32, line()));
-        if nav_button(ui, h - 48., "Settings", Icon::Settings, false).clicked() {
-            self.settings();
+    fn table_top(&self) -> f32 {
+        if self.prefs.sidebar_expanded {
+            156.
+        } else if self.query.kind.is_some() || self.query.scope.is_some() {
+            130.
+        } else {
+            96.
         }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, w: f32) {
         let p = ui.painter().clone();
-        let x = SIDE + 24.;
-        let bar = rect(x, 18., w - x - 104., 42.);
+        let compact = !self.prefs.sidebar_expanded;
+        let x = self.sidebar_width() + if compact { 16. } else { 24. };
+        let bar = rect(x, 18., w - x - if compact { 138. } else { 104. }, 42.);
         let id = Id::new("search");
         let focused = ui.memory(|m| m.has_focus(id)) || self.focus;
         p.rect_filled(bar, 11, surface());
@@ -572,25 +484,29 @@ impl App {
         {
             self.dialog = Some(Dialog::Help)
         }
-        let title = if !self.query.text.is_empty() {
-            "Search Results"
-        } else {
-            LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
-        };
-        let title_rect = p.text(pos2(x, 98.), Align2::LEFT_CENTER, title, bold(23.), ink());
-        let count = if self.loading {
-            "…".into()
-        } else {
-            number(self.results.total)
-        };
-        let galley = p.layout_no_wrap(count, bold(12.), muted());
-        let badge = rect(title_rect.right() + 10., 87., galley.size().x + 16., 22.);
-        p.rect_filled(badge, 11, hover());
-        p.galley(badge.center() - galley.size() / 2., galley, muted());
-        let mut start = badge.right() + 12.;
-        if self.query.kind.is_some() && !self.query.text.is_empty() {
+        let mut start = x;
+        if !compact {
+            let title = if !self.query.text.is_empty() {
+                "Search Results"
+            } else {
+                LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
+            };
+            let title_rect = p.text(pos2(x, 98.), Align2::LEFT_CENTER, title, bold(23.), ink());
+            let count = if self.loading {
+                "…".into()
+            } else {
+                number(self.results.total)
+            };
+            let galley = p.layout_no_wrap(count, bold(12.), muted());
+            let badge = rect(title_rect.right() + 10., 87., galley.size().x + 16., 22.);
+            p.rect_filled(badge, 11, hover());
+            p.galley(badge.center() - galley.size() / 2., galley, muted());
+            start = badge.right() + 12.;
+        }
+        let cy = if compact { 82. } else { 98. };
+        if self.query.kind.is_some() && (compact || !self.query.text.is_empty()) {
             let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
-            if chip(ui, &mut start, name, w - 154.) {
+            if chip(ui, &mut start, name, w - 154., cy) {
                 self.query.kind = None;
             }
         }
@@ -600,11 +516,15 @@ impl App {
                 .iter()
                 .find(|t| &t.2 == path)
                 .map_or("Folder", |t| t.0.as_str());
-            if chip(ui, &mut start, name, w - 154.) {
+            if chip(ui, &mut start, name, w - 154., cy) {
                 self.query.scope = None;
             }
         }
-        let sort = rect(w - 151., 82., 130., 32.);
+        let sort = if compact {
+            rect(w - 129., 23., 32., 32.)
+        } else {
+            rect(w - 151., 82., 130., 32.)
+        };
         let resp = ui
             .interact(sort, Id::new("sort"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -620,15 +540,20 @@ impl App {
             Sort::Size => "Size",
         };
         accessible(ui, &resp, &format!("Sort by {sort_name}"), None);
-        symbol(&p, pos2(sort.left() + 14., 98.), 17., muted(), Icon::Sort);
-        label(
-            &p,
-            pos2(sort.left() + 30., 98.),
-            sort_name,
-            FontId::proportional(13.),
-            text_color(),
-        );
-        symbol(&p, pos2(sort.right() - 11., 98.), 14., muted(), Icon::Down);
+        if compact {
+            symbol(&p, sort.center(), 19., muted(), Icon::Sort);
+            resp.clone().on_hover_text(format!("Sort by {sort_name}"));
+        } else {
+            symbol(&p, pos2(sort.left() + 14., 98.), 17., muted(), Icon::Sort);
+            label(
+                &p,
+                pos2(sort.left() + 30., 98.),
+                sort_name,
+                FontId::proportional(13.),
+                text_color(),
+            );
+            symbol(&p, pos2(sort.right() - 11., 98.), 14., muted(), Icon::Down);
+        }
         Popup::menu(&resp).show(|ui| {
             ui.set_min_width(145.);
             for (sort, desc, name) in [
@@ -658,8 +583,9 @@ impl App {
 
     fn footer(&mut self, ui: &Ui, w: f32, h: f32) {
         let p = ui.painter();
+        let side = self.sidebar_width();
         let y = h - 20.;
-        p.hline(SIDE..=w, h - 41., Stroke::new(1_f32, line()));
+        p.hline(side..=w, h - 41., Stroke::new(1_f32, line()));
         let s = &self.results.snapshot;
         let (color, status) = if self.loading || s.scanning {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
@@ -680,20 +606,40 @@ impl App {
         } else {
             (rgb(0x21b371), format!("{} indexed", number(s.count)))
         };
-        p.circle_filled(pos2(SIDE + 28., y), 4., color);
+        let status = if !self.prefs.sidebar_expanded
+            && !self.loading
+            && (!self.query.text.is_empty()
+                || self.query.scope.is_some()
+                || self.query.kind.is_some())
+        {
+            format!(
+                "{} {}  ·  {status}",
+                number(self.results.total),
+                if self.results.total == 1 {
+                    "result"
+                } else {
+                    "results"
+                }
+            )
+        } else {
+            status
+        };
+        p.circle_filled(pos2(side + 24., y), 4., color);
         label(
             p,
-            pos2(SIDE + 40., y),
+            pos2(side + 36., y),
             status,
             FontId::proportional(12.),
             muted(),
         );
-        let hint = if w > 930. {
+        let hint = if w - side > 840. {
             format!(
                 "Enter   Open       Shift Enter   Show in folder       {MOD} Shift C   Copy path"
             )
-        } else {
+        } else if w - side > 640. {
             "Enter   Open       Shift Enter   Show in folder".to_owned()
+        } else {
+            "Enter   Open".to_owned()
         };
         p.text(
             pos2(w - 24., y),
@@ -705,50 +651,17 @@ impl App {
     }
 }
 
-fn nav_button(ui: &mut Ui, y: f32, name: &str, icon: Icon, active: bool) -> Response {
-    let r = rect(12., y, SIDE - 24., 34.);
-    let resp = ui
-        .interact(r, ui.auto_id_with("nav"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    accessible(ui, &resp, name, Some(active));
-    ui.skip_ahead_auto_ids(1);
-    let p = ui.painter();
-    if active || resp.hovered() {
-        p.rect_filled(r, 8, if active { rgb(0xdfeeff) } else { rgb(0xecf0f5) });
-    }
-    symbol(
-        p,
-        pos2(34., y + 17.),
-        18.,
-        if active { blue() } else { rgb(0x617087) },
-        icon,
-    );
-    clipped(
-        p,
-        pos2(54., y + 17.),
-        SIDE - 78.,
-        name,
-        if active {
-            bold(14.)
-        } else {
-            FontId::proportional(14.)
-        },
-        if active { blue() } else { text_color() },
-    );
-    resp
-}
-
-fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
+fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
     let width = (max - *x).min(114.);
     if width < 48. {
         return false;
     }
-    let r = rect(*x, 86., width, 24.);
+    let r = rect(*x, y - 12., width, 24.);
     *x += width + 6.;
     ui.painter().rect_filled(r, 7, select());
     clipped(
         ui.painter(),
-        pos2(r.left() + 8., 98.),
+        pos2(r.left() + 8., y),
         width - 30.,
         name,
         bold(12.),
@@ -756,7 +669,7 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32) -> bool {
     );
     symbol(
         ui.painter(),
-        pos2(r.right() - 12., 98.),
+        pos2(r.right() - 12., y),
         12.,
         blue(),
         Icon::Close,
@@ -831,7 +744,8 @@ impl eframe::App for App {
                 if let Some((msg, start)) = &self.toast
                     && start.elapsed() < Duration::from_secs(4)
                 {
-                    let r = rect(SIDE + 24., h - 90., w - SIDE - 48., 38.);
+                    let side = if self.quick { 0. } else { self.sidebar_width() };
+                    let r = rect(side + 24., h - 90., w - side - 48., 38.);
                     ui.painter().rect_filled(r, 10, ink());
                     clipped(
                         ui.painter(),

@@ -6,6 +6,7 @@ use std::{fs, io};
 #[serde(default)]
 pub struct Preferences {
     pub cache: bool,
+    pub sidebar_expanded: bool,
     pub hotkey: String,
     pub saved: Vec<String>,
     pub startup: bool,
@@ -15,6 +16,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             cache: false,
+            sidebar_expanded: false,
             hotkey: "Ctrl+Shift+Space".into(),
             saved: vec![],
             startup: false,

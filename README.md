@@ -8,13 +8,13 @@ Find a file by the part of its name you remember. Start typing, use the arrow ke
 
 ## Get the app
 
-The 1.0.0 packages are available as test builds pending publisher signing. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+The 1.0.1 packages are available as test builds pending publisher signing. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
 
 | Platform | Package | How to run |
 | --- | --- | --- |
 | Windows x64 | Installer or portable ZIP | Run the per-user setup or extract the ZIP and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
 | macOS | Apple silicon or Intel DMG or ZIP | Open the disk image or unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
-| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-1.0.0-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-1.0.1-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
 
 The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
 
@@ -25,6 +25,8 @@ Windows can replay NTFS journal changes for one monitored drive-letter root when
 ## Quick search
 
 ![Quick search with two invoice results](docs/quick.png)
+
+The sidebar starts with icons only. Hover for labels, click the top-left button or drag the divider to snap between icons and labels. BitEverything remembers your choice.
 
 Press **Ctrl + Shift + Space** to bring up quick search from another app on Windows, macOS or X11. Customize or disable the shortcut in Settings. On Wayland bind `biteverything --quick` in your compositor. Ctrl/Cmd + J switches layouts. Escape minimizes quick search.
 
@@ -47,6 +49,7 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl/Cmd + B | Expand or collapse the sidebar |
 | Ctrl/Cmd + D | Save or remove the current search text |
 | Space after selecting a row, or F3 | Preview |
 | Ctrl/Cmd + K or F | Focus search and select the query |

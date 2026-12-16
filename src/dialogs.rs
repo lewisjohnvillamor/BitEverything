@@ -136,6 +136,7 @@ impl App {
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
         for (key, desc) in [
+            (format!("{MOD} B"), "Toggle sidebar labels"),
             (format!("{MOD} J"), "Toggle quick search"),
             (format!("{MOD} D"), "Save or remove a query"),
             ("Space or F3".into(), "Preview after selecting a row"),

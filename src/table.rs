@@ -4,7 +4,14 @@ use time::OffsetDateTime;
 impl App {
     pub(super) fn table(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let p = ui.painter().clone();
-        let left = SIDE + 24.;
+        let side = self.sidebar_width();
+        let top = self.table_top();
+        let left = side
+            + if self.prefs.sidebar_expanded {
+                24.
+            } else {
+                16.
+            };
         let width = w - left - 24.;
         let modified = w - 255.;
         let location = left + (width - 225.) * 0.55;
@@ -14,11 +21,11 @@ impl App {
             (modified, w - 105., "Modified", Sort::Modified),
             (w - 105., w - 24., "Size", Sort::Size),
         ];
-        p.hline(left..=w - 24., 154., Stroke::new(1_f32, line()));
+        p.hline(left..=w - 24., top - 2., Stroke::new(1_f32, line()));
         for (x, end, name, sort) in cols {
             let resp = ui
                 .interact(
-                    rect(x, 123., end - x, 31.),
+                    rect(x, top - 33., end - x, 31.),
                     ui.make_persistent_id(name),
                     Sense::click(),
                 )
@@ -37,7 +44,7 @@ impl App {
             };
             let right = sort == Sort::Size;
             let title = p.text(
-                pos2(if right { end - 8. } else { x + 8. }, 138.),
+                pos2(if right { end - 8. } else { x + 8. }, top - 18.),
                 if right {
                     Align2::RIGHT_CENTER
                 } else {
@@ -56,7 +63,7 @@ impl App {
                         } else {
                             title.right() + 11.
                         },
-                        138.,
+                        top - 18.,
                     ),
                     13.,
                     c,
@@ -77,7 +84,7 @@ impl App {
                 self.scroll = Some(0.);
             }
         }
-        let area = rect(SIDE + 12., 156., w - SIDE - 12., h - 198.);
+        let area = rect(side + 5., top, w - side - 5., h - top - 42.);
         if self.results.hits.is_empty() {
             let (title, sub) = if self.loading || self.results.snapshot.scanning {
                 (
@@ -157,13 +164,13 @@ impl App {
         let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
         let mut action = None;
         let mut next = false;
-        let output = scroll.show_rows(&mut body, ROW, self.results.hits.len(), |ui, rows| {
+        let output = scroll.show_rows(&mut body, TABLE_ROW, self.results.hits.len(), |ui, rows| {
             next = rows.end + 30 >= self.results.hits.len()
                 && self.results.hits.len() < self.results.total;
             for i in rows {
                 let (raw, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                let r = rect(left - 8., raw.top() + 1., width + 16., ROW - 2.);
+                    ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW), Sense::hover());
+                let r = rect(left - 8., raw.top() + 1., width + 16., TABLE_ROW - 2.);
                 let resp = ui
                     .interact(
                         r,

@@ -120,6 +120,8 @@ pub fn clipped(p: &Painter, at: Pos2, width: f32, text: &str, font: FontId, colo
 
 #[derive(Copy, Clone)]
 pub enum Icon {
+    Panel,
+    Bookmark,
     All,
     Folder,
     Doc,
@@ -163,6 +165,20 @@ pub fn symbol(p: &Painter, center: Pos2, size: f32, c: Color32, icon: Icon) {
     };
     use Icon::*;
     match icon {
+        Panel => {
+            boxy(2., 4., 20., 16., 3.);
+            line(&[(9., 4.), (9., 20.)]);
+        }
+        Bookmark => line(&[
+            (5., 21.),
+            (5., 4.),
+            (6., 3.),
+            (18., 3.),
+            (19., 4.),
+            (19., 21.),
+            (12., 16.),
+            (5., 21.),
+        ]),
         All => {
             for x in [3., 14.] {
                 for y in [3., 14.] {
@@ -427,7 +443,7 @@ fn screen_reader_controls() {
     let frame = ctx.run(RawInput::default(), |ctx| {
         CentralPanel::default().show(ctx, |ui| {
             let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
-            let _ = super::nav_button(ui, 85., "Documents", Icon::Doc, true);
+            let _ = super::sidebar::nav_button(ui, 85., "Documents", Icon::Doc, true, false);
         });
     });
     let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
