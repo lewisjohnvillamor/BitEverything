@@ -59,6 +59,8 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
         ..request.clone()
     });
     assert_eq!(within.total, 1);
+    // Only the entries inside are counted: the folder 2026 and its file.
+    assert_eq!(within.count, 2);
     assert!(
         within.hits[0]
             .path
@@ -84,6 +86,15 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
     writeln!(stream, r#"{{"token":"guess","text":"invoice"}}"#).unwrap();
     let mut line = String::new();
     assert_eq!(BufReader::new(stream).read_line(&mut line).unwrap(), 0);
+    // An endpoint left by a program that was killed is cleared by the
+    // first program that finds nobody answering there.
+    let stale = root.join("stale.json");
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    fs::write(&stale, format!(r#"{{"port":{port},"token":"x","pid":1}}"#)).unwrap();
+    assert!(share::ask_at(&stale, &request).is_none());
+    assert!(!stale.exists());
     // Stopped, it takes its endpoint away.
     stop.store(true, Ordering::Release);
     indexer.join().unwrap();

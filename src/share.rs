@@ -121,11 +121,27 @@ pub fn kind(name: &str) -> Option<Kind> {
 /// Search `snapshot` as `request` asks.
 pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) -> Reply {
     let mut reply = Reply {
-        count: snapshot.count,
+        // Only what the asker may see is counted.
+        count: if request.within.is_empty() {
+            snapshot.count
+        } else {
+            snapshot
+                .dirs
+                .iter()
+                .filter(|d| request.within.iter().any(|w| d.path.starts_with(w)))
+                .map(|d| d.entries.len())
+                .sum()
+        },
         scanning: snapshot.scanning,
         roots: roots.to_vec(),
         ..Reply::default()
     };
+    if !request.within.is_empty() {
+        // Nor which other locations there are.
+        reply
+            .roots
+            .retain(|r| request.within.iter().any(|w| w.starts_with(r)));
+    }
     let kind = match request.kind.as_deref().map(|k| (k, kind(k))) {
         Some((_, None)) => {
             reply.error = Some("unknown kind".into());
@@ -267,7 +283,23 @@ pub fn ask_at(file: &Path, request: &Request) -> Option<Reply> {
     {
         let endpoint: Endpoint = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
+        let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+            Ok(stream) => stream,
+            Err(e) => {
+                // Nothing listens there: the program that wrote the file was
+                // stopped without the chance to take it away. Do it for it,
+                // unless another has written its own meanwhile.
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && fs::read(file)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Endpoint>(&b).ok())
+                        .is_some_and(|now| now.port == endpoint.port && now.pid == endpoint.pid)
+                {
+                    let _ = fs::remove_file(file);
+                }
+                return None;
+            }
+        };
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .ok()?;
