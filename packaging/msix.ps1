@@ -87,21 +87,25 @@ if ($Test) {
     # The command alias starts it inside its package, as Start does.
     $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\biteverything.exe'
     $since = Get-Date
-    # The same program outside the package first, as a baseline.
-    $plain = Start-Process -PassThru target/BitEverything.exe
+    # The same program outside the package first, as a baseline: a machine
+    # without OpenGL, such as a hosted build runner, cannot show the window.
+    $plain = Start-Process -PassThru target/BitEverything.exe -RedirectStandardError target/plain-err.txt
     Start-Sleep 8
-    Write-Host "Outside the package: running $(-not $plain.HasExited), exit code $($plain.ExitCode)"
-    if (-not $plain.HasExited) { $plain | Stop-Process; Start-Sleep 2 }
+    $plainRuns = -not $plain.HasExited
+    if ($plainRuns) { $plain | Stop-Process; Start-Sleep 2 }
+    else { Write-Host "Outside the package it exits with $($plain.ExitCode): $(Get-Content -Raw target/plain-err.txt)" }
     $started = Start-Process -PassThru $alias
     Start-Sleep 10
-    Write-Host "From the package: running $(-not $started.HasExited), exit code $($started.ExitCode)"
     $app = Get-Process BitEverything -ErrorAction SilentlyContinue
-    if (-not $app) {
+    if ($plainRuns -and -not $app) {
         Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -ErrorAction SilentlyContinue |
             Where-Object { $_.Message -like '*BitEverything*' } | Format-List TimeCreated, ProviderName, Message
         throw 'The packaged app did not stay running'
     }
-    $app | Format-Table Id, Path
-    $app | Stop-Process
+    if (-not $plainRuns -and $started.ExitCode -ne $plain.ExitCode) {
+        throw "The packaged app exited with $($started.ExitCode), not $($plain.ExitCode) as outside the package"
+    }
+    Write-Host "From the package it behaves as outside it: running $([bool]$app), exit code $($started.ExitCode)"
+    if ($app) { $app | Format-Table Id, Path; $app | Stop-Process }
     Remove-AppxPackage $installed.PackageFullName
 }
