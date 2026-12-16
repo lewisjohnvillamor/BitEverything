@@ -400,3 +400,117 @@ fn metadata_and_typo() {
         assert_eq!(biteverything::filters::suggest(&data, &q, || true), None);
     }
 }
+
+// Names over many folders: more than one search thread takes a share, and
+// most folders lack most letter pairs.
+fn wide() -> Arc<Snapshot> {
+    let words = ["invoice", "Report", "atlas", "café", "budget", "x", "notes"];
+    let mut data = Snapshot::default();
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for folder in 0..2000 {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/f{folder}"))));
+        for i in 0..(next() % 80) {
+            let r = next();
+            let a = words[(r % 7) as usize];
+            let b = words[(r >> 8) as usize % 7];
+            let name = format!(
+                "{a}-{}{b}.{}",
+                r >> 20 & 0xfff,
+                ["pdf", "txt"][i as usize % 2]
+            );
+            dir.push(
+                &name,
+                r & 1 << 40 != 0,
+                r >> 44 & 0xffff,
+                (r >> 30 & 0xffff) as i64,
+            );
+        }
+        data.count += dir.entries.len();
+        data.dirs.push(Arc::new(dir));
+    }
+    Arc::new(data)
+}
+
+fn page(r: &biteverything::search::Results) -> (usize, Vec<PathBuf>) {
+    (r.total, (0..r.hits.len()).map(|i| r.path(i)).collect())
+}
+
+#[test]
+fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
+    let data = wide();
+    assert!(data.count > 1 << 16);
+    let all: Vec<String> = data
+        .dirs
+        .iter()
+        .flat_map(|d| d.entries.iter().map(|e| d.folded(e).to_owned()))
+        .collect();
+    let mut earlier: Option<(Query, biteverything::search::Results)> = None;
+    for text in [
+        "i",
+        "in",
+        "inv",
+        "invo",
+        "invoice",
+        "invoice re",
+        "invoice rep",
+        "invoice report",
+        "invoice report -txt",
+        "zz",
+        "café",
+        "caf",
+        "é",
+        "x",
+        "x-1",
+        "x-12",
+    ] {
+        for sort in [Sort::Best, Sort::Name, Sort::Size] {
+            let q = Query {
+                text: text.into(),
+                sort,
+                limit: 300,
+                ..Query::default()
+            };
+            let full = q.search(data.clone(), || false).unwrap();
+            // Every name holding each positive term, and none of the negative.
+            let expected = all
+                .iter()
+                .filter(|n| {
+                    text.split(' ').all(|w| match w.strip_prefix('-') {
+                        Some(w) => !n.contains(w),
+                        None => n.contains(w),
+                    })
+                })
+                .count();
+            assert_eq!(full.total, expected, "{text}");
+            if let Some((was, basis)) = &earlier
+                && q.narrows(was)
+            {
+                let narrowed = q.refine(basis, || false).unwrap();
+                assert_eq!(page(&narrowed), page(&full), "{text} after {}", was.text);
+            }
+        }
+        let q = Query {
+            text: text.into(),
+            ..Query::default()
+        };
+        let r = q.search(data.clone(), || false).unwrap();
+        earlier = Some((q, r.basis()));
+    }
+    // Only a query whose every term contains an earlier one narrows it.
+    let q = |t: &str| Query {
+        text: t.into(),
+        ..Query::default()
+    };
+    assert!(q("invoice").narrows(&q("voic")));
+    assert!(q("atlas invoice").narrows(&q("invoice")));
+    assert!(!q("invoice").narrows(&q("invoice atlas")));
+    assert!(!q("inv").narrows(&q("invoice")));
+    assert!(!q("invoice").narrows(&q("-txt")));
+    assert!(!q("invoice").narrows(&q("")));
+}

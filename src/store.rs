@@ -250,6 +250,9 @@ fn decode(r: &mut Reader, previous: &mut String, budget: &mut usize) -> Option<D
         if e.kind != Kind::Folder {
             e.kind = Kind::of(name);
         }
+        let [a, b] = crate::index::pairs(name.as_bytes());
+        dir.pairs[0] |= a;
+        dir.pairs[1] |= b;
         e.start = start as u32;
         start = end;
         if e.has_original {

@@ -86,6 +86,21 @@ pub struct Directory {
     pub(crate) stamp: i64,
     // Read from the filesystem by this process, not restored from a file.
     pub(crate) fresh: AtomicBool,
+    // Which pairs of adjacent bytes occur in the folded names, hashed to
+    // 128 bits. A search skips a folder lacking a pair of its term.
+    pub(crate) pairs: [u64; 2],
+}
+
+/// The 128-bit set of adjacent byte pairs in `bytes`. A set bit may stand
+/// for several pairs, so it can only rule a folder out, never in wrongly.
+pub(crate) fn pairs(bytes: &[u8]) -> [u64; 2] {
+    let mut set = [0; 2];
+    for w in bytes.windows(2) {
+        // Multiplicative hashing: the top seven bits of the product.
+        let h = (u32::from(w[0]) | u32::from(w[1]) << 8).wrapping_mul(0x9E37_79B1) >> 25;
+        set[(h >> 6) as usize] |= 1 << (h & 63);
+    }
+    set
 }
 
 impl Directory {
@@ -97,6 +112,7 @@ impl Directory {
             id: 0,
             stamp: 0,
             fresh: AtomicBool::new(true),
+            pairs: [0; 2],
         }
     }
 
@@ -137,6 +153,9 @@ impl Directory {
             folded != name
         };
         let folded = &self.names[start..];
+        let [a, b] = pairs(folded.as_bytes());
+        self.pairs[0] |= a;
+        self.pairs[1] |= b;
         let entry = Entry {
             start: u32::try_from(start).expect("directory name block exceeds 4 GiB"),
             folded_len: u16::try_from(folded.len()).expect("oversize filename"),
@@ -200,6 +219,8 @@ impl Directory {
             0
         };
         next.fresh = AtomicBool::new(self.fresh.load(Ordering::Relaxed));
+        // What the old names held covers those kept; new names add theirs.
+        next.pairs = self.pairs;
         next.entries
             .reserve_exact(self.entries.len() + updates.len());
         let extra: usize = updates.iter().map(|(name, _, _)| name.len() * 2 + 1).sum();

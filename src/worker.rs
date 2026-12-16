@@ -70,8 +70,10 @@ impl Worker {
         let current = revision.clone();
         let quit = stop.clone();
         thread::spawn(move || {
-            let mut data = None;
+            let mut data: Option<Arc<Snapshot>> = None;
             let mut id = 0;
+            // The last finished search, for the next keystroke to narrow.
+            let mut last: Option<(Query, Results)> = None;
             while let Ok(first) = requests.recv() {
                 for req in std::iter::once(first).chain(requests.try_iter()) {
                     match req {
@@ -85,11 +87,18 @@ impl Worker {
                 if quit.load(Ordering::Acquire) {
                     break;
                 }
-                if let Some(snapshot) = &data
-                    && let Some(mut results) = query.search(snapshot.clone(), || {
-                        current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed)
-                    })
-                {
+                let cancel =
+                    || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
+                let earlier = last.as_ref().filter(|(q, r)| {
+                    data.as_ref().is_some_and(|s| Arc::ptr_eq(s, &r.snapshot)) && query.narrows(q)
+                });
+                let found = match (earlier, &data) {
+                    (Some((_, r)), _) => query.refine(r, cancel),
+                    (None, Some(snapshot)) => query.search(snapshot.clone(), cancel),
+                    (None, None) => None,
+                };
+                if let Some(mut results) = found {
+                    last = Some((query.clone(), results.basis()));
                     if results.total == 0 && !results.snapshot.scanning {
                         results.suggestion =
                             biteverything::filters::suggest(&results.snapshot, &query, || {

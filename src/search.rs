@@ -108,9 +108,20 @@ pub struct Results {
     pub suggestion: Option<String>,
     pub hits: Vec<Hit>,
     pub elapsed: Duration,
+    // The folders holding at least one match, in index order.
+    folders: Vec<u32>,
 }
 
 impl Results {
+    /// What a later, narrower search can start from: the snapshot and the
+    /// folders that held a match, without the page of results.
+    pub fn basis(&self) -> Results {
+        Results {
+            snapshot: self.snapshot.clone(),
+            folders: self.folders.clone(),
+            ..Results::default()
+        }
+    }
     pub fn row(&self, index: usize) -> (&Directory, &Entry) {
         self.snapshot.resolve(self.hits[index])
     }
@@ -136,7 +147,61 @@ impl Snapshot {
 }
 
 impl Query {
-    pub fn search(&self, snapshot: Arc<Snapshot>, cancel: impl Fn() -> bool) -> Option<Results> {
+    /// Whether every name this query matches is also matched by `earlier`,
+    /// as when a term grows by a letter or a term is added. Each earlier
+    /// term must be contained in one of this query's.
+    pub fn narrows(&self, earlier: &Query) -> bool {
+        if self.kind != earlier.kind || self.scope != earlier.scope {
+            return false;
+        }
+        let words = |text: &str| -> Option<Vec<Vec<u8>>> {
+            parse(text)
+                .into_iter()
+                .map(|t| match t.field {
+                    Field::Name(f) if !t.negate => Some(f.needle().to_vec()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let now: Vec<_> = parse(&self.text)
+            .into_iter()
+            .filter_map(|t| match t.field {
+                Field::Name(f) if !t.negate => Some(f.needle().to_vec()),
+                _ => None,
+            })
+            .collect();
+        words(&earlier.text).is_some_and(|was| {
+            !was.is_empty()
+                && was
+                    .iter()
+                    .all(|w| now.iter().any(|n| memchr::memmem::find(n, w).is_some()))
+        })
+    }
+
+    pub fn search(
+        &self,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> Option<Results> {
+        self.search_within(snapshot, None, cancel)
+    }
+
+    /// Search again where an earlier search over the same snapshot found
+    /// matches, for a query that `narrows` it: no other folder can match.
+    pub fn refine(&self, earlier: &Results, cancel: impl Fn() -> bool + Sync) -> Option<Results> {
+        // Where most folders matched, going through the list costs more
+        // than the few folders it leaves out.
+        let within =
+            Some(&earlier.folders[..]).filter(|w| w.len() * 2 < earlier.snapshot.dirs.len());
+        self.search_within(earlier.snapshot.clone(), within, cancel)
+    }
+
+    fn search_within(
+        &self,
+        snapshot: Arc<Snapshot>,
+        within: Option<&[u32]>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> Option<Results> {
         let start = Instant::now();
         let terms = parse(&self.text);
         let (paths, mut terms): (Vec<_>, Vec<_>) = terms
@@ -182,104 +247,174 @@ impl Query {
                 .then_with(|| ad.path.cmp(&bd.path))
                 .then_with(|| ad.name(ae).cmp(bd.name(be)))
         };
+        // Every pair of adjacent bytes in a required name term must occur in
+        // a folder for it to hold a match. Its fingerprint rules folders out.
+        let mut need = [0_u64; 2];
+        for f in required
+            .iter()
+            .chain(terms.iter().filter_map(|t| match &t.field {
+                Field::Name(f) if !t.negate => Some(f),
+                _ => None,
+            }))
+        {
+            let [a, b] = crate::index::pairs(f.needle());
+            need[0] |= a;
+            need[1] |= b;
+        }
+        let limit = self.limit;
         // A prefix of k results is sufficient. After every batch discard
         // everything beyond the kth element. The cutoff can only improve,
         // so later candidates behind it never need to enter the buffer.
-        let mut total = 0;
-        let mut cutoff = None;
-        let batch = self.limit.saturating_mul(4).max(256);
-        let mut hits = Vec::new();
-        for (di, dir) in snapshot.dirs.iter().enumerate() {
-            if cancel() {
-                return None;
-            }
-            if let Some(scope) = &self.scope
-                && !dir.path.starts_with(scope)
-            {
-                continue;
-            }
-            let bytes = dir.names.as_bytes();
-            let mut position = None;
-            if !paths.is_empty() {
-                let path = dir.path.to_string_lossy().to_lowercase();
-                if paths.iter().any(|t| {
-                    matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
-                }) {
-                    continue;
-                }
-            }
-            'entries: for (ei, e) in dir.entries.iter().enumerate() {
-                if ei % 4096 == 0 && cancel() {
+        // The best k of all folders are among the best k of each share of
+        // them, so shares can be searched apart and merged exactly.
+        let at = |pos: usize| within.map_or(pos, |w| w[pos] as usize);
+        let scan = |dirs: std::ops::Range<usize>| -> Option<(usize, Vec<Hit>, Vec<u32>)> {
+            let mut total = 0;
+            let mut folders = vec![];
+            let mut cutoff = None;
+            let batch = limit.saturating_mul(4).max(256);
+            let mut hits = Vec::new();
+            for di in dirs.map(at) {
+                let dir = &snapshot.dirs[di];
+                let before = total;
+                if cancel() {
                     return None;
                 }
-                if self.kind.is_some_and(|k| k != e.kind) {
+                if dir.pairs[0] & need[0] != need[0] || dir.pairs[1] & need[1] != need[1] {
                     continue;
                 }
-                let name = dir.folded(e);
-                let mut rank = 2;
-                if let Some(f) = &required {
-                    let start = e.start as usize;
-                    if position.is_none_or(|p| p < start) {
-                        let Some(offset) = f.find(&bytes[start..]) else {
-                            break;
-                        };
-                        position = Some(start + offset);
-                    }
-                    let pos = position.unwrap();
-                    // A hit spanning names, or in a display-only spelling,
-                    // cannot qualify. Restart at the next folded name.
-                    if pos + f.needle().len() > start + name.len() {
-                        continue;
-                    }
-                    if pos == start {
-                        rank = u8::from(name.len() != f.needle().len());
-                    }
-                }
-                for term in &terms {
-                    let found = match &term.field {
-                        Field::Name(f) => {
-                            let pos = f.find(name.as_bytes());
-                            if pos == Some(0) && !term.negate {
-                                rank = rank.min(u8::from(name.len() != f.needle().len()));
-                            }
-                            pos.is_some()
-                        }
-                        Field::Size(op, n) => e.kind != Kind::Folder && e.size.cmp(n) == *op,
-                        Field::Date(a, b) => (*a..=*b).contains(&e.modified),
-                        Field::Extension(ext) => {
-                            e.kind != Kind::Folder
-                                && name
-                                    .rsplit_once('.')
-                                    .is_some_and(|(_, suffix)| ext.iter().any(|s| s == suffix))
-                        }
-                        Field::Path(_) => unreachable!(),
-                    };
-                    if found == term.negate {
-                        continue 'entries;
-                    }
-                }
-                total += 1;
-                if self.limit == 0 {
-                    continue;
-                }
-                let hit = Hit {
-                    dir: di as u32,
-                    entry: ei as u32,
-                    rank,
-                };
-                if cutoff
-                    .as_ref()
-                    .is_some_and(|end| compare(&hit, end) != Ordering::Less)
+                if let Some(scope) = &self.scope
+                    && !dir.path.starts_with(scope)
                 {
                     continue;
                 }
-                hits.push(hit);
-                if hits.len() == batch {
-                    let (_, last, _) = hits.select_nth_unstable_by(self.limit - 1, compare);
-                    cutoff = Some(*last);
-                    hits.truncate(self.limit);
+                let bytes = dir.names.as_bytes();
+                let mut position = None;
+                if !paths.is_empty() {
+                    let path = dir.path.to_string_lossy().to_lowercase();
+                    if paths.iter().any(|t| {
+                        matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
+                    }) {
+                        continue;
+                    }
+                }
+                'entries: for (ei, e) in dir.entries.iter().enumerate() {
+                    if ei % 4096 == 0 && cancel() {
+                        return None;
+                    }
+                    if self.kind.is_some_and(|k| k != e.kind) {
+                        continue;
+                    }
+                    let name = dir.folded(e);
+                    let mut rank = 2;
+                    if let Some(f) = &required {
+                        let start = e.start as usize;
+                        if position.is_none_or(|p| p < start) {
+                            let Some(offset) = f.find(&bytes[start..]) else {
+                                break;
+                            };
+                            position = Some(start + offset);
+                        }
+                        let pos = position.unwrap();
+                        // A hit spanning names, or in a display-only spelling,
+                        // cannot qualify. Restart at the next folded name.
+                        if pos + f.needle().len() > start + name.len() {
+                            continue;
+                        }
+                        if pos == start {
+                            rank = u8::from(name.len() != f.needle().len());
+                        }
+                    }
+                    for term in &terms {
+                        let found = match &term.field {
+                            Field::Name(f) => {
+                                let pos = f.find(name.as_bytes());
+                                if pos == Some(0) && !term.negate {
+                                    rank = rank.min(u8::from(name.len() != f.needle().len()));
+                                }
+                                pos.is_some()
+                            }
+                            Field::Size(op, n) => e.kind != Kind::Folder && e.size.cmp(n) == *op,
+                            Field::Date(a, b) => (*a..=*b).contains(&e.modified),
+                            Field::Extension(ext) => {
+                                e.kind != Kind::Folder
+                                    && name
+                                        .rsplit_once('.')
+                                        .is_some_and(|(_, suffix)| ext.iter().any(|s| s == suffix))
+                            }
+                            Field::Path(_) => unreachable!(),
+                        };
+                        if found == term.negate {
+                            continue 'entries;
+                        }
+                    }
+                    total += 1;
+                    if limit == 0 {
+                        continue;
+                    }
+                    let hit = Hit {
+                        dir: di as u32,
+                        entry: ei as u32,
+                        rank,
+                    };
+                    if cutoff
+                        .as_ref()
+                        .is_some_and(|end| compare(&hit, end) != Ordering::Less)
+                    {
+                        continue;
+                    }
+                    hits.push(hit);
+                    if hits.len() == batch {
+                        let (_, last, _) = hits.select_nth_unstable_by(limit - 1, compare);
+                        cutoff = Some(*last);
+                        hits.truncate(limit);
+                    }
+                }
+                if total > before {
+                    folders.push(di as u32);
                 }
             }
+            if hits.len() > limit {
+                hits.select_nth_unstable_by(limit, compare);
+                hits.truncate(limit);
+            }
+            Some((total, hits, folders))
+        };
+        // Shares of about equal entry counts, more than there are threads so
+        // that one slow share does not hold up the rest.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let mut shares = vec![];
+        let len = within.map_or(snapshot.dirs.len(), <[u32]>::len);
+        let count: usize = match within {
+            None => snapshot.count,
+            Some(w) => w
+                .iter()
+                .map(|&d| snapshot.dirs[d as usize].entries.len())
+                .sum(),
+        };
+        if threads > 1 && count >= 1 << 16 {
+            let size = count / (threads * 4) + 1;
+            let (mut from, mut held) = (0, 0);
+            for pos in 0..len {
+                held += snapshot.dirs[at(pos)].entries.len();
+                if held >= size {
+                    shares.push(from..pos + 1);
+                    (from, held) = (pos + 1, 0);
+                }
+            }
+            shares.push(from..len);
+        } else {
+            shares.push(0..len);
+        }
+        let parts = crate::system::spread(&shares, threads, |share| scan(share.clone()));
+        let mut total = 0;
+        let mut hits = Vec::new();
+        let mut folders = vec![];
+        for part in parts {
+            let (n, found, held) = part?;
+            total += n;
+            hits.extend(found);
+            folders.extend(held);
         }
         if cancel() {
             return None;
@@ -301,6 +436,7 @@ impl Query {
             total,
             hits,
             elapsed: start.elapsed(),
+            folders,
         })
     }
 }

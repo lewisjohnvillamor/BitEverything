@@ -2,6 +2,27 @@
 
 [Comparison jobs](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49675533879) · [Windows output](153010793961.txt) · [Linux output](153010793210.txt) · [Test method](benchmarks.md#reproduce) · [Previous version](performance-0.5.md)
 
+## Search after 1.0.1
+
+Three exact changes, measured on one 4-core Linux host, medians of 20 or 10 runs, before and after on the same build settings. [examples/scale.rs](../examples/scale.rs) generates a million names; [examples/real.rs](../examples/real.rs) indexes `/usr`, `/opt` and `/var` (176,831 entries in 22,522 folders).
+
+- **Every core.** Folders are cut into shares of about equal size, each share keeps its own best 2,000, and those are merged. The best 2,000 overall are always among the best 2,000 of each share, so nothing can be lost. Below 65,536 entries one thread is quicker.
+- **A fingerprint per folder.** Each folder carries 16 bytes recording which pairs of adjacent letters occur in its names. A folder missing a pair of the search term cannot hold a match and is skipped without being read. Like a Bloom filter it can let a folder through needlessly, never turn one away wrongly.
+- **The previous keystroke.** A name that contains `confi` also contains `conf`, so each added letter searches only the folders the last search found, when those are fewer than half.
+
+| Search | Before | After |
+| --- | ---: | ---: |
+| `.pdf`, a million hits | 46.7 ms | 17.4 to 18.6 ms |
+| `invoice`, 125,000 hits | 9.5 ms | 5.2 to 5.9 ms |
+| `0999999`, one hit | 1.21 ms | 1.05 to 1.29 ms |
+| `missing`, no hit | 1.05 ms | 0.17 to 0.33 ms |
+| `/usr` etc.: `config` | 2.61 ms | 1.51 ms |
+| `/usr` etc.: `python3` | 2.33 ms | 0.68 ms |
+| `/usr` etc.: `libssl.so` | 1.92 ms | 0.38 to 0.50 ms |
+| `/usr` etc.: `zzqx`, no hit | 2.02 ms | 0.42 to 0.50 ms |
+
+Typing `config` one letter at a time cost 15.4 to 17.6 ms in all against 16.9 to 18.6 ms when every keystroke searched everything. The first one or two letters match nearly every folder and dominate. The later letters were about a third quicker. Memory grew by about 3 MiB in the million-name test, mostly thread stacks. [tests/search.rs](../tests/search.rs) checks all three against a plain count over 80,000 random names.
+
 ## Search delivery
 
 The headless adapter returned results sooner on each of five queries on both runners. The test checked the entire result set against independent expectations before timing 20 rounds. The fixture contained 50,000 empty files in 200 folders. Times are medians in milliseconds to deliver up to 2,000 paths. Compare columns within the same OS.
