@@ -87,8 +87,14 @@ if ($Test) {
     # The command alias starts it inside its package, as Start does.
     $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\biteverything.exe'
     $since = Get-Date
-    Start-Process $alias
+    # The same program outside the package first, as a baseline.
+    $plain = Start-Process -PassThru target/BitEverything.exe
+    Start-Sleep 8
+    Write-Host "Outside the package: running $(-not $plain.HasExited), exit code $($plain.ExitCode)"
+    if (-not $plain.HasExited) { $plain | Stop-Process; Start-Sleep 2 }
+    $started = Start-Process -PassThru $alias
     Start-Sleep 10
+    Write-Host "From the package: running $(-not $started.HasExited), exit code $($started.ExitCode)"
     $app = Get-Process BitEverything -ErrorAction SilentlyContinue
     if (-not $app) {
         Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -ErrorAction SilentlyContinue |
