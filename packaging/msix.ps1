@@ -72,14 +72,14 @@ if ($Test) {
     $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
         -FriendlyName 'BitEverything package test' -CertStoreLocation Cert:\CurrentUser\My `
         -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-    $test = 'target/BitEverything-test.msix'
-    Copy-Item $package $test
-    & "$bin\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint $test
+    $trial = 'target/BitEverything-test.msix'
+    Copy-Item $package $trial
+    & "$bin\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint $trial
     if ($LASTEXITCODE) { throw 'Test signing failed' }
     $cer = 'target/package-test.cer'
     Export-Certificate -Cert $cert -FilePath $cer | Out-Null
     Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
-    Add-AppxPackage -Path $test
+    Add-AppxPackage -Path $trial
     $installed = Get-AppxPackage -Name LewisSoftwareSolutions.BitEverything
     if (-not $installed -or $installed.Version -ne $version) { throw 'Windows did not install the package' }
     Write-Host "Installed $($installed.PackageFullName)"
