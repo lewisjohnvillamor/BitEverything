@@ -283,7 +283,14 @@ pub fn ask_at(file: &Path, request: &Request) -> Option<Reply> {
     {
         let endpoint: Endpoint = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-        let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+        let connect = |wait| TcpStream::connect_timeout(&address, Duration::from_millis(wait));
+        // Windows retries a refused connection for about a second before it
+        // says so, so a quick attempt that runs out of time asks once more.
+        let attempt = match connect(300) {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => connect(3000),
+            other => other,
+        };
+        let mut stream = match attempt {
             Ok(stream) => stream,
             Err(e) => {
                 // Nothing listens there: the program that wrote the file was
