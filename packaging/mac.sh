@@ -13,6 +13,8 @@ done
 iconutil -c icns "$icons" -o "$root/Resources/$name.icns"
 cp assets/Inter-OFL.txt LICENSE "$root/Resources/"
 cp "target/release/biteverything" "$root/MacOS/$name"
+# The command line search, for a link such as /usr/local/bin/bite.
+cp "target/release/bite" "$root/MacOS/bite"
 cat >"$root/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -5,6 +5,7 @@ arch=$(dpkg --print-architecture)
 pkg=$(mktemp -d)
 mkdir -p "$pkg/DEBIAN" dist
 install -Dm755 target/release/biteverything "$pkg/usr/bin/biteverything"
+install -Dm755 target/release/bite "$pkg/usr/bin/bite"
 install -Dm644 assets/icon.png "$pkg/usr/share/icons/hicolor/512x512/apps/biteverything.png"
 install -Dm644 assets/Inter-OFL.txt "$pkg/usr/share/doc/biteverything/Inter-OFL.txt"
 install -Dm644 LICENSE "$pkg/usr/share/doc/biteverything/copyright"

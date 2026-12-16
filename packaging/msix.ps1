@@ -15,7 +15,7 @@ $version = "$version.0"
 $layout = 'target/msix'
 Remove-Item -Recurse -Force $layout -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$layout/Images", dist | Out-Null
-Copy-Item target/BitEverything.exe, LICENSE, assets/Inter-OFL.txt $layout
+Copy-Item target/BitEverything.exe, target/bite.exe, LICENSE, assets/Inter-OFL.txt $layout
 (Get-Content -Raw packaging/msix/AppxManifest.xml).Replace('VERSION', $version) |
     Set-Content -Encoding utf8 "$layout/AppxManifest.xml"
 
@@ -107,5 +107,9 @@ if ($Test) {
     }
     Write-Host "From the package it behaves as outside it: running $([bool]$app), exit code $($started.ExitCode)"
     if ($app) { $app | Format-Table Id, Path; $app | Stop-Process }
+    # The command line search through its alias, from inside the package.
+    $bite = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\bite.exe'
+    & $bite --help | Select-Object -First 1
+    if ($LASTEXITCODE) { throw 'bite did not run from the package' }
     Remove-AppxPackage $installed.PackageFullName
 }

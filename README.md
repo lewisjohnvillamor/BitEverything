@@ -61,10 +61,32 @@ Search ignores case. Exact and prefix matches come first, then recently modified
 | Ctrl/Cmd + comma | Open settings |
 | F1 | Search tips |
 
+## Command line
+
+Every package also installs `bite`, which finds files by name from a terminal, a script or an AI coding assistant:
+
+```sh
+bite invoice ext:pdf            # paths, best matches first
+bite -l -n 20 report date:7d    # with size and date
+bite -d . config                # only inside the current folder
+bite -n 0 ext:mp4               # just the count
+bite --json budget              # for scripts
+```
+
+While the app is running, `bite` asks its live index and answers in milliseconds. Otherwise it searches the index the app saved, and says how old that is; with none saved, it builds one first. It exits with 1 when nothing matched, as `grep` does. On a 214,000-file test folder it answered in 32 to 35 ms where `find` took 264 to 291 ms, and in 63 ms where `find` took 2.5 s after the disk cache was cleared. It searches names, not file contents.
+
+On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`.
+
+The app shares its index only with programs of the same user on this computer, through a loopback port and a secret kept in a file only that user can read.
+
+## AI assistants
+
+BitEverything Pro, sold separately, lets Claude Desktop, Claude Code, Codex, Cursor and other assistants that use the Model Context Protocol search your files by name, inside folders you choose. It searches the app's live index while the app runs. The free app and `bite` need no license.
+
 ## Privacy and tradeoffs
 
 - Indexing reads names, sizes and modification times. An explicit preview can read file contents. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
-- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index, which holds names, sizes and dates and nothing else, is kept in `index.bin` in the OS cache directory so the next launch can start from it. Turn off **Keep the index between launches** in Settings to delete that file and rebuild on every launch. A mounted remote folder can generate filesystem traffic.
+- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index, which holds names, sizes and dates and nothing else, is kept in `index.bin` in the OS cache directory so the next launch can start from it. Later saves append only the folders that changed to `index.log` beside it, and the whole file is written again only when that log reaches a quarter of its size: five changed folders cost a 4 KB write instead of a 4.9 MB one. Turn off **Keep the index between launches** in Settings to delete that file and rebuild on every launch. A mounted remote folder can generate filesystem traffic.
 - After a restart the saved index is searchable immediately and is then brought up to date. On NTFS the change journal names the folders that changed while the app was closed, with or without administrator rights. Elsewhere each folder's own change time is compared with the saved one, in the order the folders lie on the disk, and a slower background pass reads every folder again to catch files edited in place. Until that pass reaches a file, its size and date may be those of the last run. Refresh rebuilds everything from the disk.
 - While the app runs, the NTFS change journal or file notifications update changed folders in batches. The status bar reports skipped items and limited monitoring. A drive that is unplugged keeps its saved index and is searchable again moments after it returns. Use Refresh after permission changes or when a filesystem drops events.
 - Started as administrator on Windows, the app reads a volume's file table directly, which indexes a whole drive in seconds. Without those rights it walks the folders instead, several at once on drives that have no moving parts. Files opened from an administrator's window also run as administrator, so prefer a normal launch for everyday use. Later launches are equally fast either way.

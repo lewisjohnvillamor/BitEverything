@@ -16,6 +16,7 @@ WizardStyle=modern
 
 [Files]
 Source: "..\target\BitEverything.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\bite.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"
 Source: "..\assets\Inter-OFL.txt"; DestDir: "{app}"
 

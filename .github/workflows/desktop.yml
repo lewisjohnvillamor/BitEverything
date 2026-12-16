@@ -75,6 +75,7 @@ jobs:
           cargo build --locked --release --target aarch64-apple-darwin
           mkdir -p target/release
           cp target/aarch64-apple-darwin/release/biteverything target/release/biteverything
+          cp target/aarch64-apple-darwin/release/bite target/release/bite
           lipo target/release/biteverything -verify_arch arm64
       - if: runner.os == 'macOS'
         run: bash packaging/mac.sh
