@@ -622,6 +622,7 @@ pub fn survey(
             .filter_map(|p| p.file_name())
             .collect();
         let mut next = folder.child;
+        let mut named = std::collections::HashSet::new();
         while let Some(name) = names.get(next as usize) {
             let end = names
                 .get(next as usize + 1)
@@ -648,6 +649,12 @@ pub fn survey(
                 || child.flags & LINKED != 0
                 || (cfg!(windows) && !settings.hidden && child.flags & HIDDEN != 0)
             {
+                continue;
+            }
+            // A file replaced while the table was read can leave its old
+            // record and its new one both naming it. One is enough: the
+            // journal read after the table lists the folder again.
+            if !named.insert(text) {
                 continue;
             }
             let folder = child.flags & FOLDER != 0;

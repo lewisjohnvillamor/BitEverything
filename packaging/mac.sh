@@ -37,12 +37,14 @@ arch=$(lipo -archs "$root/MacOS/$name")
 output="dist/$name-$version-macOS-$arch"
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   : "${APPLE_NOTARY_PROFILE:?Supply a notarytool keychain profile for distribution builds}"
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$root/MacOS/bite"
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$bundle"
   ditto -c -k --keepParent "$bundle" target/notarize.zip
   xcrun notarytool submit target/notarize.zip --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
   xcrun stapler staple "$bundle"
   xcrun stapler validate "$bundle"
 else
+  codesign --force --sign - "$root/MacOS/bite"
   codesign --force --sign - "$bundle"
 fi
 codesign --verify --strict "$bundle"
