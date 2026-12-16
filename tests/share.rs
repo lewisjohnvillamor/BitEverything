@@ -52,7 +52,7 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
     }
     let all = ask(&request);
     assert_eq!(all.total, 2);
-    assert_eq!(all.roots, [root.clone()]);
+    assert_eq!(all.roots, std::slice::from_ref(&root));
     // Held to some folders, as Pro holds an assistant.
     let within = ask(&Request {
         within: vec![root.join("reports")],
