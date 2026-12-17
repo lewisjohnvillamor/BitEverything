@@ -14,13 +14,17 @@ BitEverything finds files and folders by name as you type, across every drive yo
 • Opens with the index it saved last time and catches up from the NTFS change journal, so the first search after starting is instant.
 • Add whole drives with one click. C:, D: and external drives together.
 • Filter by type, extension, size and date: ext:pdf, size:>10mb, date:7d, -word to exclude.
+• Patterns with regex:, and text inside files with content:, read only when you ask.
 • Quick search from anywhere with Ctrl + Shift + Space.
-• Light and dark themes, an icon-only sidebar, keyboard first.
+• A low-memory mode for indexes of tens of millions of files.
+• Light and dark themes in the Windows 11 style, keyboard first, with its own memory and processor use shown as it runs.
 • No account, no telemetry, no network connections. Names, sizes and dates stay on your computer.
 • Open source under the MIT license.
 
 **Features (up to 20):**
-Instant search as you type · Search several drives at once · Saved index for instant startup · NTFS change journal tracking · Type, size and date filters · Quick search shortcut · Saved searches · Dark mode · No account or telemetry · Open source
+Instant search as you type · Search several drives at once · Saved index for instant startup · NTFS change journal tracking · Type, size and date filters · Regular expressions · Search inside files · Low-memory mode · Quick search shortcut · Saved searches · Dark mode · No account or telemetry · Open source
+
+**Search terms (up to 7, no prices):** file search · find files · search files · everything search · file finder · desktop search · regex search
 
 **Category:** Utilities & tools · **Subcategory:** File managers
 
@@ -30,9 +34,13 @@ Instant search as you type · Search several drives at once · Saved index for i
 
 **Support contact:** https://github.com/lewisjohnvillamor/BitEverything/issues
 
-**Pricing:** Free
+**Pricing:** Free, with no purchases inside the app. BitEverything Pro is a separate product sold outside the Store and is not offered, linked or unlocked inside this package.
 
 **Age rating questionnaire:** no user-generated content, no communication between users, no purchases inside the app, no location data.
 
 **Notes for certification:**
-BitEverything is a full-trust desktop app (runFullTrust) because it lists folders the user chooses anywhere on their drives, including other drives, and follows the NTFS change journal to keep its index current. It makes no network connections. To test: start the app, wait for the counter in the status bar to finish, type a part of any file name. Settings (bottom left) adds folders or whole drives.
+BitEverything is a full-trust desktop app (runFullTrust) because it lists folders the user chooses anywhere on their drives, including other drives, and follows the NTFS change journal to keep its index current. It runs as the signed-in user and never asks for administrator rights. It makes no network connections.
+To test: start the app and wait for the counter in the status bar to finish, then type part of any file name. Settings (bottom left) adds folders or whole drives. Ctrl + Shift + Space opens a quick search window from any app (the shortcut can be changed or cleared in Settings). Closing the window keeps the app in the notification area; right-click its icon and choose Quit to exit. Launch at sign-in is off by default and is turned on only in Windows Settings › Apps › Startup. A search such as content:invoice ext:txt reads matching text files on this computer only, on request.
+
+**Submission options, restricted capability justification (runFullTrust):**
+The app is a desktop (Win32) file search tool. It needs full trust to list the folders and drives the user adds, to read the NTFS change journal of those drives so the index stays current, and to register a global keyboard shortcut and a notification-area icon. It does not elevate, install drivers or services, or change system settings.
