@@ -87,7 +87,9 @@ impl Kind {
 // 16 bytes. A name lives in the parent block, so the index never needs an
 // allocation or a full path per result. Sizes up to 256 TiB and times in
 // whole seconds from 1970 to 2106 are kept exactly; beyond, they saturate.
+// Laid out as written, so a block can be read from a mapped file.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct Entry {
     pub(crate) start: u32,
     time: u32,

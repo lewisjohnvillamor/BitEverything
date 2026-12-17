@@ -13,7 +13,10 @@
 //! Changes go to a small table first. Once that is large enough it becomes a
 //! run of its own, and runs of similar size are merged, so there are only
 //! ever a few. A folder replaced or removed is marked dead in its run.
-use crate::index::{Directory, Entry};
+use crate::{
+    index::{Directory, Entry},
+    map::{Map, Slab, Spill, Text},
+};
 use std::{
     borrow::Cow,
     cmp::Ordering,
@@ -98,15 +101,15 @@ fn take(bytes: &[u8], at: &mut usize) -> usize {
 /// Folders in path order and everything they list.
 pub struct Block {
     // Each path as the length it shares with the one before, then the rest.
-    paths: Box<[u8]>,
+    paths: Slab<u8>,
     // Where every RESTART-th path starts. Those share nothing.
-    restarts: Box<[u32]>,
+    restarts: Slab<u32>,
     // The entries of folder i are first[i]..first[i + 1].
-    first: Box<[u32]>,
-    pub(crate) entries: Box<[Entry]>,
-    pub(crate) names: Box<str>,
-    ids: Box<[u64]>,
-    stamps: Box<[i64]>,
+    first: Slab<u32>,
+    pub(crate) entries: Slab<Entry>,
+    pub(crate) names: Text,
+    ids: Slab<u64>,
+    stamps: Slab<i64>,
     // A bit per folder: listed by this process rather than restored.
     fresh: Box<[AtomicU64]>,
 }
@@ -324,7 +327,62 @@ struct Builder {
     stamps: Vec<i64>,
     fresh: Vec<u64>,
     last: Vec<u8>,
-    done: Vec<Arc<Block>>,
+    done: Vec<Sealed>,
+    // The file a large run goes to, in the low-memory mode.
+    spill: Option<Spill>,
+}
+
+// A finished block, in memory or written to the spill file.
+enum Sealed {
+    Held(Arc<Block>),
+    Spilled(Layout),
+}
+
+// Where a spilled block's arrays are in the file, and its fresh marks.
+struct Layout {
+    at: [(usize, usize); 7],
+    fresh: Box<[AtomicU64]>,
+}
+
+// Where large runs are written to be mapped, in the low-memory mode.
+static SPILL: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep large runs in mapped files in `folder` from now on, or, with
+/// `None`, in memory.
+pub fn spill_to(folder: Option<PathBuf>) {
+    *SPILL.lock().unwrap() = folder;
+}
+
+// Blocks a run holds in memory before it goes to a file. Small runs, such
+// as the latest changes, stay in memory.
+const SPILL_AFTER: usize = 32;
+
+impl Block {
+    fn write(&self, spill: &mut Spill) -> std::io::Result<[(usize, usize); 7]> {
+        Ok([
+            (spill.put(&self.paths)?, self.paths.len()),
+            (spill.put(&self.restarts)?, self.restarts.len()),
+            (spill.put(&self.first)?, self.first.len()),
+            (spill.put(&self.entries)?, self.entries.len()),
+            (spill.put(self.names.as_bytes())?, self.names.len()),
+            (spill.put(&self.ids)?, self.ids.len()),
+            (spill.put(&self.stamps)?, self.stamps.len()),
+        ])
+    }
+
+    fn mapped(map: &Arc<Map>, layout: Layout) -> Block {
+        let [p, r, f, e, n, i, s] = layout.at;
+        Block {
+            paths: Slab::Mapped(map.clone(), p.0, p.1),
+            restarts: Slab::Mapped(map.clone(), r.0, r.1),
+            first: Slab::Mapped(map.clone(), f.0, f.1),
+            entries: Slab::Mapped(map.clone(), e.0, e.1),
+            names: Text::mapped(map.clone(), n.0, n.1),
+            ids: Slab::Mapped(map.clone(), i.0, i.1),
+            stamps: Slab::Mapped(map.clone(), s.0, s.1),
+            fresh: layout.fresh,
+        }
+    }
 }
 
 impl Builder {
@@ -422,12 +480,59 @@ impl Builder {
                 .collect(),
         };
         self.last.clear();
-        self.done.push(Arc::new(block));
+        self.done.push(Sealed::Held(Arc::new(block)));
+        self.spill();
+    }
+
+    // Once a run is large, in the low-memory mode, write its blocks to a
+    // file and let them go from memory.
+    fn spill(&mut self) {
+        if self.spill.is_none() {
+            if self.done.len() < SPILL_AFTER {
+                return;
+            }
+            let Some(folder) = SPILL.lock().unwrap().clone() else {
+                return;
+            };
+            match Spill::create(&folder) {
+                Ok(spill) => self.spill = Some(spill),
+                Err(_) => return,
+            }
+        }
+        let spill = self.spill.as_mut().unwrap();
+        for sealed in &mut self.done {
+            let Sealed::Held(block) = sealed else {
+                continue;
+            };
+            // A block that cannot be written stays in memory.
+            let Ok(at) = block.write(spill) else {
+                continue;
+            };
+            let fresh = block
+                .fresh
+                .iter()
+                .map(|w| AtomicU64::new(w.load(Relaxed)))
+                .collect();
+            *sealed = Sealed::Spilled(Layout { at, fresh });
+        }
     }
 
     fn finish(mut self) -> Run {
         self.seal();
-        Run::new(self.done)
+        let map = match self.spill.take().map(Spill::finish) {
+            Some(Ok(map)) => Some(map),
+            Some(Err(e)) => panic!("could not read back the index's blocks: {e}"),
+            None => None,
+        };
+        let blocks = self
+            .done
+            .into_iter()
+            .map(|sealed| match sealed {
+                Sealed::Held(block) => block,
+                Sealed::Spilled(layout) => Arc::new(Block::mapped(map.as_ref().unwrap(), layout)),
+            })
+            .collect();
+        Run::new(blocks)
     }
 }
 
@@ -1820,5 +1925,66 @@ mod joined_copies {
         ]);
         dormant.join(away);
         assert_eq!(dormant.len(), 2, "two live /m");
+    }
+}
+
+#[cfg(test)]
+mod spilled {
+    use super::*;
+
+    // A run large enough to go to a mapped file reads back exactly as one
+    // held in memory: paths, entries, names, lookups and fresh marks.
+    #[test]
+    fn a_spilled_run_reads_as_one_in_memory() {
+        let dirs = || {
+            (0..(SPILL_AFTER + 8) * FOLDERS)
+                .map(|i| {
+                    let mut d = Directory::new(Arc::from(
+                        PathBuf::from(format!("/s/{i:06}/Leaf")).as_path(),
+                    ));
+                    for j in 0..(i % 5) {
+                        d.push(&format!("File-{j}.Txt"), j == 3, j as u64, 1_700_000_000);
+                    }
+                    d.id = i as u64;
+                    d
+                })
+                .collect::<Vec<_>>()
+        };
+        let folder = std::env::temp_dir().join(format!("bit-spill-{}", std::process::id()));
+        let held = build(dirs());
+        spill_to(Some(folder.clone()));
+        let mapped = build(dirs());
+        spill_to(None);
+        assert!(matches!(mapped.blocks[0].ids, Slab::Mapped(..)));
+        assert_eq!(held.folders(), mapped.folders());
+        assert_eq!(held.count(), mapped.count());
+        let mut a = vec![];
+        held.each(|f, p| {
+            a.push((
+                p.to_vec(),
+                f.entries()
+                    .iter()
+                    .map(|e| f.name(e).into_owned())
+                    .collect::<Vec<_>>(),
+            ))
+        });
+        let mut b = vec![];
+        mapped.each(|f, p| {
+            b.push((
+                p.to_vec(),
+                f.entries()
+                    .iter()
+                    .map(|e| f.name(e).into_owned())
+                    .collect::<Vec<_>>(),
+            ))
+        });
+        assert!(a == b);
+        let o = mapped.find_path(Path::new("/s/000123/Leaf")).unwrap();
+        assert_eq!(mapped.id_at(o), 123);
+        let mut folders = Folders::from_run(mapped, true);
+        assert_eq!(folders.by_id(77).unwrap(), Path::new("/s/000077/Leaf"));
+        folders.set_fresh(Path::new("/s/000077/Leaf"));
+        assert_eq!(folders.fresh(Path::new("/s/000077/Leaf")), Some(true));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -413,6 +413,10 @@ fn main() {
             );
             std::process::exit(3);
         }
+        // The low-memory mode: large runs go to files the system maps.
+        if args.iter().any(|a| a == "--low-memory") {
+            biteverything::folders::spill_to(Some(work.clone()));
+        }
         let before = status();
         let t = Instant::now();
         let loaded = store::load(&file, true).expect("an index saved by an earlier run");
@@ -438,7 +442,34 @@ fn main() {
                 mb(peak - rss0)
             );
         }
+        // Memory the process holds itself, and pages of mapped files the
+        // system can take back whenever it needs them.
+        if let Ok(text) = std::fs::read_to_string("/proc/self/status") {
+            let field = |k: &str| {
+                text.lines()
+                    .find(|l| l.starts_with(k))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map_or(0.0, |v| v as f64 / 1024.0)
+            };
+            println!(
+                "own memory {:.0} MB, mapped file pages resident {:.0} MB",
+                field("RssAnon:"),
+                field("RssFile:")
+            );
+        }
         searches(&data);
+        if let Ok(text) = std::fs::read_to_string("/proc/self/status") {
+            let anon = text
+                .lines()
+                .find(|l| l.starts_with("RssAnon:"))
+                .unwrap_or_default();
+            let file = text
+                .lines()
+                .find(|l| l.starts_with("RssFile:"))
+                .unwrap_or_default();
+            println!("after searching: {anon}, {file}");
+        }
         return;
     }
     let mut ext_table = vec![];

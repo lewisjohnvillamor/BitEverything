@@ -163,6 +163,7 @@ impl App {
             config.clone(),
             query.clone(),
             prefs.keep_index,
+            prefs.low_memory,
             false,
             None,
         );
@@ -222,8 +223,8 @@ impl App {
         // removes the saved index.
         let before = self.worker.stop();
         let (config, query) = (self.config.clone(), self.query.clone());
-        let keep = self.prefs.keep_index;
-        self.worker = Worker::new(ctx.clone(), config, query, keep, fresh, before);
+        let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
+        self.worker = Worker::new(ctx.clone(), config, query, keep, low, fresh, before);
         self.results = Results::default();
         self.selected = 0;
         self.scroll = Some(0.);

@@ -1,6 +1,7 @@
 pub mod filters;
 pub mod folders;
 pub mod index;
+pub mod map;
 pub mod mft;
 pub mod ntfs;
 pub mod regex;

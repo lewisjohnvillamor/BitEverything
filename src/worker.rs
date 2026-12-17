@@ -33,6 +33,7 @@ impl Worker {
         mut settings: Settings,
         mut query: Query,
         keep: bool,
+        low_memory: bool,
         fresh: bool,
         before: Option<thread::JoinHandle<()>>,
     ) -> Self {
@@ -51,6 +52,14 @@ impl Worker {
                 let _ = before.join();
             }
             let cache = crate::platform::cache();
+            // In the low-memory mode, large runs of the index go to mapped
+            // files beside it, or in the temporary folder without one.
+            biteverything::folders::spill_to(low_memory.then(|| {
+                cache
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map_or_else(std::env::temp_dir, |p| p.to_path_buf())
+            }));
             if let Some(folder) = cache.as_ref().and_then(|p| p.parent()) {
                 // The index does not list the folder it is written to, and
                 // the cache of 1.0 is replaced by it.

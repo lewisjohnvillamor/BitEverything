@@ -8,6 +8,9 @@ pub struct Preferences {
     /// Keep the index on disk so the next launch starts from it. Named
     /// anew so that the off switch of the old, riskier cache does not carry over.
     pub keep_index: bool,
+    /// Keep a large index in a file the system maps into memory, so it can
+    /// give the memory back when other programs need it.
+    pub low_memory: bool,
     pub sidebar_expanded: bool,
     pub hotkey: String,
     pub saved: Vec<String>,
@@ -18,6 +21,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             keep_index: true,
+            low_memory: false,
             sidebar_expanded: false,
             hotkey: "Ctrl+Shift+Space".into(),
             saved: vec![],

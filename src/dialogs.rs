@@ -179,6 +179,8 @@ impl App {
                 }
                 ui.checkbox(&mut self.options.keep_index,"Keep the index between launches");
                 ui.small("Shows saved results at once, then brings them up to date. Turn off to delete the saved index.");
+                ui.checkbox(&mut self.options.low_memory, "Use less memory");
+                ui.small("Keeps a large index in a file the system can page out when other apps need memory. Searches after that read from disk, which is slower on a hard drive.");
                 ui.horizontal(|ui|{ui.label("Global shortcut");ui.add(TextEdit::singleline(&mut self.options.hotkey).desired_width(167.).hint_text("Disabled"));if ui.button("Disable").clicked(){self.options.hotkey.clear();}});
                 ui.separator();
                 self.folder_lists(ui);
@@ -364,7 +366,9 @@ impl App {
         }
         self.options.save().map_err(|e| e.to_string())?;
         platform::save(&self.draft).map_err(|e| e.to_string())?;
-        let rebuild = self.config != self.draft || self.options.keep_index != self.prefs.keep_index;
+        let rebuild = self.config != self.draft
+            || self.options.keep_index != self.prefs.keep_index
+            || self.options.low_memory != self.prefs.low_memory;
         self.prefs = self.options.clone();
         self.prefs.apply_theme(ctx);
         if rebuild {
