@@ -17,7 +17,7 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"BitEvIdx";
 // Goes up with every change to the layout, so no build reads another's file.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -484,7 +484,11 @@ impl Ledger {
             }
             run_of(changed.into_iter(), &mut record);
             let framed = 16 + record.len() as u64;
-            if (self.log + framed) * 4 <= self.base {
+            // A log that is not as this ledger left it, cut short by a crash or
+            // written by someone else, is not added to: the whole file is
+            // written again instead.
+            let as_left = fs::metadata(log_path(path)).map_or(0, |m| m.len()) == self.log;
+            if as_left && (self.log + framed) * 4 <= self.base {
                 if stop.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
@@ -700,12 +704,31 @@ fn replay(saved: &mut Saved, log: &[u8]) {
 
 /// The copy and every change logged after it.
 pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
-    clear(path, false);
     let mut saved = parse(&fs::read(path).ok()?, hidden)?;
     if let Ok(log) = fs::read(log_path(path)) {
         replay(&mut saved, &log);
     }
     Some(saved)
+}
+
+/// The right to write the index at `path`, held until the file returned is
+/// dropped. Two writers would each cut off the other's changes, so a
+/// second program, or a second copy of the app, only reads.
+pub fn claim(path: &Path) -> Option<fs::File> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .ok()?;
+    lock.try_lock().ok()?;
+    // Only the writer may clear what an interrupted save left: another
+    // program's file in progress is not litter.
+    clear(path, false);
+    Some(lock)
 }
 
 /// Remove what an interrupted save left beside the index and, with `all`,

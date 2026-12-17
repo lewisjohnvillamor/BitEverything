@@ -648,7 +648,8 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     let back = store::load(&file, false).unwrap();
     assert!(back.dirs.iter().any(|d| d.path.ends_with("f1002")));
     assert!(!back.dirs.iter().any(|d| d.path.ends_with("f1003")));
-    // The next save writes the lost round again, over the torn tail.
+    // The next save writes the whole file again rather than add to a log
+    // that is not as it was left.
     let mut ledger = back.ledger;
     ledger
         .save(&file, &config, dirs.iter(), &[], &stop)
@@ -663,6 +664,20 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
         .unwrap();
     assert!(!log.exists());
     assert_ne!(fs::read(&file).unwrap(), base);
+    // One writer at a time: a second claim fails until the first is let go,
+    // and only the writer clears what an interrupted save left.
+    let litter = file.with_extension("777-0.tmp");
+    fs::write(&litter, b"another program's save in progress").unwrap();
+    store::load(&file, false).unwrap();
+    assert!(
+        litter.exists(),
+        "a reader removed another's file in progress"
+    );
+    let first = store::claim(&file).expect("the first claim");
+    assert!(!litter.exists());
+    assert!(store::claim(&file).is_none());
+    drop(first);
+    assert!(store::claim(&file).is_some());
     // A log left from an older copy is ignored.
     fs::write(&log, &whole).unwrap();
     let back = store::load(&file, false).unwrap();

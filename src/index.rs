@@ -91,6 +91,13 @@ pub struct Directory {
     pub(crate) pairs: [u64; 2],
 }
 
+/// A name as search compares it: lower case, with a final sigma as any
+/// other. Rust lowercases a capital sigma at the end of a word to ς but a
+/// lone one, as typed into the search, to σ; folded alike, they meet.
+pub fn fold(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
+}
+
 /// The 128-bit set of adjacent byte pairs in `bytes`. A set bit may stand
 /// for several pairs, so it can only rule a folder out, never in wrongly.
 pub(crate) fn pairs(bytes: &[u8]) -> [u64; 2] {
@@ -148,7 +155,7 @@ impl Directory {
             }
             mixed
         } else {
-            let folded = name.to_lowercase();
+            let folded = fold(name);
             self.names.push_str(&folded);
             folded != name
         };
@@ -188,7 +195,7 @@ impl Directory {
         // can both resolve to the new file. Enumerate to get its actual name.
         if cfg!(any(windows, target_os = "macos")) && changes.len() > 1 {
             let mut folded = HashSet::new();
-            if changes.iter().any(|n| !folded.insert(n.to_lowercase())) {
+            if changes.iter().any(|n| !folded.insert(fold(n))) {
                 return None;
             }
         }
@@ -1368,11 +1375,16 @@ pub fn run(
     roots.dedup();
     let outermost = |root: &&PathBuf| !roots.iter().any(|r| r != *root && root.starts_with(r));
     settings.roots = roots.iter().filter(outermost).cloned().collect();
+    // Only the program holding the index file writes it. Others start from
+    // it and keep their changes to themselves. The claim comes first, so
+    // nobody else can write between reading the file and adding to it.
+    let _lock = cache.as_deref().and_then(store::claim);
     let mut saved = cache
         .as_deref()
         .and_then(|path| store::load(path, settings.hidden))
         .unwrap_or_default();
     let mut ledger = std::mem::take(&mut saved.ledger);
+    let cache = cache.filter(|_| _lock.is_some());
     // A file read under other locations or exclusions names folders these
     // settings do not cover, until it is written again.
     let mut owed = saved.roots != settings.roots || saved.excluded != settings.excluded;

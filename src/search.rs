@@ -68,7 +68,7 @@ fn parse(text: &str) -> Vec<Term> {
         c.is_whitespace() && !quoted
     })
     .filter_map(|word| {
-        let word = word.replace('"', "").to_lowercase();
+        let word = crate::index::fold(&word.replace('"', ""));
         let negate = word.starts_with('-') && word.len() > 1;
         let word = if negate { &word[1..] } else { &word };
         if word.is_empty() {
@@ -299,7 +299,7 @@ impl Query {
                 let bytes = dir.names.as_bytes();
                 let mut position = None;
                 if !paths.is_empty() {
-                    let path = dir.path.to_string_lossy().to_lowercase();
+                    let path = crate::index::fold(&dir.path.to_string_lossy());
                     if paths.iter().any(|t| {
                         matches!(&t.field, Field::Path(f) if f.find(path.as_bytes()).is_some() == t.negate)
                     }) {

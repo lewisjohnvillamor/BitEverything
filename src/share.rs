@@ -220,17 +220,34 @@ pub fn serve(
     };
     private(&file, &serde_json::to_vec(&endpoint)?)?;
     listener.set_nonblocking(true)?;
+    let mine = token.clone();
     let roots = Arc::new(roots);
+    let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
             let Ok((stream, _)) = listener.accept() else {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             };
-            let (latest, roots, token) = (latest.clone(), roots.clone(), token.clone());
-            std::thread::spawn(move || {
+            // A few askers at a time is plenty. More, as someone holding
+            // connections open without a word would make, are turned away.
+            if open.load(Ordering::Relaxed) >= 32 {
+                continue;
+            }
+            let (latest, roots, token, count) =
+                (latest.clone(), roots.clone(), token.clone(), open.clone());
+            count.fetch_add(1, Ordering::Relaxed);
+            let spawned = std::thread::Builder::new().spawn(move || {
+                struct Leave(Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for Leave {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+                let _leave = Leave(count);
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                // The secret must come at once; after it, an asker may pause.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let Ok(mut out) = stream.try_clone() else {
                     return;
                 };
@@ -238,14 +255,20 @@ pub fn serve(
                 for line in BufReader::new(stream.take(1 << 20)).lines() {
                     let Ok(line) = line else { return };
                     let reply = match serde_json::from_str::<Request>(&line) {
-                        Ok(r) if same(&r.token, &token) => match latest.lock().unwrap().clone() {
-                            Some(s) => answer(&s, &roots, &r),
-                            None => Reply {
-                                scanning: true,
-                                roots: roots.to_vec(),
-                                ..Reply::default()
-                            },
-                        },
+                        Ok(r) if same(&r.token, &token) => {
+                            let _ = out.set_read_timeout(Some(Duration::from_secs(30)));
+                            match latest.lock().unwrap().clone() {
+                                Some(s) => answer(&s, &roots, &r),
+                                None => answer(
+                                    &Arc::new(Snapshot {
+                                        scanning: true,
+                                        ..Snapshot::default()
+                                    }),
+                                    &roots,
+                                    &r,
+                                ),
+                            }
+                        }
                         // A wrong secret ends the conversation.
                         _ => return,
                     };
@@ -258,12 +281,16 @@ pub fn serve(
                     }
                 }
             });
+            if spawned.is_err() {
+                open.fetch_sub(1, Ordering::Relaxed);
+            }
         }
-        // Leave the endpoint to whoever wrote it last.
+        // Leave the endpoint to whoever wrote it last. Another server of the
+        // same program, as a change of settings starts, has its own secret.
         if fs::read(&file)
             .ok()
             .and_then(|b| serde_json::from_slice::<Endpoint>(&b).ok())
-            .is_some_and(|e| e.pid == std::process::id())
+            .is_some_and(|e| e.token == mine)
         {
             let _ = fs::remove_file(&file);
         }
@@ -278,10 +305,55 @@ pub fn ask(request: &Request) -> Option<Reply> {
         .find_map(|file| ask_at(&file, request))
 }
 
+// Whether the process `pid` is still running. A port whose program has
+// gone could be taken by anyone on this computer, who would then be sent
+// the question; so a dead program's endpoint is not even tried.
+fn alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    return Path::new("/proc").join(pid.to_string()).exists();
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // Signal 0 only asks. Permission denied still means it exists.
+        return unsafe { kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(1);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // Access denied means it exists; anything else, that it does not.
+            return std::io::Error::last_os_error().raw_os_error() == Some(5);
+        }
+        let mut code = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
+        unsafe { CloseHandle(handle) };
+        // STILL_ACTIVE
+        return ok && code == 259;
+    }
+    #[allow(unreachable_code)]
+    true
+}
+
 /// Ask the program whose endpoint `file` names.
 pub fn ask_at(file: &Path, request: &Request) -> Option<Reply> {
     {
         let endpoint: Endpoint = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        if !alive(endpoint.pid) {
+            let _ = fs::remove_file(file);
+            return None;
+        }
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
         let connect = |wait| TcpStream::connect_timeout(&address, Duration::from_millis(wait));
         // Windows retries a refused connection for about a second before it

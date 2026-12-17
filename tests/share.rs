@@ -92,7 +92,19 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
     let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = gone.local_addr().unwrap().port();
     drop(gone);
-    fs::write(&stale, format!(r#"{{"port":{port},"token":"x","pid":1}}"#)).unwrap();
+    // A process that has ended: one this test started and waited for.
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    fs::write(
+        &stale,
+        format!(r#"{{"port":{port},"token":"x","pid":{pid}}}"#),
+    )
+    .unwrap();
     assert!(share::ask_at(&stale, &request).is_none());
     assert!(!stale.exists());
     // Stopped, it takes its endpoint away.
@@ -101,6 +113,59 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
     let until = Instant::now() + Duration::from_secs(5);
     while file.exists() {
         assert!(Instant::now() < until, "the endpoint stayed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_stopping_leaves_its_successor_s_endpoint_alone() {
+    let root = std::env::temp_dir().join(format!("bit-share-two-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let file = root.join("share.json");
+    let roots = vec![root.join("a"), root.join("b")];
+    // As a change of settings does: the old server is told to stop just as
+    // the new one, in the same program, writes its endpoint.
+    let old = Arc::new(AtomicBool::new(false));
+    share::serve(
+        file.clone(),
+        roots.clone(),
+        Arc::new(Mutex::new(None)),
+        old.clone(),
+    )
+    .unwrap();
+    let new = Arc::new(AtomicBool::new(false));
+    share::serve(
+        file.clone(),
+        roots.clone(),
+        Arc::new(Mutex::new(None)),
+        new.clone(),
+    )
+    .unwrap();
+    old.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        file.exists(),
+        "the old server took its successor's endpoint"
+    );
+    // Before any index exists, an asker held to one folder learns of no other.
+    let reply = share::ask_at(
+        &file,
+        &Request {
+            text: "x".into(),
+            within: vec![root.join("a/inner")],
+            ..Request::default()
+        },
+    )
+    .expect("the new server answers");
+    assert!(reply.scanning);
+    assert_eq!(reply.roots, [root.join("a")]);
+    new.store(true, Ordering::Release);
+    let until = Instant::now() + Duration::from_secs(5);
+    while file.exists() {
+        assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = fs::remove_dir_all(&root);

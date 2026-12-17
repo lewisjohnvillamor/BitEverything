@@ -514,3 +514,36 @@ fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
     assert!(!q("invoice").narrows(&q("-txt")));
     assert!(!q("invoice").narrows(&q("")));
 }
+
+#[test]
+fn greek_names_match_however_their_sigma_is_typed() {
+    let mut dir = Directory::new(Arc::from(Path::new("/greek")));
+    for name in ["ΟΔΥΣΣΕΥΣ.txt", "λογος.pdf", "Σοφία"] {
+        dir.push(name, false, 1, 1);
+    }
+    let data = Arc::new(Snapshot {
+        count: dir.entries.len(),
+        dirs: vec![Arc::new(dir)],
+        ..Snapshot::default()
+    });
+    let found = |text: &str| {
+        let r = Query {
+            text: text.into(),
+            ..Query::default()
+        }
+        .search(data.clone(), || false)
+        .unwrap();
+        (0..r.hits.len())
+            .map(|i| r.row(i).0.name(r.row(i).1).to_owned())
+            .collect::<Vec<_>>()
+    };
+    for text in ["ΟΔΥΣΣΕΥΣ", "οδυσσευς", "οδυσσευσ", "ΟΔΥΣΣΕΥΣ.TXT"]
+    {
+        assert_eq!(found(text), ["ΟΔΥΣΣΕΥΣ.txt"], "{text}");
+    }
+    for text in ["λογος", "ΛΟΓΟΣ", "λογοσ"] {
+        assert_eq!(found(text), ["λογος.pdf"], "{text}");
+    }
+    // Names keep the spelling they have on disk.
+    assert_eq!(found("σοφ"), ["Σοφία"]);
+}

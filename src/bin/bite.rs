@@ -62,14 +62,25 @@ fn options() -> Result<Options, String> {
                 request.limit = value(&arg)?.parse().map_err(|_| "the limit is a number")?
             }
             "-d" | "--folder" => {
+                // As written, made absolute, without following links: the
+                // index holds folders by the paths its locations lead to.
                 let folder = PathBuf::from(value(&arg)?);
-                let folder = folder
-                    .canonicalize()
-                    .map_err(|_| format!("no folder {}", folder.display()))?;
-                // Windows spells resolved paths with \\?\, which the index does not.
-                #[cfg(windows)]
-                let folder = PathBuf::from(folder.to_string_lossy().trim_start_matches(r"\\?\"));
-                request.folder = Some(folder);
+                let folder = std::path::absolute(&folder)
+                    .ok()
+                    .filter(|f| f.is_dir())
+                    .ok_or(format!("no folder {}", folder.display()))?;
+                // `.` and `..` parts are resolved by their text alone.
+                let mut clean = PathBuf::new();
+                for part in folder.components() {
+                    match part {
+                        std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir => {
+                            clean.pop();
+                        }
+                        other => clean.push(other),
+                    }
+                }
+                request.folder = Some(clean);
             }
             "-k" | "--kind" => {
                 let kind = value(&arg)?;
