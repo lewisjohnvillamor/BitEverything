@@ -668,8 +668,8 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     assert!(!back.listings().iter().any(|d| d.path.ends_with("f1003")));
     // The next save writes the whole file again rather than add to a log
     // that is not as it was left.
+    let mut folders = Folders::from_runs(back.runs(), false);
     let mut ledger = back.ledger;
-    let mut folders = Folders::from_run(back.run, false);
     put(&mut folders, &mut want, folder(name(1), 3));
     save(&mut ledger, &mut folders);
     assert!(!log.exists());

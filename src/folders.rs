@@ -108,7 +108,7 @@ pub struct Block {
     first: Slab<u32>,
     pub(crate) entries: Slab<Entry>,
     pub(crate) names: Text,
-    ids: Slab<u64>,
+    pub(crate) ids: Slab<u64>,
     stamps: Slab<i64>,
     // A bit per folder: listed by this process rather than restored.
     fresh: Box<[AtomicU64]>,
@@ -330,6 +330,8 @@ struct Builder {
     done: Vec<Sealed>,
     // The file a large run goes to, in the low-memory mode.
     spill: Option<Spill>,
+    // A file kept for later launches instead, and the copy it maps.
+    kept: Option<(PathBuf, u64)>,
 }
 
 // A finished block, in memory or written to the spill file.
@@ -344,6 +346,10 @@ struct Layout {
     fresh: Box<[AtomicU64]>,
 }
 
+/// Tests that set where runs go take turns: the place is the process's.
+#[cfg(test)]
+pub(crate) static TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // Where large runs are written to be mapped, in the low-memory mode.
 static SPILL: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
@@ -351,6 +357,83 @@ static SPILL: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 /// `None`, in memory.
 pub fn spill_to(folder: Option<PathBuf>) {
     *SPILL.lock().unwrap() = folder;
+}
+
+/// Whether large runs go to mapped files, as in the low-memory mode.
+pub fn spilling() -> bool {
+    SPILL.lock().unwrap().is_some()
+}
+
+// What a kept map file ends with: a mark, its layout's version, the copy
+// it maps, how many blocks, and where their table is.
+const KEPT: u64 = u64::from_le_bytes(*b"BitEvMap");
+const KEPT_VERSION: u64 = 1;
+
+/// The run a kept map file holds, if it maps the copy `generation` and is
+/// sound. Every name is checked to be text before any is used.
+pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
+    let map = Map::open(path).ok()?;
+    let bytes = map.bytes();
+    let words = |at: usize, n: usize| -> Option<Vec<u64>> {
+        let end = at.checked_add(n.checked_mul(8)?)?;
+        let raw = bytes.get(at..end)?;
+        Some(
+            raw.chunks_exact(8)
+                .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
+                .collect(),
+        )
+    };
+    let tail = bytes.len().checked_sub(48)?;
+    let t = words(tail, 6)?;
+    if t[0] != KEPT || t[1] != KEPT_VERSION || t[2] != generation {
+        return None;
+    }
+    let (count, table) = (usize::try_from(t[3]).ok()?, usize::try_from(t[4]).ok()?);
+    let table = words(table, count.checked_mul(14)?)?;
+    let end = usize::try_from(t[4]).ok()?;
+    let mut layouts = Vec::with_capacity(count);
+    for b in 0..count {
+        let mut at = [(0, 0); 7];
+        // Each array whole before the table, on a boundary its items allow.
+        for (k, size) in [1, 4, 4, 16, 1, 8, 8].into_iter().enumerate() {
+            let (place, len) = (
+                table[b * 14 + k * 2] as usize,
+                table[b * 14 + k * 2 + 1] as usize,
+            );
+            if place % size.min(8) != 0 || place.checked_add(len.checked_mul(size)?)? > end {
+                return None;
+            }
+            at[k] = (place, len);
+        }
+        let folders = at[5].1;
+        if at[2].1 != folders + 1 || at[6].1 != folders || at[1].1 != folders.div_ceil(RESTART) {
+            return None;
+        }
+        let fresh = (0..folders.div_ceil(64))
+            .map(|_| AtomicU64::new(0))
+            .collect();
+        layouts.push(Layout { at, fresh });
+    }
+    let sound = crate::system::spread(&layouts, crate::system::cores(), |l| {
+        let (n, len) = l.at[4];
+        std::str::from_utf8(&bytes[n..n + len]).is_ok()
+    });
+    if sound.contains(&false) {
+        return None;
+    }
+    let blocks: Vec<Arc<Block>> = layouts
+        .into_iter()
+        .map(|l| Arc::new(Block::mapped(&map, l)))
+        .collect();
+    // Where a folder's entries are must agree with the entries there are.
+    if blocks.iter().any(|b| {
+        b.first.first() != Some(&0)
+            || b.first.last().map(|&f| f as usize) != Some(b.entries.len())
+            || b.first.windows(2).any(|w| w[0] > w[1])
+    }) {
+        return None;
+    }
+    Some(Run::new(blocks))
 }
 
 // Blocks a run holds in memory before it goes to a file. Small runs, such
@@ -487,6 +570,14 @@ impl Builder {
     // Once a run is large, in the low-memory mode, write its blocks to a
     // file and let them go from memory.
     fn spill(&mut self) {
+        if self.spill.is_none()
+            && let Some((path, _)) = &self.kept
+        {
+            match Spill::create_kept(path) {
+                Ok(spill) => self.spill = Some(spill),
+                Err(_) => self.kept = None,
+            }
+        }
         if self.spill.is_none() {
             if self.done.len() < SPILL_AFTER {
                 return;
@@ -520,6 +611,38 @@ impl Builder {
 
     fn finish(mut self) -> Run {
         self.seal();
+        // A file kept for later launches ends with the table of its blocks,
+        // once every block is in it.
+        let whole = self.done.iter().all(|s| matches!(s, Sealed::Spilled(_)));
+        if let (Some((_, generation)), Some(spill)) = (self.kept, self.spill.as_mut())
+            && spill.is_kept()
+            && whole
+        {
+            let mut table = vec![];
+            for sealed in &self.done {
+                if let Sealed::Spilled(l) = sealed {
+                    for (at, len) in l.at {
+                        table.extend([at as u64, len as u64]);
+                    }
+                }
+            }
+            let written = spill.put(&table).and_then(|at| {
+                spill.put(&[
+                    KEPT,
+                    KEPT_VERSION,
+                    generation,
+                    self.done.len() as u64,
+                    at as u64,
+                    0,
+                ])
+            });
+            if written.is_err() {
+                spill.unkeep();
+            }
+        } else if let Some(spill) = self.spill.as_mut() {
+            // Some block stayed in memory: not a file a later launch can use.
+            spill.unkeep();
+        }
         let map = match self.spill.take().map(Spill::finish) {
             Some(Ok(map)) => Some(map),
             Some(Err(e)) => panic!("could not read back the index's blocks: {e}"),
@@ -542,6 +665,15 @@ impl Builder {
 pub struct RunBuilder(Builder);
 
 impl RunBuilder {
+    /// Build into a file kept at `path` for later launches, mapping the
+    /// copy `generation`, so the next launch can map it instead of reading.
+    pub fn to_file(path: &Path, generation: u64) -> Self {
+        RunBuilder(Builder {
+            kept: Some((path.to_owned(), generation)),
+            ..Builder::default()
+        })
+    }
+
     pub fn push(&mut self, dir: &Directory) {
         self.0.push(dir);
     }
@@ -928,13 +1060,21 @@ const LOG: usize = 1 << 16;
 impl Folders {
     /// Start from a run read from a file.
     pub fn from_run(run: Run, ids: bool) -> Self {
+        Self::from_runs(vec![run], ids)
+    }
+
+    /// Start from runs oldest first, such as a saved copy and the changes
+    /// logged after it.
+    pub fn from_runs(runs: Vec<Run>, ids: bool) -> Self {
         let mut folders = Self {
             ids,
             table_ids: ids.then(HashMap::new),
             ..Self::default()
         };
-        if run.total() > 0 {
-            folders.add_run(run);
+        for run in runs {
+            if run.total() > 0 {
+                folders.add_run(run);
+            }
         }
         folders
     }
@@ -1297,6 +1437,13 @@ impl Folders {
         self.runs.pop().unwrap_or_default()
     }
 
+    /// The runs as they are, oldest first, with the table made one more.
+    /// A large copy is not merged with a few changes.
+    pub fn into_runs(mut self) -> Vec<Run> {
+        self.flush();
+        self.runs
+    }
+
     /// Whether folders are known by id here.
     pub fn ids(&self) -> bool {
         self.ids
@@ -1521,8 +1668,12 @@ pub struct View {
 
 impl View {
     pub fn of(run: Run) -> Self {
+        Self::of_runs(vec![run])
+    }
+
+    pub fn of_runs(runs: Vec<Run>) -> Self {
         Self {
-            runs: vec![run],
+            runs,
             ..Self::default()
         }
     }
@@ -1935,8 +2086,6 @@ mod spilled {
 
     // A run large enough to go to a mapped file reads back exactly as one
     // held in memory: paths, entries, names, lookups and fresh marks.
-    // The place spilled runs go is shared by the whole process.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn listing(n: usize) -> Vec<Directory> {
         (0..n)
@@ -1960,7 +2109,7 @@ mod spilled {
     // A run kept whole, or a build given up, leaves no file behind.
     #[test]
     fn nothing_is_left_behind() {
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let folder = std::env::temp_dir().join(format!("bit-spill-left-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let run = build(listing((SPILL_AFTER + 2) * FOLDERS));
@@ -1980,7 +2129,7 @@ mod spilled {
 
     #[test]
     fn a_spilled_run_reads_as_one_in_memory() {
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let dirs = || {
             (0..(SPILL_AFTER + 8) * FOLDERS)
                 .map(|i| {

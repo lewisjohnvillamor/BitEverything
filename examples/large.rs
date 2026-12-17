@@ -420,7 +420,7 @@ fn main() {
         let before = status();
         let t = Instant::now();
         let loaded = store::load(&file, true).expect("an index saved by an earlier run");
-        let data = Arc::new(Snapshot::of_run(loaded.run));
+        let data = Arc::new(Snapshot::of_runs(loaded.runs()));
         let load = t.elapsed().as_secs_f64();
         if args.iter().any(|a| a == "--trim") {
             #[cfg(all(target_os = "linux", target_env = "gnu"))]

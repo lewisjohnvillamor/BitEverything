@@ -124,6 +124,13 @@ impl Map {
         }
     }
 
+    /// Map a file written earlier, which must not change while mapped.
+    pub fn open(path: &Path) -> io::Result<Arc<Map>> {
+        let file = fs::File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+        Ok(Arc::new(Map::of(file, len)?))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         // The mapping stays valid and unchanged for the life of `self`.
         unsafe { std::slice::from_raw_parts(self.at, self.len) }
@@ -159,6 +166,11 @@ pub struct Spill {
     failed: bool,
     // How much is surely in the file, as of the last flush.
     good: usize,
+    // A file kept for later launches: where it is written, and the name it
+    // takes once whole.
+    kept: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    // A kept file given up on, to lose its name once mapped.
+    temporary: Option<std::path::PathBuf>,
 }
 
 impl Spill {
@@ -191,7 +203,40 @@ impl Spill {
             len: 0,
             failed: false,
             good: 0,
+            kept: None,
+            temporary: None,
         })
+    }
+
+    /// A file kept beside the index for later launches, named `path` once
+    /// it is whole. Until then it has a temporary name, which a later
+    /// launch clears if this one never finishes.
+    pub fn create_kept(path: &Path) -> io::Result<Self> {
+        let tmp = path.with_extension(format!("map-{}.tmp", std::process::id()));
+        let mut open = fs::OpenOptions::new();
+        open.read(true).write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let file = open.open(&tmp)?;
+        Ok(Self {
+            file: io::BufWriter::with_capacity(1 << 20, file),
+            len: 0,
+            failed: false,
+            good: 0,
+            kept: Some((tmp, path.to_owned())),
+            temporary: None,
+        })
+    }
+
+    pub fn is_kept(&self) -> bool {
+        self.kept.is_some() && !self.failed
+    }
+
+    /// Not to be kept after all: mapped as any other and its name dropped.
+    pub fn unkeep(&mut self) {
+        if let Some((tmp, _)) = self.kept.take() {
+            self.temporary = Some(tmp);
+        }
     }
 
     /// Write `items` aligned to eight bytes, and say where they start.
@@ -241,6 +286,18 @@ impl Spill {
         if !self.failed {
             let _ = self.flush();
         }
+        // A kept file takes its name only once whole and on disk. One that
+        // failed is mapped as any other.
+        if self.failed {
+            self.unkeep();
+        }
+        if let Some((tmp, path)) = self.kept.take() {
+            let (file, _) = self.file.into_parts();
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &path)?;
+            return Map::open(&path);
+        }
         // Only what reached the file is mapped. Anything still buffered
         // belongs to a block that failed to go in, and is left out.
         let (mut file, _) = self.file.into_parts();
@@ -267,6 +324,12 @@ impl Spill {
                 }
             }
         };
+        // Mapped, a file given up on needs no name. Windows keeps it until
+        // the index's next launch clears what an interrupted save left.
+        #[cfg(unix)]
+        if let Some(tmp) = self.temporary.take() {
+            let _ = fs::remove_file(tmp);
+        }
         Ok(Arc::new(map))
     }
 }

@@ -65,6 +65,10 @@ impl Worker {
                     }
                 }
             }
+            // Without the low-memory mode, a map file kept for it is not used.
+            if !low_memory && let Some(path) = &cache {
+                let _ = std::fs::remove_file(path.with_extension("map"));
+            }
             biteverything::folders::spill_to(low_memory.then(|| {
                 cache
                     .as_ref()

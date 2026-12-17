@@ -2,7 +2,7 @@
 //! read instead of a seek per folder. The layout is explicit little-endian
 //! and versioned. A file this build cannot prove sound is ignored and rebuilt.
 use crate::{
-    folders::{Folder, Folders, Run, RunBuilder, View, merged_all},
+    folders::{Folder, Folders, Run, RunBuilder, View, merged, merged_all},
     index::{Directory, Entry, Kind, MASK, ORIGINAL, PLAIN, Settings, Snapshot, TITLE, mask_len},
     system::{cores, spread},
 };
@@ -38,8 +38,11 @@ pub struct Cursor {
 
 #[derive(Default)]
 pub struct Saved {
-    /// Every folder that had been read, in path order.
+    /// Every folder that had been read, in path order, as the copy holds them.
     pub run: Run,
+    /// The changes logged since the copy was written, newest last. Folders
+    /// they replace or remove are marked so in `run`.
+    pub extra: Vec<Run>,
     pub cursors: Vec<Cursor>,
     /// The locations and exclusions the listings were read under.
     pub roots: Vec<PathBuf>,
@@ -54,8 +57,15 @@ impl Saved {
     /// Every saved folder as a listing of its own.
     pub fn listings(&self) -> Vec<Directory> {
         let mut all = vec![];
-        self.run.each(|f, _| all.push(f.block.directory(f.index)));
+        merged(&self.runs(), |f, _| all.push(f.block.directory(f.index)));
         all
+    }
+
+    /// The copy and the changes after it, oldest first.
+    pub fn runs(&self) -> Vec<Run> {
+        std::iter::once(self.run.clone())
+            .chain(self.extra.iter().cloned())
+            .collect()
     }
 }
 
@@ -795,7 +805,7 @@ pub fn save<'a>(
 
 /// The whole copy alone, without the log of changes after it.
 pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
-    read(bytes, bytes.len() as u64, hidden)
+    read(bytes, bytes.len() as u64, hidden, None)
 }
 
 // How much of the file is read at a time: whole megabytes, so the check is
@@ -857,7 +867,10 @@ impl<R: Read> Body<R> {
 
 // Read a copy from `from`, `total` bytes long, a block at a time. Folders
 // are decoded as their runs arrive, so the file is never held whole.
-fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
+// With `kept`, the copy's folders are taken from the map file there when it
+// maps this very copy, and nothing more of the file is read. Otherwise they
+// are read and the map file written as they are, for the next launch.
+fn read(mut from: impl Read, total: u64, hidden: bool, kept: Option<&Path>) -> Option<Saved> {
     let mut head = [0_u8; HEADER];
     from.read_exact(&mut head).ok()?;
     let word = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
@@ -894,6 +907,22 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
         Some((roots, excluded, cursors, unread))
     })?;
     (saved.roots, saved.excluded, saved.cursors, saved.unread) = (roots, excluded, cursors, unread);
+    let finish = |mut saved: Saved| {
+        let ledger = &mut saved.ledger;
+        ledger.base = total;
+        ledger.version = version;
+        ledger.cursors = saved.cursors.clone();
+        ledger.unread = saved.unread.clone();
+        ledger.roots = saved.roots.clone();
+        ledger.excluded = saved.excluded.clone();
+        ledger.hidden = hidden;
+        Some(saved)
+    };
+    let kept = kept.filter(|_| version == VERSION);
+    if let Some(run) = kept.and_then(|p| crate::folders::open_map(p, saved.ledger.generation)) {
+        saved.run = run;
+        return finish(saved);
+    }
     // Version 4 lists the lengths of its runs first. Version 5 puts each
     // length before its run and ends with a length of nothing.
     let listed = if version == 4 {
@@ -908,7 +937,11 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
     let mut next = 0;
     // Since 7 folders come in path order and go straight into blocks.
     // Before, they came in the order of their text and are sorted first.
-    let (mut built, mut unsorted, mut last) = (RunBuilder::default(), vec![], vec![]);
+    let built = match kept {
+        Some(p) => RunBuilder::to_file(p, saved.ledger.generation),
+        None => RunBuilder::default(),
+    };
+    let (mut built, mut unsorted, mut last) = (built, vec![], vec![]);
     loop {
         // Every run whole in the buffer, decoded side by side.
         let mut runs = vec![];
@@ -971,15 +1004,7 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
     } else {
         built.finish()
     };
-    let ledger = &mut saved.ledger;
-    ledger.base = total;
-    ledger.version = version;
-    ledger.cursors = saved.cursors.clone();
-    ledger.unread = saved.unread.clone();
-    ledger.roots = saved.roots.clone();
-    ledger.excluded = saved.excluded.clone();
-    ledger.hidden = hidden;
-    Some(saved)
+    finish(saved)
 }
 
 // Apply the records of `log` that follow the copy in `saved`, in order,
@@ -1036,8 +1061,11 @@ fn replay(saved: &mut Saved, log: &[u8]) {
         valid = n + 1;
     }
     let length: usize = records[..valid].iter().map(|r| 24 + r.len()).sum();
-    folders.compact();
-    saved.run = folders.into_run();
+    // The changes stay a run of their own beside the copy: merging them in
+    // would rewrite the whole index at every launch.
+    let mut runs = folders.into_runs().into_iter();
+    saved.run = runs.next().unwrap_or_default();
+    saved.extra = runs.collect();
     saved.cursors = cursors.clone();
     saved.unread = unread.clone();
     saved.ledger.cursors = cursors;
@@ -1049,7 +1077,14 @@ fn replay(saved: &mut Saved, log: &[u8]) {
 pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     let file = fs::File::open(path).ok()?;
     let total = file.metadata().ok()?.len();
-    let mut saved = read(io::BufReader::with_capacity(1 << 16, file), total, hidden)?;
+    // In the low-memory mode the copy is kept as a map file beside it too.
+    let kept = crate::folders::spilling().then(|| path.with_extension("map"));
+    let mut saved = read(
+        io::BufReader::with_capacity(1 << 16, file),
+        total,
+        hidden,
+        kept.as_deref(),
+    )?;
     if let Ok(log) = fs::read(log_path(path)) {
         replay(&mut saved, &log);
     }
@@ -1087,6 +1122,7 @@ pub fn clear(path: &Path, all: bool) {
     if all {
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(log_path(path));
+        let _ = fs::remove_file(path.with_extension("map"));
     }
     let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) else {
         return;
@@ -1496,5 +1532,57 @@ mod tests {
         assert_eq!(run.find_path(Path::new("/r")), Some(c[1]));
         run.remove_at(c[1]);
         assert_eq!(run.find_path(Path::new("/r")), None);
+    }
+
+    // In the low-memory mode the copy is kept as a map file: the next load
+    // maps it instead of reading, one that is damaged is written again, and
+    // changes logged since sit on top either way.
+    #[test]
+    fn a_kept_map_is_reused_and_a_damaged_one_written_again() {
+        let _turn = crate::folders::TURNS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dirs = folders();
+        let place = std::env::temp_dir().join(format!("bit-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let file = place.join("index.bin");
+        let map = file.with_extension("map");
+        save(
+            &file,
+            &settings(),
+            dirs.iter(),
+            &[],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        crate::folders::spill_to(Some(place.clone()));
+        let first = load(&file, false).unwrap();
+        assert!(map.exists(), "no map file kept");
+        same(&first, &dirs);
+        let size = fs::metadata(&map).unwrap().len();
+        let second = load(&file, false).unwrap();
+        same(&second, &dirs);
+        assert!(matches!(
+            second.run.blocks()[0].ids,
+            crate::map::Slab::Mapped(..)
+        ));
+        // Damaged: cut short. Read again from the copy, and kept anew.
+        let bytes = fs::read(&map).unwrap();
+        drop((first, second));
+        fs::write(&map, &bytes[..bytes.len() / 2]).unwrap();
+        let third = load(&file, false).unwrap();
+        same(&third, &dirs);
+        assert_eq!(fs::metadata(&map).unwrap().len(), size);
+        // A map of another copy is not used.
+        let mut ledger = Ledger::default();
+        let mut snapshot = Snapshot::from_dirs(dirs[..10].iter().map(Directory::copy).collect());
+        snapshot.scanning = true;
+        ledger
+            .save(&file, &settings(), &snapshot, &AtomicBool::new(false))
+            .unwrap();
+        let fourth = load(&file, false).unwrap();
+        assert_eq!(fourth.listings().len(), 10);
+        crate::folders::spill_to(None);
+        let _ = fs::remove_dir_all(&place);
     }
 }

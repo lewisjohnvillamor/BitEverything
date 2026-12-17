@@ -598,6 +598,16 @@ impl Snapshot {
         self.views.iter().map(|v| v.seq).collect()
     }
 
+    /// A snapshot of runs oldest first, such as a saved copy and its changes.
+    pub fn of_runs(runs: Vec<Run>) -> Self {
+        let mut snapshot = Self {
+            views: vec![View::of_runs(runs)],
+            ..Self::default()
+        };
+        snapshot.assemble();
+        snapshot
+    }
+
     /// A snapshot of one run of folders, such as a saved index.
     pub fn of_run(run: Run) -> Self {
         let mut snapshot = Self {
@@ -1239,7 +1249,7 @@ impl Shard<'_> {
 fn shard<F: Fn(Arc<Snapshot>)>(
     index: usize,
     roots: &[PathBuf],
-    saved: Run,
+    saved: Vec<Run>,
     cursors: &[Cursor],
     unread: &[PathBuf],
     forced: &[PathBuf],
@@ -1290,7 +1300,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // saved beside that folder, so two listings share its path. Keep the
     // one the disk has now. Only one of them can hold anything, and what
     // lies beneath belongs to that one.
-    let mut saved = saved;
+    let mut saved = saved.into_iter();
+    let (mut saved, extra): (Run, Vec<Run>) = (saved.next().unwrap_or_default(), saved.collect());
     let mut aside: Vec<&PathBuf> = vec![];
     for root in roots {
         let copies = saved.copies(root);
@@ -1334,7 +1345,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         .filter(|c| absent.contains(&&c.root))
         .cloned()
         .collect();
-    s.tree.dirs = Folders::from_run(saved, s.journal.is_some());
+    s.tree.dirs = Folders::from_runs(
+        std::iter::once(saved).chain(extra).collect(),
+        s.journal.is_some(),
+    );
     for root in &absent {
         let away = s.tree.dirs.split_off(root);
         // A second copy of the location already set aside is the one kept.
@@ -1636,7 +1650,8 @@ struct Group {
     // The mechanical disk beneath, if it is one.
     spindle: Option<u64>,
     roots: Vec<PathBuf>,
-    saved: Run,
+    // The saved copy's folders here, and the changes logged after it.
+    saved: Vec<Run>,
 }
 
 const SAVE_SCANNING: Duration = Duration::from_secs(5 * 60);
@@ -1702,6 +1717,9 @@ pub fn run(
         || !settings.excluded.iter().all(|e| saved.excluded.contains(e))
     {
         saved.run = saved.run.filter(|p| settings.allows(p));
+        for run in &mut saved.extra {
+            *run = run.filter(|p| settings.allows(p));
+        }
     }
     // Which filesystem and disk a location is on can take long to learn
     // from a sleeping drive or a server that has gone. Each is asked on a
@@ -1730,17 +1748,18 @@ pub fn run(
                 device,
                 spindle,
                 roots: vec![root.clone()],
-                saved: Run::default(),
+                saved: vec![],
             }),
         }
     }
     // Each location's saved folders are a range of the saved ones.
-    let shares = {
-        let roots: Vec<Vec<PathBuf>> = groups.iter().map(|g| g.roots.clone()).collect();
-        std::mem::take(&mut saved.run).split(&roots)
-    };
-    for (group, share) in groups.iter_mut().zip(shares) {
-        group.saved = share;
+    let roots: Vec<Vec<PathBuf>> = groups.iter().map(|g| g.roots.clone()).collect();
+    let runs =
+        std::iter::once(std::mem::take(&mut saved.run)).chain(std::mem::take(&mut saved.extra));
+    for run in runs {
+        for (group, share) in groups.iter_mut().zip(run.split(&roots)) {
+            group.saved.push(share);
+        }
     }
     // Loading freed many small pieces across threads. Hand them back, so
     // the app holds what the index takes and no more.

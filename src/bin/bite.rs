@@ -129,8 +129,12 @@ fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let when = time(&file).max(time(&store::log_path(&file)))?;
     let saved = store::load(&file, settings.hidden)?;
-    let run = saved.run.filter(|p| settings.allows(p));
-    Some((Arc::new(Snapshot::of_run(run)), when))
+    let runs = saved
+        .runs()
+        .iter()
+        .map(|r| r.filter(|p| settings.allows(p)))
+        .collect();
+    Some((Arc::new(Snapshot::of_runs(runs)), when))
 }
 
 // Index the locations from nothing, and save the result for next time.
