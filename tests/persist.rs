@@ -833,3 +833,89 @@ fn folders_moved_out_are_no_longer_watched() {
     );
     e.finish();
 }
+
+// A location set aside behind an empty folder is held twice under one
+// path. A save that only logs changes must keep both.
+#[test]
+fn a_set_aside_location_survives_a_logged_save() {
+    let tmp = Temp::new("aside-inc");
+    let root = tmp.0.join("root");
+    let big = tmp.0.join("big");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(root.join("old")).unwrap();
+    fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+    for i in 0..300 {
+        let d = big.join(format!("folder-number-{i:04}"));
+        fs::create_dir_all(&d).unwrap();
+        for j in 0..5 {
+            fs::write(d.join(format!("some-file-name-{j}.txt")), b"x").unwrap();
+        }
+    }
+    settle();
+    let mut config = settings(&root);
+    config.roots.push(big.clone());
+    let e = Engine::start(&config, &cache);
+    e.until(|s| !s.scanning);
+    saved(&cache, None);
+    fs::remove_dir_all(&root).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::create_dir(&root).unwrap();
+    e.until(|s| !s.scanning && !has(s, "old") && s.dormant() > 0);
+    std::thread::sleep(Duration::from_secs(6));
+    e.finish();
+    for round in 0..2 {
+        let e = Engine::start(&config, &cache);
+        let first = e.next();
+        assert!(!has(&first, "old") && !has(&first, "ghost.txt"));
+        assert!(first.dormant() > 0);
+        let done = e.until(|s| !s.scanning);
+        assert!(!has(&done, "old"));
+        std::thread::sleep(Duration::from_millis(500));
+        e.finish();
+    }
+}
+
+// A location moved away (as a drive unplugged from a mount point)
+// with an empty folder left in its place, saved to the log.
+#[test]
+fn an_unplugged_mount_point_survives_a_logged_save() {
+    let tmp = Temp::new("mount-inc");
+    let root = tmp.0.join("root");
+    let parked = tmp.0.join("parked");
+    let big = tmp.0.join("big");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(root.join("old")).unwrap();
+    fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+    for i in 0..300 {
+        let d = big.join(format!("folder-number-{i:04}"));
+        fs::create_dir_all(&d).unwrap();
+        for j in 0..5 {
+            fs::write(d.join(format!("some-file-name-{j}.txt")), b"x").unwrap();
+        }
+    }
+    settle();
+    let mut config = settings(&root);
+    config.roots.push(big.clone());
+    let e = Engine::start(&config, &cache);
+    e.until(|s| !s.scanning);
+    saved(&cache, None);
+    let before = written(&cache);
+    fs::rename(&root, &parked).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::create_dir(&root).unwrap();
+    e.until(|s| !s.scanning && !has(s, "ghost.txt") && s.dormant() > 0 && s.folders() == 302);
+    std::thread::sleep(Duration::from_secs(1));
+    e.finish();
+    saved(&cache, before);
+    let e = Engine::start(&config, &cache);
+    let first = e.next();
+    let shown = has(&first, "ghost.txt");
+    let dormant = first.dormant();
+    e.until(|s| !s.scanning);
+    e.finish();
+    assert!(
+        !shown,
+        "a folder of the unplugged location is searchable after a restart"
+    );
+    assert!(dormant > 0, "what was set aside was lost");
+}

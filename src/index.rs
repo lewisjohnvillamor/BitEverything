@@ -634,12 +634,17 @@ impl Snapshot {
     pub fn count_within(&self, roots: &[PathBuf]) -> usize {
         let mut total = 0;
         for run in &self.runs {
-            for root in roots {
-                for o in run.subtree_of(root) {
+            // Each folder once, however many of the roots hold it.
+            let mut ranges: Vec<_> = roots.iter().map(|r| run.subtree_of(r)).collect();
+            ranges.sort_by_key(|r| r.start);
+            let mut end = 0;
+            for range in ranges {
+                for o in range.start.max(end)..range.end {
                     if !run.dead(o) {
                         total += run.folder(o).entries().len();
                     }
                 }
+                end = end.max(range.end);
             }
         }
         total
@@ -1330,7 +1335,12 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     s.tree.dirs = Folders::from_run(saved, s.journal.is_some());
     for root in &absent {
         let away = s.tree.dirs.split_off(root);
-        s.dormant.join(away);
+        // A second copy of the location already set aside is the one kept.
+        if s.dormant.contains(root) {
+            s.dormant.join(away.filter(|p| p != root.as_path()));
+        } else {
+            s.dormant.join(away);
+        }
     }
     for root in &aside {
         // The empty folder now in its place stays; what lay beneath is set aside.

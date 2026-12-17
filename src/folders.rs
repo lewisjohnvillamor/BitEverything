@@ -163,7 +163,7 @@ impl Block {
         while lo + 1 < hi {
             let mid = (lo + hi) / 2;
             self.path_into(mid * RESTART, &mut buffer);
-            if order(&buffer, path) == Ordering::Greater {
+            if order(&buffer, path) != Ordering::Less {
                 hi = mid;
             } else {
                 lo = mid;
@@ -543,23 +543,46 @@ impl Run {
         while lo < hi {
             let mid = (lo + hi) / 2;
             self.blocks[mid].path_into(0, &mut buffer);
-            if order(&buffer, path) == Ordering::Greater {
+            if order(&buffer, path) != Ordering::Less {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
-        if lo == 0 {
+        if self.blocks.is_empty() {
             return (0, false);
         }
-        let (i, found) = self.blocks[lo - 1].seek(path);
-        (self.starts[lo - 1] + i, found)
+        let b = lo.saturating_sub(1);
+        let (i, found) = self.blocks[b].seek(path);
+        if !found && i == self.blocks[b].len() && b + 1 < self.blocks.len() {
+            let (j, found) = self.blocks[b + 1].seek(path);
+            return (self.starts[b + 1] + j, found);
+        }
+        (self.starts[b] + i, found)
     }
 
     /// The live folder at `path`, by ordinal.
     fn find(&self, path: &[u8]) -> Option<usize> {
-        let (at, found) = self.seek(path);
-        (found && !self.dead(at)).then_some(at)
+        let (mut at, found) = self.seek(path);
+        if !found {
+            return None;
+        }
+        let mut buffer = vec![];
+        while at < self.total() {
+            if !self.dead(at) {
+                return Some(at);
+            }
+            at += 1;
+            if at == self.total() {
+                break;
+            }
+            let f = self.folder(at);
+            f.block.path_into(f.index, &mut buffer);
+            if buffer != path {
+                break;
+            }
+        }
+        None
     }
 
     /// The ordinals of `path` and everything beneath it.
@@ -571,7 +594,9 @@ impl Run {
 
     /// The ordinals of `path` and everything beneath it.
     pub(crate) fn subtree_of(&self, path: &Path) -> std::ops::Range<usize> {
-        self.subtree(bytes(path))
+        // As held: no trailing separator, no `.` and no doubled separators.
+        let plain: PathBuf = path.components().collect();
+        self.subtree(bytes(&plain))
     }
 
     /// Every ordinal holding exactly `path`, live or not. A location set
@@ -898,6 +923,12 @@ impl Folders {
                 if let Some(d) = self.table.get(path) {
                     d.fresh.store(true, Relaxed);
                 }
+                if let Some(frozen) = &self.frozen
+                    && let Some(o) = frozen.find(bytes(path))
+                {
+                    let (b, i) = frozen.locate(o);
+                    frozen.blocks[b].set_fresh(i, true);
+                }
             }
             Some(Place::Run(r, o)) => {
                 let run = &self.runs[r as usize];
@@ -910,7 +941,9 @@ impl Folders {
 
     /// Mark every folder as not read by this process.
     pub fn all_stale(&self) {
-        for run in &self.runs {
+        // The table as last frozen for a snapshot becomes a run on the next
+        // flush, so it is marked too.
+        for run in self.runs.iter().chain(&self.frozen) {
             run.blocks.iter().for_each(|b| b.all_stale());
         }
         for dir in self.table.values() {
@@ -1238,7 +1271,7 @@ impl Folders {
         self.flush();
         let mut doomed = vec![];
         let mut stack: Vec<Vec<u8>> = vec![];
-        walk(&self.runs, |r, b, i, path| {
+        walk(&self.runs, true, |r, b, i, path| {
             while stack.last().is_some_and(|top| !within(path, top)) {
                 stack.pop();
             }
@@ -1295,7 +1328,7 @@ impl Folders {
 
 // Walk the live folders of several runs together in path order. Runs are
 // few, so the next is found by looking at each.
-fn walk(runs: &[Run], mut each: impl FnMut(usize, usize, usize, &[u8])) {
+fn walk(runs: &[Run], newest: bool, mut each: impl FnMut(usize, usize, usize, &[u8])) {
     struct Cursor {
         run: usize,
         block: usize,
@@ -1339,15 +1372,24 @@ fn walk(runs: &[Run], mut each: impl FnMut(usize, usize, usize, &[u8])) {
         }
     }
     while !cursors.is_empty() {
+        // Among runs at the same path the newest comes first.
         let next = (0..cursors.len())
             .min_by(|&a, &b| {
-                order(&cursors[a].path, &cursors[b].path).then(cursors[a].run.cmp(&cursors[b].run))
+                order(&cursors[a].path, &cursors[b].path).then(cursors[b].run.cmp(&cursors[a].run))
             })
             .unwrap();
-        let c = &mut cursors[next];
+        let c = &cursors[next];
         each(c.run, c.block, c.index - 1, &c.path);
-        if !advance(c) {
-            cursors.swap_remove(next);
+        // A path still live in an older run was replaced there: only the
+        // newest copy stands. Later cursors first, so removing one never
+        // moves another still to be advanced.
+        let same: Vec<usize> = (0..cursors.len())
+            .filter(|&i| i == next || (newest && cursors[i].path == cursors[next].path))
+            .collect();
+        for &i in same.iter().rev() {
+            if !advance(&mut cursors[i]) {
+                cursors.swap_remove(i);
+            }
         }
     }
 }
@@ -1355,7 +1397,7 @@ fn walk(runs: &[Run], mut each: impl FnMut(usize, usize, usize, &[u8])) {
 // Merge runs into one, dropping what is dead.
 fn merge(runs: &[Run]) -> Run {
     let mut b = Builder::default();
-    walk(runs, |r, block, i, path| {
+    walk(runs, true, |r, block, i, path| {
         b.copy(&runs[r].blocks[block], i, path)
     });
     b.finish()
@@ -1406,9 +1448,19 @@ impl View {
     }
 }
 
-/// Live folders of several runs in path order.
-pub fn merged(runs: &[Run], mut each: impl FnMut(Folder<'_>, &[u8])) {
-    walk(runs, |r, block, index, path| {
+/// Live folders of one location's runs in path order, newest copy only.
+pub fn merged(runs: &[Run], each: impl FnMut(Folder<'_>, &[u8])) {
+    visit(runs, true, each);
+}
+
+/// Every live folder of runs from several places in path order, including
+/// two at one path, as a location set aside and the folder now in its place.
+pub fn merged_all(runs: &[Run], each: impl FnMut(Folder<'_>, &[u8])) {
+    visit(runs, false, each);
+}
+
+fn visit(runs: &[Run], newest: bool, mut each: impl FnMut(Folder<'_>, &[u8])) {
+    walk(runs, newest, |r, block, index, path| {
         each(
             Folder {
                 block: &runs[r].blocks[block],
@@ -1591,5 +1643,182 @@ mod tests {
         folders.join(away);
         assert_eq!(folders.len(), before);
         assert!(folders.contains(Path::new("/x/4")));
+    }
+}
+
+#[cfg(test)]
+pub(crate) const FOLDERS_FOR_TEST: usize = FOLDERS;
+
+#[cfg(test)]
+mod duplicate_paths {
+    use super::*;
+
+    fn dir(path: &str, names: &[&str], id: u64) -> Directory {
+        let mut d = Directory::new(Arc::from(Path::new(path)));
+        for n in names {
+            d.push(n, false, 7, 1_700_000_000);
+        }
+        d.id = id;
+        d
+    }
+
+    // Two copies of /m (as a full save writes a root beside its set-aside
+    // twin) straddling a restart: copies() must see both.
+    #[test]
+    fn copies_across_a_restart() {
+        let mut dirs = vec![];
+        for i in 0..15 {
+            dirs.push(dir(&format!("/a{i:02}"), &[], i));
+        }
+        dirs.push(dir("/m", &[], 100));
+        dirs.push(dir("/m", &["x"], 200));
+        let run = build(dirs);
+        let c = run.copies(Path::new("/m"));
+        assert_eq!(c.len(), 2, "copies = {c:?}");
+    }
+
+    // Two copies in one block; the first is removed, the second kept. The
+    // kept one must still be found.
+    #[test]
+    fn kept_second_copy_is_found() {
+        let mut run = build(vec![dir("/m", &[], 100), dir("/m", &["x"], 200)]);
+        let c = run.copies(Path::new("/m"));
+        assert_eq!(c.len(), 2);
+        run.remove_at(c[0]);
+        assert!(run.find_path(Path::new("/m")).is_some(), "live copy hidden");
+        let mut folders = Folders::from_run(run, false);
+        assert!(folders.contains(Path::new("/m")));
+        folders.insert(Arc::new(dir("/m", &["y"], 300)));
+        assert_eq!(folders.len(), 1);
+    }
+
+    // Same across a block boundary.
+    #[test]
+    fn copies_across_a_block() {
+        let mut dirs = vec![];
+        for i in 0..(FOLDERS - 1) {
+            dirs.push(dir(&format!("/a{i:05}"), &[], i as u64));
+        }
+        dirs.push(dir("/m", &[], 100));
+        dirs.push(dir("/m", &["x"], 200));
+        let run = build(dirs);
+        assert!(run.blocks.len() == 2);
+        let c = run.copies(Path::new("/m"));
+        assert_eq!(c.len(), 2, "copies = {c:?}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod duplicate_restart {
+    use crate::index::{self, Directory, Settings};
+    use std::{
+        fs,
+        os::unix::fs::MetadataExt,
+        path::Path,
+        sync::{Arc, atomic::AtomicBool, mpsc},
+        time::{Duration, Instant},
+    };
+
+    // A full save writes a root twice when an empty folder stood in its
+    // place and the location was set aside. The location then comes back
+    // while the app is closed: the copy the disk has now is the second.
+    #[test]
+    fn a_set_aside_location_back_while_closed_is_held_once() {
+        let tmp = std::env::temp_dir().join(format!("rv-back-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let root = index::real(&{
+            fs::create_dir_all(tmp.join("root/old")).unwrap();
+            tmp.join("root")
+        });
+        fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+        fs::write(root.join("top.txt"), b"1").unwrap();
+        let ino = |p: &Path| fs::metadata(p).unwrap().ino();
+        let mut empty = Directory::new(Arc::from(root.as_path()));
+        empty.id = ino(&root) + 999_999;
+        let mut back = Directory::new(Arc::from(root.as_path()));
+        back.push("old", true, 0, 1_700_000_000);
+        back.push("top.txt", false, 1, 1_700_000_000);
+        back.id = ino(&root);
+        let mut old = Directory::new(Arc::from(root.join("old").as_path()));
+        old.push("ghost.txt", false, 1, 1_700_000_000);
+        old.id = ino(&root.join("old"));
+        let cache = tmp.join("cache/index.bin");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let settings = Settings {
+            roots: vec![root.clone()],
+            hidden: false,
+            excluded: vec![],
+        };
+        let stop = AtomicBool::new(false);
+        crate::store::save(&cache, &settings, [empty, back, old].iter(), &[], &stop).unwrap();
+        let parsed = crate::store::parse(&fs::read(&cache).unwrap(), false).unwrap();
+        assert_eq!(parsed.run.copies(&root).len(), 2);
+
+        let quit = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let (s2, c2, q2) = (settings.clone(), cache.clone(), quit.clone());
+        let t = std::thread::spawn(move || {
+            index::run(s2, Some(c2), q2, move |s| {
+                let _ = tx.send(s);
+            })
+        });
+        let mut last = None;
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            if let Ok(s) = rx.recv_timeout(Duration::from_millis(200)) {
+                last = Some(s);
+            }
+        }
+        quit.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(rx);
+        let _ = t.join();
+        let s = last.unwrap();
+        let listings = s.listings();
+        let roots = listings.iter().filter(|d| *d.path == *root).count();
+        let tops: usize = listings
+            .iter()
+            .map(|d| d.entries.iter().filter(|e| d.name(e) == "top.txt").count())
+            .sum();
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(roots, 1);
+        assert_eq!(tops, 1);
+    }
+}
+
+#[cfg(test)]
+mod frozen_marks {
+    use super::*;
+
+    // A distrust after a published view: every folder must read as stale.
+    #[test]
+    fn all_stale_reaches_the_frozen_table() {
+        let mut folders = Folders::with_ids(false);
+        let d = Directory::new(Arc::from(Path::new("/r")));
+        d.fresh.store(true, Relaxed);
+        folders.insert(Arc::new(d));
+        let _published = folders.view();
+        folders.all_stale();
+        assert_eq!(folders.fresh(Path::new("/r")), Some(false));
+        let order = folders.disk_order(u64::MAX);
+        assert!(!folders.fresh_at(order[0]), "frozen copy still fresh");
+    }
+}
+
+#[cfg(test)]
+mod joined_copies {
+    use super::*;
+
+    #[test]
+    fn join_keeps_one_live_copy_per_path() {
+        let mut dormant = Folders::default();
+        let mut vol = Directory::new(Arc::from(Path::new("/m")));
+        vol.push("x", true, 0, 0);
+        dormant.insert(Arc::new(vol));
+        let away = build(vec![
+            Directory::new(Arc::from(Path::new("/m"))),
+            Directory::new(Arc::from(Path::new("/m/x"))),
+        ]);
+        dormant.join(away);
+        assert_eq!(dormant.len(), 2, "two live /m");
     }
 }

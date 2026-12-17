@@ -2,7 +2,7 @@
 //! read instead of a seek per folder. The layout is explicit little-endian
 //! and versioned. A file this build cannot prove sound is ignored and rebuilt.
 use crate::{
-    folders::{Folder, Folders, Run, RunBuilder, View, merged},
+    folders::{Folder, Folders, Run, RunBuilder, View, merged_all},
     index::{Directory, Entry, Kind, MASK, ORIGINAL, PLAIN, Settings, Snapshot, TITLE, mask_len},
     system::{cores, spread},
 };
@@ -528,12 +528,17 @@ impl Ledger {
             }
             // Each changed path as it is now, wherever it is held, or gone.
             let (mut gone, mut changed) = (vec![], vec![]);
+            let mut twice = false;
             for p in &paths {
                 // A path that is not Unicode cannot round-trip through this
                 // format on every platform. Its folder is read again instead.
                 let Some(text) = p.to_str() else {
                     continue;
                 };
+                if parts.iter().filter(|v| v.find(p).is_some()).count() > 1 {
+                    twice = true;
+                    break;
+                }
                 match parts.iter().find_map(|v| v.find(p)) {
                     Some(f) => changed.push(f.block.directory(f.index)),
                     None => gone.push(text),
@@ -558,7 +563,7 @@ impl Ledger {
             // written by someone else, is not added to: the whole file is
             // written again instead.
             let as_left = fs::metadata(log_path(path)).map_or(0, |m| m.len()) == self.log;
-            if as_left && (self.log + framed) * 4 <= self.base {
+            if !twice && as_left && (self.log + framed) * 4 <= self.base {
                 if stop.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
@@ -598,7 +603,7 @@ impl Ledger {
         let runs: Vec<Run> = parts.iter().flat_map(|v| v.runs.iter().cloned()).collect();
         let total = replace(path, stop, |file| {
             let mut out = Encoder::new(file, &prefix)?;
-            merged(&runs, |f, p| {
+            merged_all(&runs, |f, p| {
                 // A path that is not Unicode cannot round-trip through this
                 // format on every platform. Its folder is read again instead.
                 if let Ok(text) = std::str::from_utf8(p) {
@@ -1331,5 +1336,165 @@ mod tests {
         assert_eq!(listed(&back.run), of([&dir]));
         let _ = fs::remove_dir_all(&place);
         assert_eq!(std::mem::size_of::<Entry>(), 16);
+    }
+
+    fn mk(path: &str, names: &[(&str, bool)], id: u64) -> Directory {
+        let mut d = Directory::new(Arc::from(Path::new(path)));
+        for (n, f) in names {
+            d.push(n, *f, 1, 1_700_000_000);
+        }
+        d.id = id;
+        d
+    }
+
+    fn snap(tree: &mut Folders, dormant: &mut Folders) -> Snapshot {
+        Snapshot {
+            views: vec![tree.view()],
+            parked: vec![dormant.view()],
+            ..Snapshot::default()
+        }
+    }
+
+    // A location retired while an empty folder took its place: the tree holds
+    // the empty folder at R, what was set aside holds the full R. An
+    // incremental save keeps only one of them.
+    #[test]
+    fn rv_parked_root_survives_incremental_save() {
+        let place = std::env::temp_dir().join(format!("bit-rv1-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let file = place.join("index.bin");
+        let settings = Settings {
+            roots: vec!["/data".into(), "/r".into()],
+            hidden: false,
+            excluded: vec![],
+        };
+        let mut dirs = vec![
+            mk("/r", &[("a", true), ("f.txt", false)], 1),
+            mk("/r/a", &[("g.txt", false)], 2),
+        ];
+        // Filler so the log may be appended to.
+        let mut names = vec![];
+        for n in 0..2000 {
+            names.push(format!("file{n}.txt"));
+        }
+        let named: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
+        for n in 0..50 {
+            dirs.push(mk(&format!("/data/{n:03}"), &named, 100 + n));
+        }
+        let mut tree = Folders::from_run(crate::folders::build(dirs), false);
+        let mut dormant = Folders::default();
+        let mut ledger = Ledger::default();
+        let stop = AtomicBool::new(false);
+        ledger
+            .save(&file, &settings, &snap(&mut tree, &mut dormant), &stop)
+            .unwrap();
+        let s0 = tree.view().seq;
+        tree.saved(s0);
+        // retire(/r), as Shard::retire does, then the empty folder read at /r.
+        let copy = tree.copy_off(Path::new("/r"));
+        dormant.remove(Path::new("/r"), |_, _| {});
+        dormant.join(copy);
+        tree.remove(Path::new("/r/a"), |_, _| {});
+        tree.insert(Arc::new(mk("/r", &[], 9)));
+        ledger
+            .save(&file, &settings, &snap(&mut tree, &mut dormant), &stop)
+            .unwrap();
+        // (fixed: falls back to a full write)
+        let back = load(&file, false).unwrap();
+        let copies = back.run.copies(Path::new("/r"));
+        let ids: Vec<u64> = copies.iter().map(|&o| back.run.id_at(o)).collect();
+        // A full save would write both: the empty one (9) and the set-aside one (1).
+        let _ = fs::remove_dir_all(&place);
+        assert_eq!(ids.len(), 2, "copies of /r after reload: {ids:?}");
+    }
+
+    // A file holding two copies of a path (a location set aside beside the
+    // folder now in its place). When the first copy is the one dropped, the
+    // second can no longer be found.
+    #[test]
+    fn rv_second_copy_found_after_first_removed() {
+        let settings = Settings {
+            roots: vec!["/r".into()],
+            hidden: false,
+            excluded: vec![],
+        };
+        let mut tree = Folders::from_run(crate::folders::build(vec![mk("/r", &[], 9)]), false);
+        let mut dormant = Folders::from_run(
+            crate::folders::build(vec![
+                mk("/r", &[("a", true)], 1),
+                mk("/r/a", &[("g", false)], 2),
+            ]),
+            false,
+        );
+        let place = std::env::temp_dir().join(format!("bit-rv2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let file = place.join("index.bin");
+        Ledger::default()
+            .save(
+                &file,
+                &settings,
+                &snap(&mut tree, &mut dormant),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let mut back = load(&file, false).unwrap();
+        let _ = fs::remove_dir_all(&place);
+        let copies = back.run.copies(Path::new("/r"));
+        assert_eq!(copies.len(), 2);
+        // The disk now has id 1 again: keep the second, drop the first (shard()).
+        let keep = copies
+            .iter()
+            .copied()
+            .find(|&o| back.run.id_at(o) == 1)
+            .unwrap();
+        for &o in copies.iter().filter(|&&o| o != keep) {
+            back.run.remove_at(o);
+        }
+        assert_eq!(back.run.find_path(Path::new("/r")), Some(keep));
+    }
+
+    #[test]
+    fn rv_copies_across_restart() {
+        let mut dirs = vec![];
+        for n in 0..15 {
+            dirs.push(mk(&format!("/a{n:02}"), &[], n));
+        }
+        dirs.push(mk("/r", &[], 100));
+        dirs.push(mk("/r", &[("x", false)], 101));
+        let run = crate::folders::build(dirs);
+        assert_eq!(run.copies(Path::new("/r")).len(), 2);
+    }
+
+    #[test]
+    fn rv_dead_first_copy_leads_to_two_live() {
+        let mut run = crate::folders::build(vec![mk("/r", &[], 9), mk("/r", &[("a", true)], 1)]);
+        run.remove_at(0);
+        let mut tree = Folders::from_run(run, false);
+        assert!(tree.contains(Path::new("/r")));
+        tree.insert(Arc::new(mk("/r", &[("a", true), ("b", false)], 1)));
+        let mut n = 0;
+        tree.view().each(|_, p| {
+            if p == b"/r" {
+                n += 1
+            }
+        });
+        assert_eq!(n, 1, "live copies of /r");
+    }
+
+    #[test]
+    fn rv_copies_across_block() {
+        let mut dirs = vec![];
+        for n in 0..crate::folders::FOLDERS_FOR_TEST - 1 {
+            dirs.push(mk(&format!("/a{n:05}"), &[], n as u64));
+        }
+        dirs.push(mk("/r", &[], 100000));
+        dirs.push(mk("/r", &[("x", false)], 100001));
+        let mut run = crate::folders::build(dirs);
+        let c = run.copies(Path::new("/r"));
+        assert_eq!(c.len(), 2);
+        run.remove_at(c[0]);
+        assert_eq!(run.find_path(Path::new("/r")), Some(c[1]));
+        run.remove_at(c[1]);
+        assert_eq!(run.find_path(Path::new("/r")), None);
     }
 }
