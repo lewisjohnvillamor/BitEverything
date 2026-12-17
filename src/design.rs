@@ -29,8 +29,93 @@ pub fn select() -> Color32 {
 pub fn surface() -> Color32 {
     rgb(0xffffff)
 }
+/// Whether to look as Windows 11 does: its typeface, accent colour,
+/// neutral greys and control shapes. Always on Windows; elsewhere only with
+/// `BIT_LOOK=windows`, to see it.
+pub fn fluent() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        cfg!(windows) || std::env::var_os("BIT_LOOK").is_some_and(|v| v == "windows")
+    })
+}
+
+// The system's accent colour as Windows 11 shows it on light and on dark
+// backgrounds, or its default blue.
+fn accent() -> (u32, u32) {
+    static ACCENT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *ACCENT.get_or_init(|| crate::platform::accent().unwrap_or((0x005fb8, 0x4cc2ff)))
+}
+
+// A mix of `a` and `b`, `t` of the way to `b`.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let at = |c: u32, shift: u32| ((c >> shift) & 0xff) as f32;
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let v = at(a, shift) + (at(b, shift) - at(a, shift)) * t;
+        out | (v.round() as u32) << shift
+    })
+}
+
+// The colours of Windows 11 for those of the app's own look.
+fn fluent_tone(c: u32, dark: bool) -> u32 {
+    let (light_accent, dark_accent) = accent();
+    let (accent, base) = if dark {
+        (dark_accent, 0x202020)
+    } else {
+        (light_accent, 0xffffff)
+    };
+    match (c, dark) {
+        (0x076bef, _) => accent,
+        (0xe4efff | 0xdfeeff | 0xe1eeff, _) => mix(base, accent, if dark { 0.22 } else { 0.12 }),
+        (0xb5d7ff, _) => mix(base, accent, if dark { 0.45 } else { 0.3 }),
+        (0xffffff, false) => 0xffffff,
+        (0xffffff, true) => 0x202020,
+        (0x1c2431, false) => 0x1a1a1a,
+        (0x1c2431, true) => 0xffffff,
+        (0x364052, false) => 0x262626,
+        (0x364052, true) => 0xe4e4e4,
+        (0x687385 | 0x617087 | 0x7b889d, false) => 0x616161,
+        (0x687385 | 0x617087 | 0x7b889d, true) => 0xababab,
+        (0xe4e8ef, false) => 0xe5e5e5,
+        (0xe4e8ef, true) => 0x383838,
+        (0xf2f5fa | 0xecf0f5, false) => 0xf3f3f3,
+        (0xf2f5fa | 0xecf0f5, true) => 0x2d2d2d,
+        (0xf6f8fb, false) => 0xf3f3f3,
+        (0xf6f8fb, true) => 0x1c1c1c,
+        (0xcfd6e0, false) => 0xd1d1d1,
+        (0xcfd6e0, true) => 0x454545,
+        (0xbf3737, false) => 0xc42b1c,
+        (0xbf3737, true) => 0xff99a4,
+        (0x21b371, false) => 0x0f7b0f,
+        (0x21b371, true) => 0x6ccb5f,
+        (0xc77512, false) => 0x9d5d00,
+        (0xc77512, true) => 0xfce100,
+        // A card sitting on the window, as Windows Settings draws its groups.
+        (0xfbfbfb, false) => 0xfbfbfb,
+        (0xfbfbfb, true) => 0x2b2b2b,
+        _ => c,
+    }
+}
+
+/// A group's background, a step off the window's.
+pub fn card() -> Color32 {
+    rgb(0xfbfbfb)
+}
+
+/// Text on the accent colour, dark where the accent is light.
+pub fn on_accent() -> Color32 {
+    let c = blue();
+    let light = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+    if light > 160. {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub fn rgb(c: u32) -> Color32 {
-    let c = if DARK.get() {
+    let c = if fluent() {
+        fluent_tone(c, DARK.get())
+    } else if DARK.get() {
         match c {
             0xffffff => 0x1b1c20,
             0x076bef => 0x70b4ff,
@@ -43,6 +128,7 @@ pub fn rgb(c: u32) -> Color32 {
             0xf6f8fb => 0x15161a,
             0xcfd6e0 => 0x464951,
             0xbf3737 => 0xff8585,
+            0xfbfbfb => 0x23252b,
             _ => c,
         }
     } else {
@@ -57,7 +143,10 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("Semibold".into()))
 }
 
-pub fn setup(ctx: &Context) {
+// The app's own typeface, Inter, with egui's fonts behind it for symbols
+// and emoji.
+#[cfg(not(windows))]
+fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
         (
@@ -78,7 +167,68 @@ pub fn setup(ctx: &Context) {
     let mut strong = normal.clone();
     strong.insert(0, "Semibold".into());
     fonts.families.insert(bold(12.).family, strong);
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+// Windows' own typefaces: Segoe UI as every Windows app has it, then the
+// fonts Windows draws other scripts and emoji with, so that any name shows.
+// None is built into the app.
+#[cfg(windows)]
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::empty();
+    let mut family = |names: &[(&str, &str)]| -> Vec<String> {
+        let mut found = vec![];
+        for &(name, file) in names {
+            if let Some(bytes) = crate::platform::system_font(file) {
+                fonts
+                    .font_data
+                    .insert(name.into(), FontData::from_static(bytes).into());
+                found.push(name.to_owned());
+            }
+        }
+        found
+    };
+    let regular = family(&[
+        ("Segoe UI", "segoeui.ttf"),
+        ("Arial", "arial.ttf"),
+        ("Tahoma", "tahoma.ttf"),
+    ]);
+    let semibold = family(&[
+        ("Segoe UI Semibold", "seguisb.ttf"),
+        ("Arial Bold", "arialbd.ttf"),
+    ]);
+    let mono = family(&[
+        ("Cascadia Mono", "CascadiaMono.ttf"),
+        ("Consolas", "consola.ttf"),
+    ]);
+    let rest = family(&[
+        ("Segoe UI Symbol", "seguisym.ttf"),
+        ("Segoe UI Emoji", "seguiemj.ttf"),
+        ("Microsoft YaHei", "msyh.ttc"),
+        ("Yu Gothic", "YuGothM.ttc"),
+        ("Malgun Gothic", "malgun.ttf"),
+        ("Leelawadee UI", "LeelawUI.ttf"),
+        ("Nirmala UI", "Nirmala.ttc"),
+        ("Nirmala UI, Windows 10", "Nirmala.ttf"),
+        ("Ebrima", "ebrima.ttf"),
+    ]);
+    let with_rest = |first: &[String], then: &[String]| -> Vec<String> {
+        first.iter().chain(then).chain(&rest).cloned().collect()
+    };
+    fonts
+        .families
+        .insert(FontFamily::Proportional, with_rest(&regular, &[]));
+    fonts
+        .families
+        .insert(bold(12.).family, with_rest(&semibold, &regular));
+    fonts
+        .families
+        .insert(FontFamily::Monospace, with_rest(&mono, &regular));
+    fonts
+}
+
+pub fn setup(ctx: &Context) {
+    ctx.set_fonts(fonts());
     for theme in [Theme::Light, Theme::Dark] {
         palette(theme == Theme::Dark);
         ctx.style_mut_of(theme, |style| {
@@ -94,6 +244,21 @@ pub fn setup(ctx: &Context) {
             style.visuals.widgets.inactive.bg_fill = hover();
             style.visuals.widgets.hovered.weak_bg_fill = select();
             style.visuals.window_corner_radius = 14.into();
+            if fluent() {
+                // Windows 11: dialogs 8, menus 6 and controls 4 points round.
+                style.visuals.window_corner_radius = 8.into();
+                style.visuals.menu_corner_radius = 6.into();
+                let w = &mut style.visuals.widgets;
+                for state in [
+                    &mut w.noninteractive,
+                    &mut w.inactive,
+                    &mut w.hovered,
+                    &mut w.active,
+                    &mut w.open,
+                ] {
+                    state.corner_radius = 4.into();
+                }
+            }
             style.spacing.button_padding = vec2(12., 7.);
             style.spacing.item_spacing = vec2(8., 6.);
             style
@@ -464,4 +629,247 @@ fn screen_reader_controls() {
             .iter()
             .any(|(_, node)| node.label() == Some("Documents") && node.is_selected() == Some(true))
     );
+}
+
+// Controls of one size each, drawn the same way everywhere, in the shapes
+// Windows 11 gives its own.
+
+/// Corners of buttons and fields.
+pub fn round() -> u8 {
+    if fluent() { 4 } else { 6 }
+}
+
+fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            r.expand(2.),
+            radius + 2.,
+            Stroke::new(2_f32, ink()),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// A push button 32 points high and at least `min` wide, so that buttons
+/// side by side match. A primary one is filled with the accent colour.
+pub fn action_sized(ui: &mut Ui, text: &str, primary: bool, min: f32) -> Response {
+    let font = FontId::proportional(14.);
+    let color = if primary { on_accent() } else { ink() };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = vec2((galley.size().x + 24.).max(min), 32.);
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let radius = f32::from(round());
+    let p = ui.painter();
+    if primary {
+        let fill = if resp.is_pointer_button_down_on() {
+            blue().gamma_multiply(0.8)
+        } else if resp.hovered() {
+            blue().gamma_multiply(0.9)
+        } else {
+            blue()
+        };
+        p.rect_filled(r, radius, fill);
+    } else {
+        let fill = if resp.hovered() { hover() } else { card() };
+        p.rect(
+            r,
+            radius,
+            fill,
+            Stroke::new(1_f32, line()),
+            StrokeKind::Inside,
+        );
+    }
+    let at = r.center() - galley.size() / 2.;
+    p.galley(at, galley, color);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, resp.enabled(), text));
+    focus_ring(ui, &resp, r, radius);
+    resp
+}
+
+/// A push button of the standard width.
+pub fn action(ui: &mut Ui, text: &str, primary: bool) -> Response {
+    action_sized(ui, text, primary, 96.)
+}
+
+/// An on/off switch.
+pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    let (r, mut resp) = ui.allocate_exact_size(vec2(40., 20.), Sense::click());
+    let resp_hover = resp.hovered();
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, resp.enabled(), *on, name));
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.1);
+    let p = ui.painter();
+    let radius = r.height() / 2.;
+    if *on {
+        p.rect_filled(r, radius, blue());
+    } else {
+        let fill = if resp_hover {
+            hover()
+        } else {
+            Color32::TRANSPARENT
+        };
+        p.rect(
+            r,
+            radius,
+            fill,
+            Stroke::new(1_f32, muted()),
+            StrokeKind::Inside,
+        );
+    }
+    let x = r.left() + radius + (r.width() - 2. * radius) * t;
+    let knob = if resp_hover { 6. } else { 5. };
+    let color = if *on { on_accent() } else { muted() };
+    p.circle_filled(pos2(x, r.center().y), knob, color);
+    focus_ring(ui, &resp, r, radius);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// One of a few named choices, picked from a menu below the button.
+pub fn choice(ui: &mut Ui, value: &mut String, options: &[&str], name: &str) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(140., 32.), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let radius = f32::from(round());
+    let fill = if resp.hovered() { hover() } else { card() };
+    let p = ui.painter();
+    p.rect(
+        r,
+        radius,
+        fill,
+        Stroke::new(1_f32, line()),
+        StrokeKind::Inside,
+    );
+    label(
+        p,
+        pos2(r.left() + 12., r.center().y),
+        value.as_str(),
+        FontId::proportional(14.),
+        ink(),
+    );
+    symbol(
+        p,
+        pos2(r.right() - 16., r.center().y),
+        14.,
+        muted(),
+        Icon::Down,
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, resp.enabled(), name));
+    focus_ring(ui, &resp, r, radius);
+    Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(r.width());
+        for option in options {
+            if ui.selectable_label(value == option, *option).clicked() {
+                *value = (*option).to_owned();
+                ui.close();
+            }
+        }
+    });
+    resp
+}
+
+/// A single-line field 32 points high and `width` wide, framed as Windows
+/// frames its text boxes: an accent line beneath while typing.
+pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let fill = if DARK.get() { hover() } else { Color32::WHITE };
+    let framed = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1_f32, line()))
+        .corner_radius(round())
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.add(
+                TextEdit::singleline(text)
+                    .frame(false)
+                    .hint_text(hint)
+                    .desired_width(width - 20.)
+                    .font(FontId::proportional(14.)),
+            )
+        });
+    let resp = framed.inner;
+    if resp.has_focus() {
+        let r = framed.response.rect;
+        let radius = f32::from(round());
+        ui.painter().hline(
+            r.left() + radius..=r.right() - radius,
+            r.bottom() - 1.,
+            Stroke::new(2_f32, blue()),
+        );
+    }
+    resp
+}
+
+/// A heading over a group of settings, with what the group is for.
+pub fn group_heading(ui: &mut Ui, title: &str, about: &str) {
+    ui.add_space(8.);
+    ui.label(RichText::new(title).font(bold(14.)).color(ink()));
+    if !about.is_empty() {
+        ui.label(RichText::new(about).size(12.).color(muted()));
+    }
+}
+
+/// A group of settings on a card, rows separated by hairlines.
+pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .fill(card())
+        .stroke(Stroke::new(1_f32, line()))
+        .corner_radius(if fluent() { 6 } else { 10 })
+        .inner_margin(Margin::symmetric(16, 2))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.;
+            add(ui)
+        })
+        .inner
+}
+
+/// A hairline between two rows of a group, across the card.
+pub fn divider(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
+    ui.painter().hline(
+        r.left() - 16.0..=r.right() + 16.,
+        r.center().y,
+        Stroke::new(1_f32, line()),
+    );
+}
+
+/// A row of a group: what it is and what it does on the left, and the
+/// control, `width` wide, on the right, centred on the row's height.
+pub fn setting(ui: &mut Ui, title: &str, about: &str, width: f32, control: impl FnOnce(&mut Ui)) {
+    let w = ui.available_width();
+    let text_width = (w - width - 24.).max(120.);
+    let painter = ui.painter().clone();
+    let title = painter.layout(
+        title.to_owned(),
+        FontId::proportional(14.),
+        ink(),
+        text_width,
+    );
+    let about = (!about.is_empty()).then(|| {
+        painter.layout(
+            about.to_owned(),
+            FontId::proportional(12.),
+            muted(),
+            text_width,
+        )
+    });
+    let text = title.size().y + about.as_ref().map_or(0., |g| 2. + g.size().y);
+    let h = (text + 24.).max(56.);
+    let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let top = r.center().y - text / 2.;
+    let below = top + title.size().y + 2.;
+    painter.galley(pos2(r.left(), top), title, ink());
+    if let Some(about) = about {
+        painter.galley(pos2(r.left(), below), about, muted());
+    }
+    let place = Rect::from_min_max(pos2(r.right() - width, r.top()), r.max);
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 8.;
+    control(&mut child);
 }

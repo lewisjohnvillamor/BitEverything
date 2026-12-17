@@ -455,3 +455,143 @@ mod tests {
         assert!(super::dated(Path::new("/")).is_some());
     }
 }
+
+/// What this process takes: memory of its own held in RAM, counted as Task
+/// Manager and Activity Monitor count it, and processor time used so far.
+/// Pages of files it maps, as in the low-memory mode, are not its own.
+pub fn usage() -> Option<(u64, std::time::Duration)> {
+    Some((memory()?, cpu_time()?))
+}
+
+#[cfg(target_os = "linux")]
+fn memory() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("RssAnon:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+#[cfg(target_os = "macos")]
+fn memory() -> Option<u64> {
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut u32, count: *mut u32) -> i32;
+    }
+    const TASK_VM_INFO: u32 = 22;
+    // Room for every revision of the structure; the kernel says how much
+    // it filled. What Activity Monitor shows is its twentieth field.
+    let mut info = [0_u32; 256];
+    let mut count = info.len() as u32;
+    let ok = unsafe { task_info(mach_task_self_, TASK_VM_INFO, info.as_mut_ptr(), &mut count) };
+    if ok != 0 || count < 38 {
+        return None;
+    }
+    Some(u64::from(info[36]) | u64::from(info[37]) << 32)
+}
+
+#[cfg(windows)]
+fn memory() -> Option<u64> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    // The structure is the size it says; older systems fill the part they know.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), counters.cb)
+    };
+    if ok == 0 {
+        return None;
+    }
+    // Before Windows 10 1809 the private part is not counted apart.
+    let own = match counters.PrivateWorkingSetSize {
+        0 => counters.WorkingSetSize,
+        n => n,
+    };
+    Some(own as u64)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn memory() -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+fn cpu_time() -> Option<std::time::Duration> {
+    // Two times, each seconds and microseconds, open the structure on every
+    // Unix this builds for. The rest is room for what follows.
+    #[repr(C)]
+    struct Usage {
+        times: [[i64; 2]; 2],
+        rest: [i64; 32],
+    }
+    unsafe extern "C" {
+        fn getrusage(who: std::ffi::c_int, usage: *mut Usage) -> std::ffi::c_int;
+    }
+    let mut usage = Usage {
+        times: [[0; 2]; 2],
+        rest: [0; 32],
+    };
+    if unsafe { getrusage(0, &mut usage) } != 0 {
+        return None;
+    }
+    // macOS keeps microseconds in the low half of the second word.
+    let time = |[sec, usec]: [i64; 2]| {
+        std::time::Duration::from_secs(sec.max(0) as u64)
+            + std::time::Duration::from_micros((usec & 0xffff_ffff) as u64)
+    };
+    Some(time(usage.times[0]) + time(usage.times[1]))
+}
+
+#[cfg(windows)]
+fn cpu_time() -> Option<std::time::Duration> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut made,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let ticks = |t: FILETIME| u64::from(t.dwLowDateTime) | u64::from(t.dwHighDateTime) << 32;
+    Some(std::time::Duration::from_nanos(
+        (ticks(kernel) + ticks(user)).saturating_mul(100),
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn cpu_time() -> Option<std::time::Duration> {
+    None
+}
+
+#[cfg(test)]
+mod usage {
+    #[test]
+    fn this_process_reports_what_it_takes() {
+        let before = super::usage().unwrap();
+        let busy = std::time::Instant::now();
+        let mut spin = 0_u64;
+        while busy.elapsed() < std::time::Duration::from_millis(60) {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        let held = vec![1_u8; 32 << 20];
+        let after = super::usage().unwrap();
+        std::hint::black_box(&held);
+        assert!(after.0 >= 32 << 20, "{} bytes", after.0);
+        assert!(after.1 > before.1, "{:?} then {:?}", before.1, after.1);
+    }
+}

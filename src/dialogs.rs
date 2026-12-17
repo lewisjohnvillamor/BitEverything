@@ -13,6 +13,7 @@ impl App {
         self.options = self.prefs.clone();
         self.error.clear();
         self.input.clear();
+        self.excluding.clear();
         self.dialog = Some(Dialog::Settings);
     }
 
@@ -64,7 +65,11 @@ impl App {
         let modal = Modal::new(Id::new("dialog"))
             .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                ui.set_width(450.);
+                ui.set_width(if matches!(dialog, Dialog::Settings) {
+                    600.
+                } else {
+                    450.
+                });
                 ui.spacing_mut().item_spacing.y = 10.;
                 let head = match dialog {
                     Dialog::Preview(..) => "Preview",
@@ -164,72 +169,108 @@ impl App {
     }
     fn settings_panel(&mut self, ctx: &Context, ui: &mut Ui) -> bool {
         let mut close = false;
-        ui.label("Only names and metadata are indexed. Saved searches stay on this device.");
-        let panel_height = (ctx.screen_rect().height() - 305.).max(130.);
+        ui.label(
+            RichText::new(
+                "Only names and metadata are indexed, and everything stays on this device.",
+            )
+            .size(12.)
+            .color(muted()),
+        );
+        let body = (ctx.screen_rect().height() - 250.).max(160.);
         ScrollArea::vertical()
             .id_salt("settings")
-            .max_height(panel_height)
+            .max_height(body)
             .show(ui, |ui| {
-                ui.label(RichText::new("Appearance").font(bold(15.)));
-                ui.horizontal(|ui|{for mode in ["System","Light","Dark"]{ui.selectable_value(&mut self.options.theme,mode.to_string(),mode);}});
-                if platform::packaged() {
-                    ui.label("Launch at sign-in: turn on BitEverything in Windows Settings › Apps › Startup.");
-                } else {
-                    ui.checkbox(&mut self.options.startup, "Launch at sign-in");
-                }
-                ui.checkbox(&mut self.options.keep_index,"Keep the index between launches");
-                ui.small("Shows saved results at once, then brings them up to date. Turn off to delete the saved index.");
-                ui.checkbox(&mut self.options.low_memory, "Use less memory");
-                ui.small("Keeps a large index in a file the system can page out when other apps need memory. Searches after that read from disk, which is slower on a hard drive.");
-                ui.horizontal(|ui|{ui.label("Global shortcut");ui.add(TextEdit::singleline(&mut self.options.hotkey).desired_width(167.).hint_text("Disabled"));if ui.button("Disable").clicked(){self.options.hotkey.clear();}});
-                ui.separator();
-                self.folder_lists(ui);
-                ui.checkbox(&mut self.draft.hidden, "Include hidden files and folders");
-                #[cfg(windows)]
-                if tray::active() {
-                    ui.label("Close to keep searching in the tray. Right-click the icon to quit.");
-                }
-            });
-        ui.horizontal(|ui| {
-            Frame::new()
-                .stroke(Stroke::new(1_f32, line()))
-                .corner_radius(6)
-                .inner_margin(6)
-                .show(ui, |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.input)
-                            .frame(false)
-                            .hint_text("Or enter a folder path")
-                            .desired_width(260.),
+                ui.spacing_mut().item_spacing.y = 6.;
+                // Room for the scroll bar beside the cards.
+                ui.set_width(ui.available_width() - 18.);
+                group_heading(ui, "General", "");
+                group(ui, |ui| {
+                    setting(ui, "Appearance", "Follow the system, or always light or dark.", 140., |ui| {
+                        choice(ui, &mut self.options.theme, &["System", "Light", "Dark"], "Appearance");
+                    });
+                    divider(ui);
+                    if platform::packaged() {
+                        setting(
+                            ui,
+                            "Launch at sign-in",
+                            "Turn on BitEverything in Windows Settings › Apps › Startup.",
+                            40.,
+                            |_| {},
+                        );
+                    } else {
+                        setting(ui, "Launch at sign-in", "Start in the background when you sign in.", 40., |ui| {
+                            toggle(ui, &mut self.options.startup, "Launch at sign-in");
+                        });
+                    }
+                    divider(ui);
+                    setting(ui, "Global shortcut", "Opens quick search from any app. Leave empty for none.", 170., |ui| {
+                        field(ui, &mut self.options.hotkey, "None", 150.);
+                    });
+                    #[cfg(windows)]
+                    if tray::active() {
+                        divider(ui);
+                        setting(
+                            ui,
+                            "Closing the window",
+                            "Keeps searching from the tray. Right-click the tray icon to quit.",
+                            0.,
+                            |_| {},
+                        );
+                    }
+                });
+                group_heading(ui, "Index", "");
+                group(ui, |ui| {
+                    setting(
+                        ui,
+                        "Keep the index between launches",
+                        "Shows saved results at once, then brings them up to date. Off deletes the saved index.",
+                        40.,
+                        |ui| {
+                            toggle(ui, &mut self.options.keep_index, "Keep the index between launches");
+                        },
+                    );
+                    divider(ui);
+                    setting(
+                        ui,
+                        "Use less memory",
+                        "Keeps a large index in a file the system can page out when other apps need memory. Searches may then read from disk.",
+                        40.,
+                        |ui| {
+                            toggle(ui, &mut self.options.low_memory, "Use less memory");
+                        },
+                    );
+                    divider(ui);
+                    setting(
+                        ui,
+                        "Include hidden files and folders",
+                        "Also lists what the system hides, such as names starting with a dot.",
+                        40.,
+                        |ui| {
+                            toggle(ui, &mut self.draft.hidden, "Include hidden files and folders");
+                        },
                     );
                 });
-            if ui.button("Add").clicked() {
-                self.add(PathBuf::from(&self.input), false)
-            }
-            if ui.button("Exclude").clicked() {
-                self.add(PathBuf::from(&self.input), true)
-            }
-        });
+                self.folder_lists(ui);
+            });
         if !self.error.is_empty() {
             ui.colored_label(rgb(0xbf3737), &self.error);
         }
+        ui.add_space(4.);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(concat!("BitEverything  ", env!("CARGO_PKG_VERSION")))
+                RichText::new(concat!("BitEverything ", env!("CARGO_PKG_VERSION")))
                     .size(12.)
                     .color(muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(Button::new(RichText::new("Save changes").color(surface())).fill(blue()))
-                    .clicked()
-                {
+                if action(ui, "Save", true).clicked() {
                     match self.save_options(ctx) {
                         Ok(()) => close = true,
                         Err(e) => self.error = e,
                     }
                 }
-                if ui.button("Cancel").clicked() {
+                if action(ui, "Cancel", false).clicked() {
                     close = true;
                 }
             });
@@ -240,59 +281,162 @@ impl App {
 
     fn folder_lists(&mut self, ui: &mut Ui) {
         for exclude in [false, true] {
-            let list = if exclude {
-                &mut self.draft.excluded
-            } else {
-                &mut self.draft.roots
-            };
-            let mut add = false;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if exclude {
-                        "Excluded folders"
-                    } else {
-                        "Search locations"
-                    })
-                    .font(bold(15.)),
+            if exclude {
+                group_heading(
+                    ui,
+                    "Excluded folders",
+                    "Folders inside a location to leave out.",
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    add = ui
-                        .button(if exclude {
-                            "Exclude…"
-                        } else {
-                            "Add folder…"
-                        })
-                        .clicked();
-                });
-            });
-            let mut remove = None;
-            for (i, path) in list.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [345., 24.],
-                        Label::new(path.display().to_string()).truncate(),
-                    )
-                    .on_hover_text(path.display().to_string());
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
+            } else {
+                group_heading(ui, "Search locations", "Folders and drives to index.");
             }
+            let list = if exclude {
+                &self.draft.excluded
+            } else {
+                &self.draft.roots
+            };
+            let mut remove = None;
+            let mut drive = None;
+            let mut add = None;
+            let mut browse = false;
             // Whole drives not yet covered by a location, one click each.
             let drives = self.drives.lock().unwrap().clone();
             let open = |d: &&PathBuf| !list.iter().any(|root| d.starts_with(root));
-            let mut drive = None;
-            if !exclude && drives.iter().any(|d| open(&d)) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Add a drive").size(13.).color(muted()));
-                    for d in drives.iter().filter(open) {
-                        if ui.small_button(d.display().to_string()).clicked() {
-                            drive = Some(d.clone());
+            let free: Vec<&PathBuf> = drives.iter().filter(open).collect();
+            group(ui, |ui| {
+                for (i, path) in list.iter().enumerate() {
+                    let name = path.display().to_string();
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
+                    let icon = if path.parent().is_none() {
+                        Icon::Drive
+                    } else {
+                        Icon::Folder
+                    };
+                    symbol(
+                        ui.painter(),
+                        pos2(r.left() + 10., r.center().y),
+                        18.,
+                        muted(),
+                        icon,
+                    );
+                    clipped(
+                        ui.painter(),
+                        pos2(r.left() + 30., r.center().y),
+                        r.width() - 30. - 112.,
+                        &name,
+                        FontId::proportional(14.),
+                        ink(),
+                    );
+                    let place = Rect::from_min_max(pos2(r.right() - 96., r.top()), r.max);
+                    let mut row = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(place)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    if action(&mut row, "Remove", false)
+                        .on_hover_text(format!(
+                            "Stop {} {name}",
+                            if exclude { "excluding" } else { "indexing" }
+                        ))
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                    divider(ui);
+                }
+                if list.is_empty() {
+                    let none = if exclude {
+                        "Nothing is excluded."
+                    } else {
+                        "No locations yet."
+                    };
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+                    label(
+                        ui.painter(),
+                        r.left_center(),
+                        none,
+                        FontId::proportional(14.),
+                        muted(),
+                    );
+                    divider(ui);
+                }
+                if !exclude && !free.is_empty() {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+                    label(
+                        ui.painter(),
+                        r.left_center(),
+                        "Add a drive",
+                        FontId::proportional(14.),
+                        ink(),
+                    );
+                    let place = Rect::from_min_max(pos2(r.left() + 110., r.top()), r.max);
+                    let mut row = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(place)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    row.spacing_mut().item_spacing.x = 6.;
+                    for d in &free {
+                        let name = d.display().to_string();
+                        if action_sized(&mut row, name.trim_end_matches(['\\', '/']), false, 52.)
+                            .on_hover_text(format!("Index all of {name}"))
+                            .clicked()
+                        {
+                            drive = Some((*d).clone());
                         }
                     }
-                });
-            }
+                    divider(ui);
+                }
+                // A path typed in, or a folder picked from the system's dialog.
+                let input = if exclude {
+                    &mut self.excluding
+                } else {
+                    &mut self.input
+                };
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+                let buttons = 96. * 2. + 8.;
+                let mut row = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            pos2(r.right() - buttons, r.top()),
+                            r.max,
+                        ))
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                row.spacing_mut().item_spacing.x = 8.;
+                let verb = if exclude { "Exclude" } else { "Add" };
+                let pressed = action(&mut row, verb, false).clicked();
+                browse = action(&mut row, "Browse…", false).clicked();
+                let place = Rect::from_min_size(
+                    pos2(r.left(), r.center().y - 16.),
+                    vec2(r.width() - buttons - 10., 32.),
+                );
+                let mut entry = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(place)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                let hint = if exclude {
+                    "Type a folder to leave out"
+                } else {
+                    "Type a folder path"
+                };
+                let typed = field(&mut entry, input, hint, place.width() - 2.);
+                let entered = typed.lost_focus() && entry.input(|i| i.key_pressed(Key::Enter));
+                if (pressed || entered) && !input.trim().is_empty() {
+                    add = Some(PathBuf::from(input.trim()));
+                }
+            });
             if let Some(i) = remove {
+                let list = if exclude {
+                    &mut self.draft.excluded
+                } else {
+                    &mut self.draft.roots
+                };
                 let removed = list.remove(i);
                 if !exclude {
                     self.draft.excluded.retain(|p| !p.starts_with(&removed));
@@ -301,10 +445,15 @@ impl App {
             if let Some(path) = drive {
                 self.add(path, false);
             }
-            if add && let Some(path) = rfd::FileDialog::new().pick_folder() {
+            if let Some(path) = add {
+                self.add(path, exclude);
+                if exclude && self.error.is_empty() {
+                    self.excluding.clear();
+                }
+            }
+            if browse && let Some(path) = rfd::FileDialog::new().pick_folder() {
                 self.add(path, exclude);
             }
-            ui.separator();
         }
     }
 }

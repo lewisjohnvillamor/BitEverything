@@ -231,3 +231,58 @@ pub fn modified(ts: i64, now: OffsetDateTime) -> String {
         ),
     }
 }
+
+/// The accent colour Windows 11 uses on light and on dark backgrounds, from
+/// the palette it derives from the one the user chose.
+#[cfg(windows)]
+pub fn accent() -> Option<(u32, u32)> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW,
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
+    let name = wide("AccentPalette");
+    // Eight colours of four bytes, lightest first: the second lightest
+    // stands on dark backgrounds and the one past the base on light ones.
+    let mut palette = [0_u8; 32];
+    let mut len = palette.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            palette.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if status != 0 || len < 32 {
+        return None;
+    }
+    let colour = |i: usize| {
+        u32::from(palette[i * 4]) << 16
+            | u32::from(palette[i * 4 + 1]) << 8
+            | u32::from(palette[i * 4 + 2])
+    };
+    Some((colour(4), colour(1)))
+}
+
+#[cfg(not(windows))]
+pub fn accent() -> Option<(u32, u32)> {
+    None
+}
+
+/// Typefaces Windows ships, by file name in its fonts folder, mapped from
+/// disk rather than read: the system already holds their pages, so even the
+/// large ones for Chinese, Japanese and Korean cost no memory of the app's.
+#[cfg(windows)]
+pub fn system_font(file: &str) -> Option<&'static [u8]> {
+    let folder = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let map = biteverything::map::Map::open(&folder.join("Fonts").join(file)).ok()?;
+    // Fonts stay for the life of the program.
+    let map: &'static std::sync::Arc<biteverything::map::Map> = Box::leak(Box::new(map));
+    Some(map.bytes()).filter(|b| !b.is_empty())
+}

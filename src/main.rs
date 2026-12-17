@@ -83,6 +83,8 @@ struct App {
     config: Settings,
     draft: Settings,
     input: String,
+    // A folder typed in to be excluded.
+    excluding: String,
     dialog: Option<Dialog>,
     error: String,
     // Filled in from another thread each time Settings opens.
@@ -99,6 +101,9 @@ struct App {
     scroll: Option<f32>,
     offset: f32,
     toast: Option<(String, Instant)>,
+    // When the app's own use was last read, its processor time then, and
+    // what the footer shows of it.
+    usage: (Instant, Duration, String),
 }
 
 fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
@@ -191,6 +196,7 @@ impl App {
             config,
             dialog: None,
             input: String::new(),
+            excluding: String::new(),
             error: String::new(),
             drives: Arc::default(),
             brand,
@@ -204,6 +210,7 @@ impl App {
             scroll: None,
             offset: 0.,
             toast: message.map(|s| (s, Instant::now())),
+            usage: (Instant::now(), Duration::ZERO, String::new()),
         }
     }
     /// Start indexing again under the current settings. `fresh` discards
@@ -682,13 +689,54 @@ impl App {
             status
         };
         p.circle_filled(pos2(side + 24., y), 4., color);
-        label(
-            p,
+        let shown = p.text(
             pos2(side + 36., y),
+            Align2::LEFT_CENTER,
             status,
             FontId::proportional(12.),
             muted(),
         );
+        // What the app itself takes, as Task Manager counts it.
+        let at = self.usage.0.elapsed();
+        if (at >= Duration::from_secs(2) || self.usage.2.is_empty())
+            && let Some((memory, cpu)) = biteverything::usage()
+        {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
+                / (at.as_secs_f64() * cores as f64).max(1e-3);
+            self.usage = (
+                Instant::now(),
+                cpu,
+                format!(
+                    "Memory {}   ·   CPU {:.0}%",
+                    platform::bytes(memory),
+                    (busy * 100.).min(100.)
+                ),
+            );
+        }
+        if ui.ctx().input(|i| i.focused) {
+            ui.ctx().request_repaint_after(Duration::from_secs(2));
+        }
+        let hint_room = if w - side > 840. {
+            330.
+        } else if w - side > 640. {
+            210.
+        } else {
+            70.
+        };
+        if shown.right() + 24. + 150. < w - 24. - hint_room {
+            let usage = p.text(
+                pos2(shown.right() + 24., y),
+                Align2::LEFT_CENTER,
+                &self.usage.2,
+                FontId::proportional(12.),
+                muted(),
+            );
+            ui.interact(usage, Id::new("usage"), Sense::hover())
+                .on_hover_text(
+                    "Memory of the app's own and processor time, as Task Manager counts them",
+                );
+        }
         let hint = if w - side > 840. {
             format!(
                 "Enter   Open       Shift Enter   Show in folder       {MOD} Shift C   Copy path"
