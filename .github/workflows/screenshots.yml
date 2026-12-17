@@ -13,8 +13,24 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --release
+      # Hosted runners have no graphics card, and Windows' own OpenGL stops at
+      # version 1.1. Mesa's software renderer, beside the app on this runner
+      # only, draws it as a graphics card would. It is not part of any package.
+      - name: Software OpenGL for the runner
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/pal1000/mesa-dist-win/releases/latest | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match 'release-msvc\.7z$' } | Select-Object -First 1
+          Write-Host "Mesa $($release.tag_name): $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile mesa.7z
+          7z x mesa.7z -omesa | Out-Null
+          Copy-Item mesa/x64/*.dll target/release/
       - name: Capture the app as the Store shows it
         run: python -u packaging/store_screenshots.py target/release/biteverything.exe screenshots
+        env:
+          GALLIUM_DRIVER: llvmpipe
       - uses: actions/upload-artifact@v4
         with:
           name: store-screenshots

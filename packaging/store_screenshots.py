@@ -156,7 +156,7 @@ def window(pid):
         if found:
             return max(found)[1]
         time.sleep(0.2)
-    raise RuntimeError("the window did not appear")
+    raise RuntimeError(f"no window of process {pid} appeared")
 
 
 def frame(hwnd):
@@ -280,6 +280,7 @@ def shot(hwnd, path):
 def session(exe, out, roots, theme, steps):
     configure(roots, theme)
     app = subprocess.Popen([exe])
+    print(f"started {theme} session, process {app.pid}")
     try:
         hwnd = window(app.pid)
         place(hwnd)
