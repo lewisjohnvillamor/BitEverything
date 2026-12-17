@@ -21,6 +21,23 @@ import zlib
 from pathlib import Path
 
 user32, gdi32, dwm = c.windll.user32, c.windll.gdi32, c.windll.dwmapi
+# Handles are pointer-sized; left as int they would be cut to 32 bits.
+for f in (user32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateCompatibleBitmap, gdi32.SelectObject):
+    f.restype = c.c_void_p
+for f in (gdi32.CreateCompatibleDC, gdi32.CreateCompatibleBitmap, gdi32.SelectObject, gdi32.BitBlt,
+          gdi32.GetDIBits, gdi32.DeleteObject, gdi32.DeleteDC):
+    f.argtypes = None
+user32.ReleaseDC.argtypes = [c.c_void_p, c.c_void_p]
+H, P = w.HWND, c.c_void_p
+user32.SetWindowPos.argtypes = [H, H, c.c_int, c.c_int, c.c_int, c.c_int, c.c_uint]
+user32.ShowWindow.argtypes = [H, c.c_int]
+user32.GetWindowRect.argtypes = [H, P]
+user32.GetClientRect.argtypes = [H, P]
+user32.ClientToScreen.argtypes = [H, P]
+user32.SetForegroundWindow.argtypes = [H]
+user32.IsWindowVisible.argtypes = [H]
+user32.GetWindowThreadProcessId.argtypes = [H, P]
+dwm.DwmGetWindowAttribute.argtypes = [H, c.c_uint, P, c.c_uint]
 # Coordinates in pixels, whatever the display's scaling.
 user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
 WIDTH, HEIGHT = 1366, 768
@@ -119,11 +136,25 @@ def display(width, height):
     print(f"display {width}x{height}: {'set' if result == 0 else f'not set ({result})'}")
 
 
-def window():
-    for _ in range(100):
-        hwnd = user32.FindWindowW(None, "BitEverything")
-        if hwnd:
-            return hwnd
+def window(pid):
+    """The process's main window: visible, and the largest it has. Its tray
+    keeps a hidden window of the same title."""
+    found = []
+
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(hwnd, _):
+        owner = w.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        r = w.RECT()
+        if owner.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowRect(hwnd, c.byref(r)):
+            found.append(((r.right - r.left) * (r.bottom - r.top), hwnd))
+        return True
+
+    for _ in range(150):
+        found.clear()
+        user32.EnumWindows(each, 0)
+        if found:
+            return max(found)[1]
         time.sleep(0.2)
     raise RuntimeError("the window did not appear")
 
@@ -131,7 +162,7 @@ def window():
 def frame(hwnd):
     """The window as seen, without the invisible resizing border."""
     r = w.RECT()
-    dwm.DwmGetWindowAttribute(w.HWND(hwnd), 9, c.byref(r), c.sizeof(r))
+    dwm.DwmGetWindowAttribute(hwnd, 9, c.byref(r), c.sizeof(r))
     return r
 
 
@@ -228,17 +259,19 @@ def png(path, width, height, bgra):
 def shot(hwnd, path):
     seen = frame(hwnd)
     width, height = seen.right - seen.left, seen.bottom - seen.top
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"the window has no size to capture: {width}x{height}")
     screen = user32.GetDC(None)
-    memory = gdi32.CreateCompatibleDC(screen)
-    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
-    gdi32.SelectObject(memory, bitmap)
-    gdi32.BitBlt(memory, 0, 0, width, height, screen, seen.left, seen.top, 0x00CC0020)
+    memory = gdi32.CreateCompatibleDC(c.c_void_p(screen))
+    bitmap = gdi32.CreateCompatibleBitmap(c.c_void_p(screen), width, height)
+    gdi32.SelectObject(c.c_void_p(memory), c.c_void_p(bitmap))
+    gdi32.BitBlt(c.c_void_p(memory), 0, 0, width, height, c.c_void_p(screen), seen.left, seen.top, 0x00CC0020)
     header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
     info = c.create_string_buffer(header + b"\x00" * 16)
     pixels = c.create_string_buffer(width * height * 4)
-    gdi32.GetDIBits(memory, bitmap, 0, height, pixels, info, 0)
-    gdi32.DeleteObject(bitmap)
-    gdi32.DeleteDC(memory)
+    gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, height, pixels, info, 0)
+    gdi32.DeleteObject(c.c_void_p(bitmap))
+    gdi32.DeleteDC(c.c_void_p(memory))
     user32.ReleaseDC(None, screen)
     png(path, width, height, pixels.raw)
     print(f"{path}: {width}x{height}")
@@ -248,7 +281,7 @@ def session(exe, out, roots, theme, steps):
     configure(roots, theme)
     app = subprocess.Popen([exe])
     try:
-        hwnd = window()
+        hwnd = window(app.pid)
         place(hwnd)
         user32.SetForegroundWindow(hwnd)
         time.sleep(8)  # Let the index settle.
