@@ -611,6 +611,10 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     for round in 1..=3 {
         dirs[round * 10] = folder(round * 10, round);
         dirs.push(folder(1000 + round, 0));
+        // One that sorts between folders the copy holds.
+        let mut between = folder(round * 7, round);
+        between.path = Arc::from(PathBuf::from(format!("/data/f{:04}-new", round * 7)).as_path());
+        dirs.push(between);
         dirs.remove(round * 50);
         ledger
             .save(&file, &config, dirs.iter(), &[], &stop)
@@ -682,4 +686,126 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     fs::write(&log, &whole).unwrap();
     let back = store::load(&file, false).unwrap();
     assert!(back.dirs.iter().all(|d| d.entries.len() == 59));
+}
+
+fn has(s: &Snapshot, name: &str) -> bool {
+    s.dirs
+        .iter()
+        .any(|d| d.entries.iter().any(|e| d.name(e) == name))
+}
+
+fn within(e: &Engine, secs: u64, wanted: impl Fn(&Snapshot) -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(secs);
+    let mut last = None;
+    while Instant::now() < until {
+        if let Ok(s) = e.rx.recv_timeout(Duration::from_millis(200)) {
+            last = Some(s);
+        }
+        if last.as_ref().is_some_and(|s| wanted(s)) {
+            return true;
+        }
+    }
+    false
+}
+
+// A location deleted and made again at the same path is another folder.
+// What is written into it later must still be heard.
+#[test]
+fn a_location_made_again_is_still_watched() {
+    let tmp = Temp::new("remade");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(root.join("old")).unwrap();
+    fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+    let e = Engine::start(&settings(&root), &cache);
+    e.until(|s| !s.scanning);
+    std::thread::sleep(Duration::from_millis(700));
+    fs::remove_dir_all(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("first.txt"), b"1").unwrap();
+    assert!(within(&e, 10, |s| has(s, "first.txt") && !has(s, "ghost.txt")));
+    std::thread::sleep(Duration::from_millis(700));
+    fs::write(root.join("second.txt"), b"1").unwrap();
+    assert!(
+        within(&e, 12, |s| has(s, "second.txt")),
+        "a file written into the new folder was never seen"
+    );
+    e.finish();
+}
+
+// A location replaced by an empty folder is set aside for its return. On
+// the next launch what was set aside must not show as if it were there.
+#[test]
+fn a_location_set_aside_stays_aside_after_a_restart() {
+    let tmp = Temp::new("aside");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(root.join("old")).unwrap();
+    fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+    settle();
+    let config = settings(&root);
+    let e = Engine::start(&config, &cache);
+    e.until(|s| !s.scanning);
+    saved(&cache, None);
+    fs::remove_dir_all(&root).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::create_dir(&root).unwrap();
+    e.until(|s| !s.scanning && !has(s, "old") && !s.dormant.is_empty());
+    std::thread::sleep(Duration::from_secs(6));
+    e.finish();
+    for _ in 0..2 {
+        let e = Engine::start(&config, &cache);
+        let first = e.next();
+        assert!(!has(&first, "old") && !has(&first, "ghost.txt"));
+        assert!(!first.dormant.is_empty());
+        let done = e.until(|s| !s.scanning);
+        assert!(!has(&done, "old"));
+        std::thread::sleep(Duration::from_millis(500));
+        e.finish();
+    }
+}
+
+// Linux keeps watching a folder moved out of the tree. Each such watch is
+// let go, so moving folders in and out cannot use up the system's supply.
+#[cfg(target_os = "linux")]
+#[test]
+fn folders_moved_out_are_no_longer_watched() {
+    fn watches() -> usize {
+        fs::read_dir("/proc/self/fdinfo")
+            .unwrap()
+            .flatten()
+            .filter_map(|f| fs::read_to_string(f.path()).ok())
+            .map(|t| t.lines().filter(|l| l.starts_with("inotify wd:")).count())
+            .sum()
+    }
+    let tmp = Temp::new("moved");
+    let root = tmp.0.join("root");
+    let out = tmp.0.join("out");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(&out).unwrap();
+    let make = || {
+        for i in 0..300 {
+            fs::create_dir_all(root.join(format!("big/{}/{i}", i / 30))).unwrap();
+        }
+    };
+    make();
+    let e = Engine::start(&settings(&root), &cache);
+    let folders = e.until(|s| !s.scanning).dirs.len();
+    std::thread::sleep(Duration::from_millis(800));
+    let first = watches();
+    for round in 0..3 {
+        fs::rename(root.join("big"), out.join(format!("big{round}"))).unwrap();
+        assert!(within(&e, 10, |s| !has(s, "big")));
+        make();
+        assert!(within(&e, 10, |s| s.dirs.len() == folders));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    // Other tests watch folders of their own meanwhile. Three leaked
+    // rounds would add 900.
+    assert!(
+        watches() < first + 150,
+        "{} watches, from {first}",
+        watches()
+    );
+    e.finish();
 }

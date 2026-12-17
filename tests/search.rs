@@ -547,3 +547,49 @@ fn greek_names_match_however_their_sigma_is_typed() {
     // Names keep the spelling they have on disk.
     assert_eq!(found("σοφ"), ["Σοφία"]);
 }
+
+// Folders are passed over by the pairs a wanted extension needs. That must
+// never drop a match, with one extension, several or a negated one.
+#[test]
+fn extension_terms_skip_folders_without_losing_matches() {
+    let exts = ["png", "svg", "jpg", "JPEG", "tar.gz", "p", "pn"];
+    let mut data = Snapshot::default();
+    let mut names = vec![];
+    for d in 0..40 {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("dir{d}"))));
+        for i in 0..20 {
+            let ext = exts[(d * 7 + i * 3) % exts.len()];
+            let name = if d % 5 == 0 {
+                format!("x{i}{ext}")
+            } else {
+                format!("f{d}-{i}.{ext}")
+            };
+            dir.push(&name, false, i as u64, 0);
+            names.push(name);
+        }
+        data.count += dir.entries.len();
+        data.dirs.push(Arc::new(dir));
+    }
+    let snapshot = Arc::new(data);
+    let suffix = |n: &str| n.to_lowercase().rsplit_once('.').map(|(_, s)| s.to_owned());
+    for (text, wanted, negate) in [
+        ("ext:png", vec!["png"], false),
+        ("*.jpg", vec!["jpg"], false),
+        ("ext:png,svg", vec!["png", "svg"], false),
+        ("ext:jpeg;p", vec!["jpeg", "p"], false),
+        ("ext:gz", vec!["gz"], false),
+        ("-ext:png", vec!["png"], true),
+    ] {
+        let q = Query {
+            text: text.into(),
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        let r = q.search(snapshot.clone(), || false).unwrap();
+        let expected = names
+            .iter()
+            .filter(|n| suffix(n).is_some_and(|s| wanted.contains(&s.as_str())) != negate)
+            .count();
+        assert_eq!(r.total, expected, "{text}");
+    }
+}

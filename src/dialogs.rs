@@ -26,8 +26,7 @@ impl App {
             self.error = "Enter an absolute path to an accessible folder.".into();
             return;
         }
-        #[cfg(not(windows))]
-        let path = path.canonicalize().unwrap_or(path);
+        let path = biteverything::index::real(&path);
         if !exclude && self.draft.excluded.iter().any(|p| path.starts_with(p)) {
             self.error = "Remove the matching exclusion before adding this location.".into();
             return;

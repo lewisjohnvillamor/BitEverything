@@ -655,12 +655,23 @@ fn replay(saved: &mut Saved, log: &[u8]) {
     if records.is_empty() {
         return;
     }
-    let mut by_path: std::collections::HashMap<String, (Directory, u64)> =
-        std::mem::take(&mut saved.dirs)
-            .into_iter()
-            .zip(std::mem::take(&mut saved.ledger.held))
-            .map(|(d, (_, s))| (d.path.to_string_lossy().into_owned(), (d, s)))
-            .collect();
+    // The copy is in path order. A change lands in its place by binary
+    // search, and only folders the copy lacks go into a map of their own,
+    // so the copy is neither hashed nor sorted again.
+    let mut base: Vec<Option<(Directory, u64)>> = std::mem::take(&mut saved.dirs)
+        .into_iter()
+        .zip(std::mem::take(&mut saved.ledger.held))
+        .map(|(d, (_, s))| Some((d, s)))
+        .collect();
+    let keys: Vec<Arc<Path>> = base.iter().flatten().map(|(d, _)| d.path.clone()).collect();
+    // Every place the copy holds a path, as a range: two listings share one
+    // while a location is set aside.
+    let places = |p: &str| {
+        let from = keys.partition_point(|k| k.to_str().unwrap_or_default() < p);
+        let to = keys.partition_point(|k| k.to_str().unwrap_or_default() <= p);
+        from..to
+    };
+    let mut added: std::collections::BTreeMap<String, (Directory, u64)> = Default::default();
     let mut cursors = saved.cursors.clone();
     let mut unread = saved.unread.clone();
     let mut valid = 0;
@@ -680,21 +691,37 @@ fn replay(saved: &mut Saved, log: &[u8]) {
             break;
         };
         for path in gone {
-            by_path.remove(&path);
+            base[places(&path)].fill_with(|| None);
+            added.remove(&path);
         }
         for (dir, digest) in dirs {
-            by_path.insert(dir.path.to_string_lossy().into_owned(), (dir, digest));
+            let at = places(&dir.path.to_string_lossy());
+            if at.is_empty() {
+                added.insert(dir.path.to_string_lossy().into_owned(), (dir, digest));
+            } else {
+                base[at.clone()].fill_with(|| None);
+                base[at.start] = Some((dir, digest));
+            }
         }
         (cursors, unread) = (c, u);
         valid = n + 1;
     }
     let length: usize = records[..valid].iter().map(|r| 24 + r.len()).sum();
-    let mut all: Vec<_> = by_path.into_iter().collect();
-    all.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    for (_, (dir, digest)) in all {
+    let mut added = added.into_iter().peekable();
+    let mut push = |(dir, digest): (Directory, u64)| {
         saved.ledger.held.push((dir.path.clone(), digest));
         saved.dirs.push(dir);
+    };
+    for (at, slot) in keys.iter().zip(base) {
+        let at = at.to_str().unwrap_or_default();
+        while let Some((_, one)) = added.next_if(|(k, _)| k.as_str() < at) {
+            push(one);
+        }
+        if let Some(one) = slot {
+            push(one);
+        }
     }
+    added.for_each(|(_, one)| push(one));
     saved.cursors = cursors.clone();
     saved.unread = unread.clone();
     saved.ledger.cursors = cursors;

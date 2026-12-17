@@ -84,9 +84,10 @@ pub fn load() -> (Settings, Option<String>) {
         hidden: false,
         excluded: vec![],
     };
+    let default = default.spelled();
     match config().and_then(fs::read) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(s) => (s, None),
+        Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(s) => (s.spelled(), None),
             Err(_) => (
                 Settings {
                     roots: vec![],

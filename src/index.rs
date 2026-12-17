@@ -26,6 +26,14 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The same settings with every folder under the spelling it is known by.
+    pub fn spelled(mut self) -> Self {
+        for path in self.roots.iter_mut().chain(&mut self.excluded) {
+            *path = real(path);
+        }
+        self
+    }
+
     pub fn allows(&self, path: &Path) -> bool {
         self.roots.iter().any(|p| path.starts_with(p))
             && !self.excluded.iter().any(|p| path.starts_with(p))
@@ -187,7 +195,10 @@ impl Directory {
     // Return None to fall back to enumeration for a directory change, an
     // ambiguous event, or a large burst. Never read file contents.
     fn patch_files(&self, changes: &HashSet<String>, settings: &Settings) -> Option<Directory> {
-        if changes.is_empty() || changes.len() > 128 {
+        // A burst large next to the folder is cheaper to list again. One
+        // that is small next to it is not, however many names it brings,
+        // or a folder that keeps growing would be listed in full each time.
+        if changes.is_empty() || (changes.len() > 128 && changes.len() * 2 > self.entries.len()) {
             return None;
         }
         let stamp = system::stamp(&self.path).filter(|s| s.id == self.id)?;
@@ -438,6 +449,7 @@ struct Tree {
     // Folders that could not be read, each counted as skipped once however
     // often it is tried again.
     closed: HashSet<Arc<Path>>,
+    count: usize,
 }
 
 impl Tree {
@@ -454,10 +466,12 @@ impl Tree {
             self.remove(&was);
             left = Some(was);
         }
-        if let Some(old) = self.dirs.insert(dir.path.clone(), dir.clone())
-            && old.id != dir.id
-        {
-            self.forget(&old);
+        self.count += dir.entries.len();
+        if let Some(old) = self.dirs.insert(dir.path.clone(), dir.clone()) {
+            self.count -= old.entries.len();
+            if old.id != dir.id {
+                self.forget(&old);
+            }
         }
         left
     }
@@ -472,7 +486,14 @@ impl Tree {
         let Some(dir) = self.dirs.remove(path) else {
             return false;
         };
+        self.count -= dir.entries.len();
         self.forget(&dir);
+        // Linux keeps watching a folder moved out of the tree under its old
+        // name. Elsewhere a watch covers a location and is let go with it.
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &self.watcher {
+            w.unwatch(path);
+        }
         for child in dir.folders() {
             self.remove(&child);
         }
@@ -499,7 +520,7 @@ impl Tree {
                 return false;
             }
             _ => {
-                // Linux drops the watch on a folder along with the folder.
+                // On Linux, removing the folder lets its watch go.
                 #[cfg(not(target_os = "linux"))]
                 if watch.is_some()
                     && let Some(w) = &self.watcher
@@ -610,6 +631,14 @@ fn load(
     let Some(stamp) = system::stamp(path).filter(|_| settings.allows(path)) else {
         return (watch, Loaded::Gone);
     };
+    // A folder put in place of a watched one, at a path no watched parent
+    // reports on (a root), is another folder that needs its own watch.
+    let watch =
+        if cfg!(target_os = "linux") && watch.is_none() && old.is_some_and(|o| o.id != stamp.id) {
+            Some(tree.watcher.as_ref().is_none_or(|w| w.watch(path)))
+        } else {
+            watch
+        };
     let dated = {
         let mut known = tree.dated.lock().unwrap();
         *known
@@ -736,7 +765,7 @@ impl Shard<'_> {
         Part {
             touched,
             dirs: self.tree.dirs.values().cloned().collect(),
-            count: self.tree.dirs.values().map(|d| d.entries.len()).sum(),
+            count: self.tree.count,
             scanning,
             skipped: self.tree.skipped,
             watch_failed: self.tree.watch_failed,
@@ -1004,6 +1033,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             ids: journal.map(|_| HashMap::default()),
             dated: Mutex::default(),
             closed: HashSet::new(),
+            count: 0,
         },
         pending: Queue::default(),
         order: vec![],
@@ -1019,6 +1049,36 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         dormant: vec![],
         kept: vec![],
     };
+
+    // A location set aside while an empty folder stood in its place was
+    // saved beside that folder, so two listings share its path. Keep the
+    // one the disk has now. Only one of them can hold anything, and what
+    // lies beneath belongs to that one.
+    let mut saved = saved;
+    let mut aside: Vec<&PathBuf> = vec![];
+    for root in roots {
+        let copies: Vec<_> = (0..saved.len())
+            .filter(|&i| saved[i].path.as_os_str() == root.as_os_str())
+            .collect();
+        if copies.len() < 2 {
+            continue;
+        }
+        let now = system::stamp(root).map(|s| s.id);
+        let keep = copies
+            .iter()
+            .copied()
+            .find(|&i| Some(saved[i].id) == now)
+            .unwrap_or(copies[0]);
+        if saved[keep].entries.is_empty() {
+            aside.push(root);
+        }
+        for &i in copies.iter().rev().filter(|&&i| i != keep) {
+            let other = saved.remove(i);
+            if !other.entries.is_empty() {
+                s.dormant.push(Arc::new(other));
+            }
+        }
+    }
 
     // The file lists each folder after the one that holds it. A folder
     // whose parent is missing has nothing leading to it and is dropped.
@@ -1044,8 +1104,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         .filter(|c| absent.contains(&&c.root))
         .cloned()
         .collect();
+    s.tree.dirs.reserve(saved.len());
+    if let Some(ids) = &mut s.tree.ids {
+        ids.reserve(saved.len());
+    }
     for dir in saved {
-        if absent.iter().any(|root| beneath(&dir.path, root)) {
+        let away =
+            |root: &&PathBuf| beneath(&dir.path, root) && dir.path.as_os_str() != root.as_os_str();
+        if absent.iter().any(|root| beneath(&dir.path, root)) || aside.iter().any(away) {
             s.dormant.push(Arc::new(dir));
             continue;
         }
@@ -1208,9 +1274,17 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         };
         let mut heard = watch::heard(&mut s.tree.watcher, pause);
         if idle && !heard.is_empty() {
-            // Let a burst of changes finish, then take it in as one.
-            std::thread::sleep(Duration::from_millis(125));
-            heard.extend(watch::heard(&mut s.tree.watcher, Duration::ZERO));
+            // Let a burst of changes finish, then take it in as one. Keep
+            // reading meanwhile so the kernel's queue cannot overflow.
+            let until = Instant::now() + Duration::from_millis(125);
+            while let Some(left) = until.checked_duration_since(Instant::now())
+                && !left.is_zero()
+            {
+                heard.extend(watch::heard(
+                    &mut s.tree.watcher,
+                    left.min(Duration::from_millis(10)),
+                ));
+            }
         }
         for change in heard {
             match change {
@@ -1359,6 +1433,29 @@ struct Group {
 const SAVE_SCANNING: Duration = Duration::from_secs(5 * 60);
 const SAVE_SETTLED: Duration = Duration::from_secs(30 * 60);
 
+/// The spelling a folder is known by: links resolved and, on Windows, the
+/// letter case and long names the disk holds. A folder that cannot be
+/// resolved, or that would turn into a path on another drive, keeps the
+/// spelling it was given.
+pub fn real(path: &Path) -> PathBuf {
+    let Ok(found) = fs::canonicalize(path) else {
+        return path.to_owned();
+    };
+    if cfg!(windows) {
+        let text = found.to_string_lossy();
+        let Some(plain) = text.strip_prefix(r"\\?\") else {
+            return found;
+        };
+        let drive = |p: &str| p.get(..2).map(str::to_ascii_lowercase);
+        let given = path.to_string_lossy();
+        if plain.as_bytes().get(1) == Some(&b':') && drive(plain) == drive(&given) {
+            return PathBuf::from(plain);
+        }
+        return path.to_owned();
+    }
+    found
+}
+
 /// Index `settings.roots` and keep the index current until `stop` is set.
 /// With a `cache` file the previous index is searchable immediately and only
 /// what changed since is read from disk.
@@ -1370,6 +1467,8 @@ pub fn run(
 ) {
     // A location inside another is already covered by it. Listed twice, its
     // folders would be read twice and found twice.
+    // A folder is known by one spelling, so it cannot be held twice.
+    settings = settings.spelled();
     let mut roots = std::mem::take(&mut settings.roots);
     roots.sort();
     roots.dedup();

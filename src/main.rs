@@ -2,6 +2,8 @@
 
 mod design;
 mod dialogs;
+#[cfg(unix)]
+mod instance;
 mod platform;
 mod preferences;
 mod quick;
@@ -20,10 +22,18 @@ use eframe::egui::*;
 use platform::number;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use worker::Worker;
+
+#[cfg(unix)]
+type Listener = std::os::unix::net::UnixListener;
+#[cfg(not(unix))]
+type Listener = ();
 
 const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
     ("All Files", Icon::All, None),
@@ -67,6 +77,8 @@ struct App {
     drag: Option<PathBuf>,
     initial: bool,
     row_focus: bool,
+    // Set when a later launch asks for the quick panel.
+    called: Option<Arc<AtomicBool>>,
     home: Option<PathBuf>,
     config: Settings,
     draft: Settings,
@@ -90,7 +102,7 @@ struct App {
 }
 
 fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
-    let home = platform::home();
+    let home = platform::home().map(|h| biteverything::index::real(&h));
     let mut list = Vec::new();
     for path in &config.roots {
         let (name, icon) = if Some(path) == home.as_ref() {
@@ -117,7 +129,10 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
             if let Some(p) = path
                 && config.allows(p)
                 && p.is_dir()
-                && !config.roots.iter().any(|root| root == p)
+                && !config
+                    .roots
+                    .iter()
+                    .any(|root| *root == biteverything::index::real(p))
             {
                 list.push((name.into(), icon, p.to_owned()));
             }
@@ -127,25 +142,27 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, logo: &IconData) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, logo: &IconData, listener: Option<Listener>) -> Self {
         let ctx = &cc.egui_ctx;
         design::setup(ctx);
+        #[cfg(unix)]
+        let called = listener.map(|l| instance::serve(l, ctx.clone()));
+        #[cfg(not(unix))]
+        let called = listener.map(|()| Arc::new(AtomicBool::new(false)));
         #[cfg(windows)]
         tray::install(cc);
         let (config, message) = platform::load();
         let query = Query::default();
-        let prefs = preferences::Preferences::load();
+        let (prefs, unread) = preferences::Preferences::load();
         prefs.apply_theme(ctx);
         let mut shortcut = preferences::Shortcut::new(ctx.clone());
-        let message = message.or_else(|| shortcut.set(&prefs.hotkey).err());
-        // Settings that could not be read are no grounds to rewrite the
-        // saved index for no locations at all.
-        let keep = prefs.keep_index && message.is_none();
+        let hotkey = shortcut.set(&prefs.hotkey).err();
+        let message = message.or(unread).or(hotkey);
         let worker = Worker::new(
             ctx.clone(),
             config.clone(),
             query.clone(),
-            keep,
+            prefs.keep_index,
             false,
             None,
         );
@@ -166,6 +183,7 @@ impl App {
             drag: None,
             initial: true,
             row_focus: false,
+            called,
             home: platform::home(),
             locations: locations(&config),
             draft: config.clone(),
@@ -251,26 +269,56 @@ impl App {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase();
-                if matches!(
-                    ext.as_str(),
-                    "exe"
-                        | "app"
-                        | "msi"
-                        | "bat"
-                        | "cmd"
-                        | "sh"
-                        | "desktop"
-                        | "lnk"
-                        | "ps1"
-                        | "com"
-                        | "url"
-                        | "scr"
-                        | "vbs"
-                        | "js"
-                        | "command"
-                        | "jar"
-                        | "appimage"
-                ) {
+                // Types the system runs as programs or settings rather than
+                // opens as documents.
+                const RUNS: &[&str] = &[
+                    "exe",
+                    "com",
+                    "scr",
+                    "pif",
+                    "msi",
+                    "msp",
+                    "msix",
+                    "msixbundle",
+                    "appx",
+                    "appxbundle",
+                    "appinstaller",
+                    "application",
+                    "appref-ms",
+                    "bat",
+                    "cmd",
+                    "ps1",
+                    "psm1",
+                    "vbs",
+                    "vbe",
+                    "js",
+                    "jse",
+                    "wsf",
+                    "wsh",
+                    "hta",
+                    "cpl",
+                    "msc",
+                    "reg",
+                    "inf",
+                    "scf",
+                    "lnk",
+                    "url",
+                    "library-ms",
+                    "settingcontent-ms",
+                    "jar",
+                    "app",
+                    "command",
+                    "tool",
+                    "terminal",
+                    "workflow",
+                    "pkg",
+                    "mpkg",
+                    "sh",
+                    "desktop",
+                    "appimage",
+                    "run",
+                ];
+                if RUNS.contains(&ext.as_str()) {
                     self.dialog = Some(Dialog::Open(path))
                 } else {
                     self.launch(&path, false)
@@ -701,7 +749,14 @@ impl eframe::App for App {
         self.poll();
         let mut prev = self.query.clone();
         palette(ctx.theme() == Theme::Dark);
-        if self.shortcut.take() || (self.initial && std::env::args_os().any(|a| a == "--quick")) {
+        let called = self
+            .called
+            .as_ref()
+            .is_some_and(|c| c.swap(false, Ordering::AcqRel));
+        if self.shortcut.take()
+            || called
+            || (self.initial && std::env::args_os().any(|a| a == "--quick"))
+        {
             self.dialog = None;
             self.query = Query::default();
             self.switch_mode(ctx, true);
@@ -804,6 +859,12 @@ fn main() -> eframe::Result {
     if tray::activate_existing() {
         return Ok(());
     }
+    #[cfg(unix)]
+    let Some(listener) = instance::claim() else {
+        return Ok(());
+    };
+    #[cfg(not(unix))]
+    let listener: Option<Listener> = None;
     // Share a single decoded 128px icon between the window and sidebar.
     let icon = Arc::new(
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),
@@ -816,9 +877,12 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "BitEverything",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, &icon)))),
-    )
+        Box::new(move |cc| Ok(Box::new(App::new(cc, &icon, listener)))),
+    );
+    #[cfg(unix)]
+    instance::release();
+    result
 }

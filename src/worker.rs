@@ -57,6 +57,9 @@ impl Worker {
                 settings.excluded.push(folder.to_owned());
                 let _ = std::fs::remove_file(folder.join("names.idx"));
             }
+            // Settings that could not be read leave no locations. That is
+            // no reason to rewrite or clear the saved index.
+            let cache = cache.filter(|_| !settings.roots.is_empty());
             let cache = cache.filter(|path| {
                 if !keep || fresh {
                     biteverything::store::clear(path, true);
@@ -108,17 +111,30 @@ impl Worker {
                     (None, Some(snapshot)) => query.search(snapshot.clone(), cancel),
                     (None, None) => None,
                 };
-                if let Some(mut results) = found {
+                if let Some(results) = found {
                     last = Some((query.clone(), results.basis()));
-                    if results.total == 0 && !results.snapshot.scanning {
-                        results.suggestion =
-                            biteverything::filters::suggest(&results.snapshot, &query, || {
-                                current.load(Ordering::Relaxed) != id
-                                    || quit.load(Ordering::Relaxed)
-                            });
-                    }
+                    // Nothing found shows at once. A spelling to try
+                    // follows when one turns up.
+                    let empty = results.total == 0 && !results.snapshot.scanning;
+                    let page = empty.then(|| {
+                        let mut page = results.basis();
+                        page.elapsed = results.elapsed;
+                        page
+                    });
                     *output.lock().unwrap() = Some((id, results));
                     ctx.request_repaint();
+                    if let Some(mut page) = page
+                        && let Some(hint) =
+                            biteverything::filters::suggest(&page.snapshot, &query, cancel)
+                    {
+                        page.suggestion = Some(hint);
+                        let mut out = output.lock().unwrap();
+                        // Unless a newer search has begun meanwhile.
+                        if !cancel() {
+                            *out = Some((id, page));
+                            ctx.request_repaint();
+                        }
+                    }
                 }
             }
         });

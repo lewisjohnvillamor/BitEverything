@@ -50,28 +50,47 @@ fn near(a: &[u8], b: &[u8]) -> bool {
 }
 
 use crate::{index::Snapshot, search::Query};
-pub fn suggest(data: &Snapshot, q: &Query, cancel: impl Fn() -> bool) -> Option<String> {
+/// A name close to a query that found nothing. Shares of the folders are
+/// read at once, and the first share's find wins, so the answer is the one
+/// a single pass in folder order would give.
+pub fn suggest(data: &Snapshot, q: &Query, cancel: impl Fn() -> bool + Sync) -> Option<String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let word = q.text.trim().to_ascii_lowercase();
     if !(5..=48).contains(&word.len()) || !word.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    for d in &data.dirs {
-        if q.scope.as_ref().is_some_and(|p| !d.path.starts_with(p)) {
-            continue;
-        }
-        for (i, e) in d.entries.iter().enumerate() {
-            if i % 1024 == 0 && cancel() {
-                return None;
-            }
-            if q.kind.is_some_and(|k| k != e.kind) {
+    let threads = crate::system::cores();
+    let shares: Vec<_> = data
+        .dirs
+        .chunks(data.dirs.len() / (threads * 4) + 1)
+        .enumerate()
+        .collect();
+    // The earliest share that has found one. Later shares need not go on.
+    let found = AtomicUsize::new(usize::MAX);
+    let answers = crate::system::spread(&shares, threads, |(at, dirs)| {
+        for d in *dirs {
+            if q.scope.as_ref().is_some_and(|p| !d.path.starts_with(p)) {
                 continue;
             }
-            for token in d.folded(e).split(|c: char| !c.is_ascii_alphanumeric()) {
-                if near(word.as_bytes(), token.as_bytes()) {
-                    return Some(token.to_owned());
+            for (i, e) in d.entries.iter().enumerate() {
+                if i % 1024 == 0 && (cancel() || found.load(Ordering::Relaxed) < *at) {
+                    return None;
+                }
+                if q.kind.is_some_and(|k| k != e.kind) {
+                    continue;
+                }
+                for token in d.folded(e).split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if near(word.as_bytes(), token.as_bytes()) {
+                        found.fetch_min(*at, Ordering::Relaxed);
+                        return Some(token.to_owned());
+                    }
                 }
             }
         }
+        None
+    });
+    if cancel() {
+        return None;
     }
-    None
+    answers.into_iter().flatten().next()
 }

@@ -27,12 +27,55 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
-    pub fn load() -> Self {
-        platform::config()
+    /// The saved preferences, and a note when some could not be read. A
+    /// value of the wrong kind loses only itself, and a file that is not
+    /// readable at all is kept beside the new one.
+    pub fn load() -> (Self, Option<String>) {
+        let Some(path) = platform::config()
             .ok()
-            .and_then(|p| fs::read(p.with_file_name("preferences.json")).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .map(|p| p.with_file_name("preferences.json"))
+        else {
+            return (Self::default(), None);
+        };
+        let Ok(bytes) = fs::read(&path) else {
+            return (Self::default(), None);
+        };
+        match Self::lenient(&bytes) {
+            Some((prefs, false)) => (prefs, None),
+            Some((prefs, true)) => (
+                prefs,
+                Some("Some preferences could not be read and were reset.".into()),
+            ),
+            None => {
+                let _ = fs::copy(&path, path.with_extension("json.bad"));
+                (
+                    Self::default(),
+                    Some(
+                        "Preferences could not be read. A copy was kept as preferences.json.bad."
+                            .into(),
+                    ),
+                )
+            }
+        }
+    }
+
+    // Take each saved value that fits on its own. Returns whether any did not.
+    fn lenient(bytes: &[u8]) -> Option<(Self, bool)> {
+        let serde_json::Value::Object(file) = serde_json::from_slice(bytes).ok()? else {
+            return None;
+        };
+        let mut merged = serde_json::to_value(Self::default()).ok()?;
+        let mut lost = false;
+        for (key, value) in file {
+            let mut trial = merged.clone();
+            trial[&key] = value;
+            if serde_json::from_value::<Self>(trial.clone()).is_ok() {
+                merged = trial;
+            } else {
+                lost = true;
+            }
+        }
+        Some((serde_json::from_value(merged).ok()?, lost))
     }
     pub fn save(&self) -> io::Result<()> {
         let p = platform::config()?.with_file_name("preferences.json");

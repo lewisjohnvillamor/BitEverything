@@ -103,6 +103,7 @@ pub struct Hit {
     dir: u32,
     entry: u32,
     rank: u8,
+    key: u64,
 }
 
 #[derive(Default)]
@@ -227,7 +228,25 @@ impl Query {
             Field::Name(f) => f,
             _ => unreachable!(),
         });
+        let key_of = |e: &Entry| -> u64 {
+            let time = |t: i64| (t as u64) ^ (1 << 63);
+            match self.sort {
+                Sort::Best => !time(e.modified),
+                Sort::Modified => time(e.modified),
+                Sort::Size => u64::from(e.kind != Kind::Folder) << 63 | e.size.min((1 << 63) - 1),
+                Sort::Name | Sort::Location => 0,
+            }
+        };
         let compare = |a: &Hit, b: &Hit| -> Ordering {
+            let quick = a.rank.cmp(&b.rank).then(a.key.cmp(&b.key));
+            let quick = if self.descending {
+                quick.reverse()
+            } else {
+                quick
+            };
+            if quick != Ordering::Equal {
+                return quick;
+            }
             let (ad, ae) = snapshot.resolve(*a);
             let (bd, be) = snapshot.resolve(*b);
             let order = match self.sort {
@@ -249,7 +268,7 @@ impl Query {
             };
             order
                 .then_with(|| ad.folded(ae).cmp(bd.folded(be)))
-                .then_with(|| ad.path.cmp(&bd.path))
+                .then_with(|| ad.path.as_os_str().cmp(bd.path.as_os_str()))
                 .then_with(|| ad.name(ae).cmp(bd.name(be)))
         };
         // Every pair of adjacent bytes in a required name term must occur in
@@ -265,6 +284,24 @@ impl Query {
             let [a, b] = crate::index::pairs(f.needle());
             need[0] |= a;
             need[1] |= b;
+        }
+        // A match for an extension ends in a dot and that extension, so a
+        // folder holds the pairs of one of them, and at least those all share.
+        for term in &terms {
+            if let Field::Extension(alternatives) = &term.field
+                && !term.negate
+            {
+                let mut common = [u64::MAX; 2];
+                for ext in alternatives {
+                    let [a, b] = crate::index::pairs(format!(".{ext}").as_bytes());
+                    common[0] &= a;
+                    common[1] &= b;
+                }
+                if !alternatives.is_empty() {
+                    need[0] |= common[0];
+                    need[1] |= common[1];
+                }
+            }
         }
         let limit = self.limit;
         // A prefix of k results is sufficient. After every batch discard
@@ -363,7 +400,8 @@ impl Query {
                     let hit = Hit {
                         dir: di as u32,
                         entry: ei as u32,
-                        rank,
+                        rank: if self.sort == Sort::Best { rank } else { 0 },
+                        key: key_of(e),
                     };
                     if cutoff
                         .as_ref()

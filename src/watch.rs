@@ -18,7 +18,7 @@ const MOST: usize = 4096;
 mod system {
     use super::{Change, MOST};
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         ffi::{CString, OsStr, c_char, c_int, c_ulong},
         fs::File,
         io::Read,
@@ -26,7 +26,7 @@ mod system {
             fd::{AsRawFd, FromRawFd},
             unix::ffi::OsStrExt,
         },
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
         time::Duration,
     };
@@ -41,6 +41,7 @@ mod system {
     unsafe extern "C" {
         fn inotify_init1(flags: c_int) -> c_int;
         fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+        fn inotify_rm_watch(fd: c_int, watch: c_int) -> c_int;
         fn poll(fds: *mut Poll, count: c_ulong, timeout: c_int) -> c_int;
     }
 
@@ -48,6 +49,9 @@ mod system {
     // out or in, was created or deleted, and the folder itself was deleted
     // or moved.
     const NAMED: u32 = 0x40 | 0x80 | 0x100;
+    // The filesystem beneath a watched folder was unmounted: what is listed
+    // there now is another folder.
+    const UNMOUNT: u32 = 0x2000;
     const WATCHED: u32 = 0x2 | 0x4 | 0x200 | 0x400 | 0x800 | NAMED;
     const MOVED: u32 = 0x800;
     const OVERFLOW: u32 = 0x4000;
@@ -61,9 +65,51 @@ mod system {
 
     pub struct Watcher {
         kernel: File,
-        // The folder behind each watch. The kernel forgets a deleted folder
-        // by itself and says so.
-        paths: Mutex<HashMap<c_int, Arc<Path>>>,
+        // The folder behind each watch, and the watch on each folder. The
+        // kernel forgets a deleted folder by itself and says so, but keeps
+        // watching one moved away.
+        paths: Mutex<Watches>,
+        // The mount table, which marks itself when something is mounted or
+        // unmounted, and the mount points it listed last.
+        mounts: Option<(File, HashSet<PathBuf>)>,
+    }
+
+    #[derive(Default)]
+    struct Watches {
+        paths: HashMap<c_int, Arc<Path>>,
+        watches: HashMap<Arc<Path>, c_int>,
+    }
+
+    // Every mount point the table lists, from the fifth field of each line,
+    // where a space, tab, newline or backslash is written in octal.
+    fn mounted(table: &mut File) -> HashSet<PathBuf> {
+        use std::io::Seek;
+        let mut text = Vec::new();
+        if table.rewind().is_err() || table.read_to_end(&mut text).is_err() {
+            return HashSet::new();
+        }
+        text.split(|&b| b == b'\n')
+            .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+            .map(|field| {
+                let mut out = Vec::with_capacity(field.len());
+                let mut i = 0;
+                while i < field.len() {
+                    match field.get(i..i + 4) {
+                        Some([b'\\', a, b, c])
+                            if [a, b, c].iter().all(|d| (b'0'..=b'7').contains(d)) =>
+                        {
+                            out.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                            i += 4;
+                        }
+                        _ => {
+                            out.push(field[i]);
+                            i += 1;
+                        }
+                    }
+                }
+                PathBuf::from(OsStr::from_bytes(&out))
+            })
+            .collect()
     }
 
     impl Watcher {
@@ -73,6 +119,10 @@ mod system {
             (fd >= 0).then(|| Self {
                 kernel: unsafe { File::from_raw_fd(fd) },
                 paths: Mutex::default(),
+                mounts: File::open("/proc/self/mountinfo").ok().map(|mut table| {
+                    let points = mounted(&mut table);
+                    (table, points)
+                }),
             })
         }
 
@@ -86,21 +136,55 @@ mod system {
                 inotify_add_watch(self.kernel.as_raw_fd(), name.as_ptr(), WATCHED | ONLY)
             };
             if watch >= 0 {
-                self.paths.lock().unwrap().insert(watch, path.clone());
+                let mut all = self.paths.lock().unwrap();
+                // The same folder under a new name keeps its watch.
+                if let Some(was) = all.paths.insert(watch, path.clone()) {
+                    all.watches.remove(&was);
+                }
+                all.watches.insert(path.clone(), watch);
             }
             watch >= 0
         }
 
+        /// Stop watching a folder that has left the index.
+        pub fn unwatch(&self, path: &Path) {
+            let mut all = self.paths.lock().unwrap();
+            if let Some(watch) = all.watches.remove(path) {
+                all.paths.remove(&watch);
+                // A descriptor this watcher was given. A stale one is refused.
+                unsafe { inotify_rm_watch(self.kernel.as_raw_fd(), watch) };
+            }
+        }
+
         /// Wait up to `timeout` for reports and pass on those that came.
         pub fn changes(&mut self, timeout: Duration, mut each: impl FnMut(Change)) {
-            let mut ready = Poll {
-                fd: self.kernel.as_raw_fd(),
-                events: 1,
-                returned: 0,
-            };
-            // One valid descriptor entry, for the stated number of milliseconds.
-            unsafe { poll(&mut ready, 1, timeout.as_millis() as c_int) };
-            let paths = self.paths.get_mut().unwrap();
+            let mut ready = [
+                Poll {
+                    fd: self.kernel.as_raw_fd(),
+                    events: 1,
+                    returned: 0,
+                },
+                Poll {
+                    fd: self.mounts.as_ref().map_or(-1, |m| m.0.as_raw_fd()),
+                    events: 2,
+                    returned: 0,
+                },
+            ];
+            // Two descriptor entries, a negative one ignored, for the stated
+            // number of milliseconds.
+            unsafe { poll(ready.as_mut_ptr(), 2, timeout.as_millis() as c_int) };
+            // A folder something was mounted on or unmounted from now lists
+            // another filesystem. A mount sends no other report.
+            if ready[1].returned != 0
+                && let Some((table, before)) = &mut self.mounts
+            {
+                let now = mounted(table);
+                for point in now.symmetric_difference(before) {
+                    each(Change::At(point.clone(), true));
+                }
+                *before = now;
+            }
+            let all = self.paths.get_mut().unwrap();
             let mut buffer = [0_u8; 1 << 16];
             let mut seen = 0;
             // Reading ends with an error once the kernel has nothing queued.
@@ -122,15 +206,21 @@ mod system {
                     if mask & OVERFLOW != 0 {
                         each(Change::Lost);
                     } else if mask & IGNORED != 0 {
-                        paths.remove(&watch);
-                    } else if let Some(folder) = paths.get(&watch) {
+                        // The kernel let a watch go that was not given up
+                        // here: its folder was deleted or unmounted. Whatever
+                        // stands at that path now needs reading and watching.
+                        if let Some(was) = all.paths.remove(&watch) {
+                            all.watches.remove(&was);
+                            each(Change::At(was.to_path_buf(), true));
+                        }
+                    } else if let Some(folder) = all.paths.get(&watch) {
                         // A report without a name is about the folder itself.
                         let name = name.split(|&b| b == 0).next().unwrap_or_default();
                         let path = match name {
                             [] => folder.to_path_buf(),
                             _ => folder.join(OsStr::from_bytes(name)),
                         };
-                        each(Change::At(path, mask & (NAMED | MOVED) != 0));
+                        each(Change::At(path, mask & (NAMED | MOVED | UNMOUNT) != 0));
                     }
                 }
             }

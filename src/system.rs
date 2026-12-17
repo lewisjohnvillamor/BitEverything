@@ -220,21 +220,38 @@ pub fn device(path: &Path) -> Option<u64> {
 /// server may answer from a cache, so those are always read again. None
 /// for what a kernel makes up as it is asked, such as /proc, which is not
 /// for indexing at all.
+// The mount a folder lies on, from the system's mount table.
 #[cfg(target_os = "linux")]
-pub fn dated(path: &Path) -> Option<bool> {
-    let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") else {
-        return Some(false);
-    };
-    let mut best = (0, "");
+struct Mount {
+    kind: String,
+    source: String,
+}
+
+// Found by the folder's device number, which links cannot mislead, and
+// otherwise by the longest mount point its real path lies under.
+#[cfg(target_os = "linux")]
+fn mount(path: &Path) -> Option<Mount> {
+    use std::os::unix::fs::MetadataExt;
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let dev = std::fs::metadata(path).ok().map(|m| m.dev());
+    let device = dev.map(|d| {
+        let major = (d >> 8 & 0xfff) | (d >> 32 & !0xfff);
+        let minor = (d & 0xff) | (d >> 12 & !0xff);
+        format!("{major}:{minor}")
+    });
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut best: Option<(bool, usize, Mount)> = None;
     for line in mounts.lines() {
         let Some((head, tail)) = line.split_once(" - ") else {
             continue;
         };
-        let (Some(point), Some(kind)) = (head.split(' ').nth(4), tail.split(' ').next()) else {
+        let head: Vec<_> = head.split(' ').collect();
+        let mut tail = tail.split(' ');
+        let (Some(id), Some(point), Some(kind)) = (head.get(2), head.get(4), tail.next()) else {
             continue;
         };
         // The kernel writes space, tab, newline and backslash as octal.
-        let mut point = point.to_owned();
+        let mut point = point.to_string();
         for (code, plain) in [
             ("\\040", " "),
             ("\\011", "\t"),
@@ -243,12 +260,31 @@ pub fn dated(path: &Path) -> Option<bool> {
         ] {
             point = point.replace(code, plain);
         }
+        let same = device.as_deref() == Some(*id);
+        if !same && !real.starts_with(&point) {
+            continue;
+        }
         // A later line for the same place is mounted on top of an earlier one.
-        if path.starts_with(&point) && point.len() >= best.0 {
-            best = (point.len(), kind);
+        let rank = (same, point.len());
+        if best.as_ref().is_none_or(|b| (b.0, b.1) <= rank) {
+            let source = tail.next().unwrap_or_default().to_owned();
+            best = Some((
+                same,
+                point.len(),
+                Mount {
+                    kind: kind.to_owned(),
+                    source,
+                },
+            ));
         }
     }
-    match best.1 {
+    best.map(|b| b.2)
+}
+
+#[cfg(target_os = "linux")]
+pub fn dated(path: &Path) -> Option<bool> {
+    let kind = mount(path).map(|m| m.kind);
+    match kind.as_deref().unwrap_or_default() {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "zfs" | "f2fs" | "bcachefs" | "ntfs3"
         | "tmpfs" | "overlay" => Some(true),
         "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "tracefs" | "debugfs"
@@ -310,10 +346,39 @@ pub fn spindle(path: &Path) -> Option<u64> {
         hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
         os::unix::fs::MetadataExt,
     };
-    let dev = std::fs::metadata(path).ok()?.dev();
-    let major = (dev >> 8 & 0xfff) | (dev >> 32 & !0xfff);
-    let minor = (dev & 0xff) | (dev >> 12 & !0xff);
-    let node = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    let mut dev = std::fs::metadata(path).ok()?.dev();
+    let split = |dev: u64| {
+        (
+            (dev >> 8 & 0xfff) | (dev >> 32 & !0xfff),
+            (dev & 0xff) | (dev >> 12 & !0xff),
+        )
+    };
+    // Btrfs and overlays give folders a device of their own that no disk
+    // backs. The device the mount came from does.
+    if split(dev).0 == 0 {
+        use std::os::unix::fs::FileTypeExt;
+        let source = mount(path)?.source;
+        let meta = std::fs::metadata(&source).ok()?;
+        if !meta.file_type().is_block_device() {
+            return None;
+        }
+        dev = meta.rdev();
+    }
+    let (major, minor) = split(dev);
+    let mut node = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    // A mapped device (LVM, encryption) sits on others. Follow the first
+    // down to a disk.
+    for _ in 0..8 {
+        let Some(below) = std::fs::read_dir(node.join("slaves"))
+            .ok()
+            .and_then(|mut d| d.next())
+            .and_then(|e| e.ok())
+            .and_then(|e| std::fs::canonicalize(e.path()).ok())
+        else {
+            break;
+        };
+        node = below;
+    }
     let disk = if node.join("partition").exists() {
         node.parent()?
     } else {
@@ -371,4 +436,22 @@ pub fn spindle(path: &Path) -> Option<u64> {
 #[cfg(not(any(target_os = "linux", windows)))]
 pub fn spindle(_: &Path) -> Option<u64> {
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::Path;
+
+    // The kernel's own folders are left out however they are reached.
+    #[test]
+    fn made_up_folders_are_known_through_links() {
+        assert_eq!(super::dated(Path::new("/proc/1")), None);
+        let place = std::env::temp_dir().join(format!("bit-dated-{}", std::process::id()));
+        let _ = std::fs::remove_file(&place);
+        std::os::unix::fs::symlink("/proc", &place).unwrap();
+        let through = super::dated(&place.join("1"));
+        std::fs::remove_file(&place).unwrap();
+        assert_eq!(through, None);
+        assert!(super::dated(Path::new("/")).is_some());
+    }
 }

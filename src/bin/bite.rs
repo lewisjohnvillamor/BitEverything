@@ -117,6 +117,7 @@ fn settings() -> Settings {
             hidden: false,
             excluded: vec![],
         })
+        .spelled()
 }
 
 // The saved index, and when it was last written.
