@@ -1,6 +1,6 @@
 # Microsoft Store listing (en-US)
 
-Paste into Partner Center, Store listings. Screenshots: docs/desktop.png, docs/dark.png and docs/quick.png (at least 1366 × 768 recommended; retake at that size).
+Paste into Partner Center, Store listings. Screenshots: run the *Store screenshots* workflow (.github/workflows/screenshots.yml); it captures the app on Windows at 1600 × 900 in light and dark, ready to upload in numbered order.
 
 **Product name:** BitEverything
 
