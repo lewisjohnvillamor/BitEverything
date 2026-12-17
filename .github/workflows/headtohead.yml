@@ -27,3 +27,4 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           BIT_FILES: ${{ inputs.files }}
           BIT_MODE: ${{ inputs.mode }}
+          BIT_TRACE: ${{ inputs.mode == 'volumes' && '1' || '' }}

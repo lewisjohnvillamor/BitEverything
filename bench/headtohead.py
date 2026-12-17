@@ -120,6 +120,8 @@ class Bit:
         self.proc.stdin.close()
         _, err = self.proc.communicate(timeout=120)
         for line in err.splitlines():
+            if line.startswith(("[", "settled")) and os.environ.get("BIT_TRACE"):
+                print("   ", line)
             if line.startswith("saved index shown after"):
                 self.loaded = float(line.split()[4]) / 1000
 

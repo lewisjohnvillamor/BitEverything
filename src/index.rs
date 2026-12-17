@@ -695,6 +695,19 @@ const TICK: Duration = Duration::from_millis(500);
 const PROGRESS: Duration = Duration::from_millis(400);
 // Longer than Windows keeps a changed file record in memory before writing it.
 const LAG: Duration = Duration::from_secs(300);
+/// With `BIT_TRACE` set, a line on standard error at each step of a scan,
+/// timed from the first. For finding where a slow index spends its time.
+pub fn trace(what: impl FnOnce() -> String) {
+    static START: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    if let Some(start) = START.get_or_init(|| {
+        std::env::var_os("BIT_TRACE")
+            .filter(|v| !v.is_empty())
+            .map(|_| Instant::now())
+    }) {
+        eprintln!("[{:7.2} s] {}", start.elapsed().as_secs_f64(), what());
+    }
+}
+
 const PATIENCE: Duration = Duration::from_secs(3);
 // How often an idle index looks whether its locations are where they were.
 const LOOK: Duration = Duration::from_secs(5);
@@ -1214,18 +1227,35 @@ impl Shard<'_> {
         // The table on disk lags what the system still holds in memory. The
         // journal has those changes, so it is replayed from before they
         // could have been written out, as measured before the read begins.
+        let began = Instant::now();
         let lag = self
             .journal
             .and_then(|(id, next)| Some((id, volume.since(id, LAG).ok()?.min(next))));
+        trace(|| {
+            format!(
+                "journal position found in {:.2} s: {lag:?} of {:?}",
+                began.elapsed().as_secs_f64(),
+                self.journal
+            )
+        });
         let mut read = false;
         for root in self.roots {
             let wanted = whole == root.parent().is_none() && self.settings.allows(root);
+            let began = Instant::now();
             let Some((dirs, skipped)) = wanted
                 .then(|| volume.survey(root, self.settings, self.stop, self.threads))
                 .flatten()
             else {
                 continue;
             };
+            trace(|| {
+                let took = began.elapsed().as_secs_f64();
+                format!(
+                    "{} read from the file table in {took:.2} s, {} folders",
+                    root.display(),
+                    dirs.len()
+                )
+            });
             self.tree.remove(root);
             self.tree.skipped += skipped;
             self.tree.dirs.adopt(crate::folders::build(dirs));
@@ -1262,6 +1292,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
 ) {
     let mut volume = Volume::open(&roots[0]);
     let journal = volume.as_ref().and_then(Volume::journal);
+    trace(|| {
+        let table = volume.is_some();
+        format!("{roots:?}: {threads} threads, file table {table}, journal {journal:?}")
+    });
     // A change journal reports every change on its volume in order and
     // cannot overflow, so it replaces the watcher wherever one can be read.
     let watcher = if journal.is_none() {
@@ -1455,6 +1489,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         let scanning = working && !s.settled;
         let busy = working || sweeping || s.verified < s.order.len();
         if !working {
+            if !s.settled {
+                let count = s.tree.dirs.len();
+                trace(|| format!("{roots:?}: settled with {count} folders"));
+            }
             s.settled = true;
             tabled = 2;
             // Names are right from here. Whoever shares this disk need not
@@ -1554,6 +1592,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                     break true;
                 }
             };
+            if catching {
+                let (dirty, records) = (dirty.len(), from - s.journal.map_or(from, |j| j.1));
+                trace(|| {
+                    format!(
+                        "{roots:?}: caught up {records} bytes of journal, {dirty} folders to list again"
+                    )
+                });
+            }
             catching = false;
             if read {
                 s.journal = Some((id, from));
@@ -1692,6 +1738,7 @@ pub fn run(
     // A location inside another is already covered by it. Listed twice, its
     // folders would be read twice and found twice.
     // A folder is known by one spelling, so it cannot be held twice.
+    trace(|| "started".into());
     settings = settings.spelled();
     let mut roots = std::mem::take(&mut settings.roots);
     roots.sort();
@@ -1738,6 +1785,7 @@ pub fn run(
     // One worker per filesystem: separate disks are read side by side and a
     // slow or sleeping drive never holds up another.
     let mut groups: Vec<Group> = vec![];
+    trace(|| format!("disks known: {places:?}"));
     for (root, (device, spindle)) in settings.roots.iter().zip(places) {
         match groups
             .iter_mut()
