@@ -4,7 +4,7 @@
 
 Fills the user's Documents, Pictures, Downloads, Music and Videos with a
 plausible set of files, points the app at them, and captures its window at
-exactly 1366 x 768 in light and dark, searching and in Settings. Uses only
+exactly 1600 x 900 in light and dark, searching and in Settings. Uses only
 the standard library, so it runs on a fresh Windows runner. Run it on a
 machine you do not mind it writing files on and changing the display of.
 """
@@ -41,7 +41,8 @@ user32.PrintWindow.argtypes = [H, P, c.c_uint]
 dwm.DwmGetWindowAttribute.argtypes = [H, c.c_uint, P, c.c_uint]
 # Coordinates in pixels, whatever the display's scaling.
 user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
-WIDTH, HEIGHT = 1366, 768
+# 16:9 and above the Store's 1366 x 768 minimum, with room for every row.
+WIDTH, HEIGHT = 1600, 900
 HOME = Path(os.environ["USERPROFILE"])
 
 
@@ -313,6 +314,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     display(1920, 1080)
     roots = files()
+    # The first window on a fresh machine can come up before its renderer
+    # draws anything. One launch, uncounted, takes that.
+    session(exe, out, roots, "Light", [])
 
     def settings(hwnd):
         click(*client(hwnd, 28, -27))
