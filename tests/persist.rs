@@ -919,3 +919,46 @@ fn an_unplugged_mount_point_survives_a_logged_save() {
     );
     assert!(dormant > 0, "what was set aside was lost");
 }
+
+// The same, with the location's own listing changed after the last whole
+// copy, so that what was saved of it is in the log alone.
+#[test]
+fn a_location_logged_since_the_copy_is_kept_when_unplugged() {
+    let tmp = Temp::new("mount-logged");
+    let root = tmp.0.join("root");
+    let parked = tmp.0.join("parked");
+    let big = tmp.0.join("big");
+    let cache = tmp.0.join("cache/index.bin");
+    fs::create_dir_all(root.join("old")).unwrap();
+    fs::write(root.join("old/ghost.txt"), b"1").unwrap();
+    for i in 0..300 {
+        let d = big.join(format!("folder-number-{i:04}"));
+        fs::create_dir_all(&d).unwrap();
+        for j in 0..5 {
+            fs::write(d.join(format!("some-file-name-{j}.txt")), b"x").unwrap();
+        }
+    }
+    settle();
+    let mut config = settings(&root);
+    config.roots.push(big.clone());
+    let e = Engine::start(&config, &cache);
+    e.until(|s| !s.scanning);
+    saved(&cache, None);
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(root.join("new.txt"), b"2").unwrap();
+    e.until(|s| has(s, "new.txt"));
+    std::thread::sleep(Duration::from_secs(1));
+    e.finish();
+    let log = biteverything::store::log_path(&cache);
+    assert!(log.exists(), "the change went to the log");
+    fs::rename(&root, &parked).unwrap();
+    fs::create_dir(&root).unwrap();
+    let e = Engine::start(&config, &cache);
+    let first = e.next();
+    let shown = has(&first, "ghost.txt");
+    let dormant = first.dormant();
+    e.until(|s| !s.scanning);
+    e.finish();
+    assert!(!shown, "a folder of the unplugged location is searchable");
+    assert!(dormant > 0, "what was saved of the location was lost");
+}

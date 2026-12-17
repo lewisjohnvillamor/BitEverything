@@ -1334,28 +1334,41 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // saved beside that folder, so two listings share its path. Keep the
     // one the disk has now. Only one of them can hold anything, and what
     // lies beneath belongs to that one.
-    let mut saved = saved.into_iter();
-    let (mut saved, extra): (Run, Vec<Run>) = (saved.next().unwrap_or_default(), saved.collect());
+    let mut runs = saved;
+    if runs.is_empty() {
+        runs.push(Run::default());
+    }
     let mut aside: Vec<&PathBuf> = vec![];
     for root in roots {
-        let copies = saved.copies(root);
+        // The copies still standing in each run: the saved copy, and the
+        // changes logged after it.
+        let copies: Vec<(usize, usize)> = runs
+            .iter()
+            .enumerate()
+            .flat_map(|(r, run)| {
+                let live = run.copies(root).into_iter().filter(|&o| !run.dead(o));
+                live.map(move |o| (r, o))
+            })
+            .collect();
         if copies.len() < 2 {
             continue;
         }
         let now = system::stamp(root).map(|s| s.id);
+        let newest = copies.iter().map(|c| c.0).max().unwrap_or(0);
         let keep = copies
             .iter()
             .copied()
-            .find(|&o| Some(saved.id_at(o)) == now)
+            .find(|&(r, o)| Some(runs[r].id_at(o)) == now)
+            .or_else(|| copies.iter().copied().find(|c| c.0 == newest))
             .unwrap_or(copies[0]);
-        if saved.entries_at(keep) == 0 {
+        if runs[keep.0].entries_at(keep.1) == 0 {
             aside.push(root);
         }
-        for &o in copies.iter().filter(|&&o| o != keep) {
-            if saved.entries_at(o) > 0 {
-                s.dormant.insert(Arc::new(saved.directory(o)));
+        for &(r, o) in copies.iter().filter(|&&c| c != keep) {
+            if runs[r].entries_at(o) > 0 {
+                s.dormant.insert(Arc::new(runs[r].directory(o)));
             }
-            saved.remove_at(o);
+            runs[r].remove_at(o);
         }
     }
 
@@ -1365,7 +1378,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     let absent: Vec<_> = roots
         .iter()
         .filter(|root| {
-            let was = saved.find_path(root).map(|o| saved.id_at(o));
+            // The newest copy saved, wherever it was logged.
+            let was = runs
+                .iter()
+                .rev()
+                .find_map(|run| run.find_path(root).map(|o| run.id_at(o)));
             let empty = || fs::read_dir(root).is_ok_and(|mut list| list.next().is_none());
             match (system::stamp(root), was) {
                 (None, _) => true,
@@ -1379,10 +1396,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         .filter(|c| absent.contains(&&c.root))
         .cloned()
         .collect();
-    s.tree.dirs = Folders::from_runs(
-        std::iter::once(saved).chain(extra).collect(),
-        s.journal.is_some(),
-    );
+    s.tree.dirs = Folders::from_runs(runs, s.journal.is_some());
     for root in &absent {
         let away = s.tree.dirs.split_off(root);
         // A second copy of the location already set aside is the one kept.

@@ -203,19 +203,34 @@ fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool)
         let wide_text = *wide.get_or_insert_with(|| pending.starts_with(&[0xff, 0xfe]));
         let mut text = std::mem::take(&mut carry);
         if wide_text {
-            let whole = pending.len() / 2 * 2;
+            let mut whole = pending.len() / 2 * 2;
+            // The first half of a pair waits for the second.
+            if whole >= 2
+                && (0xd800..0xdc00).contains(&u16::from_le_bytes([
+                    pending[whole - 2],
+                    pending[whole - 1],
+                ]))
+            {
+                whole -= 2;
+            }
             let units = pending[..whole]
                 .chunks_exact(2)
                 .map(|u| u16::from_le_bytes([u[0], u[1]]));
             text.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')));
             pending.drain(..whole);
         } else {
-            // Up to the last whole character; what is not UTF-8 at all, as
-            // in a binary file, is passed over.
-            let whole = match std::str::from_utf8(&pending) {
-                Ok(_) => pending.len(),
-                Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                Err(_) => pending.len(),
+            // Up to the last whole character, which may be cut off however
+            // the bytes before it read. What is not UTF-8 at all, as in a
+            // binary file, is passed over.
+            let len = pending.len();
+            let lead = (len.saturating_sub(3)..len)
+                .rev()
+                .find(|&i| pending[i] & 0xc0 != 0x80);
+            let whole = match lead.map(|i| (i, pending[i])) {
+                Some((i, 0xc0..=0xdf)) if len - i < 2 => i,
+                Some((i, 0xe0..=0xef)) if len - i < 3 => i,
+                Some((i, 0xf0..=0xf7)) if len - i < 4 => i,
+                _ => len,
             };
             text.push_str(&String::from_utf8_lossy(&pending[..whole]));
             pending.drain(..whole);

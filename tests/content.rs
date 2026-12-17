@@ -292,6 +292,18 @@ fn accented_and_other_letters_are_found_in_any_case() {
     let mut long = vec![b'x'; (1 << 16) - 3];
     long.extend_from_slice("ÉTÉ".as_bytes());
     fs::write(r.join("long.log"), long).unwrap();
+    // The same, after a byte that is not UTF-8.
+    let mut mixed = vec![b'x'; (1 << 16) - 1];
+    mixed[10] = 0xff;
+    mixed.extend_from_slice("éx".as_bytes());
+    fs::write(r.join("mixed.log"), mixed).unwrap();
+    // A pair of UTF-16 units cut in two by the end of a piece.
+    let pair: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("a".repeat(32766).encode_utf16().flat_map(u16::to_le_bytes))
+        .chain("😀É".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(r.join("pair.txt"), pair).unwrap();
     fs::write(r.join("other.txt"), "ete without accents".as_bytes()).unwrap();
     let d = snap(
         &r,
@@ -301,6 +313,8 @@ fn accented_and_other_letters_are_found_in_any_case() {
             "wide.txt",
             "binary.dat",
             "long.log",
+            "mixed.log",
+            "pair.txt",
             "other.txt",
         ],
     );
@@ -313,4 +327,6 @@ fn accented_and_other_letters_are_found_in_any_case() {
     assert_eq!(found(&d, "content:straße"), ["wide.txt"]);
     assert_eq!(found(&d, "content:ÜNÏCODE"), ["wide.txt"]);
     assert!(found(&d, "content:élan").is_empty());
+    assert_eq!(found(&d, "content:Éx"), ["mixed.log"]);
+    assert_eq!(found(&d, "content:😀é"), ["pair.txt"]);
 }

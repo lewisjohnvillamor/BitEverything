@@ -344,6 +344,8 @@ enum Sealed {
 struct Layout {
     at: [(usize, usize); 7],
     fresh: Box<[AtomicU64]>,
+    // A check over its arrays, for a file kept for later launches.
+    sum: u64,
 }
 
 /// Tests that set where runs go take turns: the place is the process's.
@@ -365,9 +367,10 @@ pub fn spilling() -> bool {
 }
 
 // What a kept map file ends with: a mark, its layout's version, the copy
-// it maps, how many blocks, and where their table is.
+// it maps, how many blocks, and where their table is. The table gives each
+// block's seven arrays and a check over them.
 const KEPT: u64 = u64::from_le_bytes(*b"BitEvMap");
-const KEPT_VERSION: u64 = 1;
+const KEPT_VERSION: u64 = 2;
 
 /// The run a kept map file holds, if it maps the copy `generation` and is
 /// sound. Every name is checked to be text before any is used.
@@ -389,7 +392,7 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
         return None;
     }
     let (count, table) = (usize::try_from(t[3]).ok()?, usize::try_from(t[4]).ok()?);
-    let table = words(table, count.checked_mul(14)?)?;
+    let table = words(table, count.checked_mul(15)?)?;
     let end = usize::try_from(t[4]).ok()?;
     let mut layouts = Vec::with_capacity(count);
     for b in 0..count {
@@ -397,8 +400,8 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
         // Each array whole before the table, on a boundary its items allow.
         for (k, size) in [1, 4, 4, 16, 1, 8, 8].into_iter().enumerate() {
             let (place, len) = (
-                table[b * 14 + k * 2] as usize,
-                table[b * 14 + k * 2 + 1] as usize,
+                table[b * 15 + k * 2] as usize,
+                table[b * 15 + k * 2 + 1] as usize,
             );
             if place % size.min(8) != 0 || place.checked_add(len.checked_mul(size)?)? > end {
                 return None;
@@ -412,11 +415,14 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
         let fresh = (0..folders.div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
-        layouts.push(Layout { at, fresh });
+        let sum = table[b * 15 + 14];
+        layouts.push(Layout { at, fresh, sum });
     }
+    // Damage anywhere in a block, which the checks below could miss, shows
+    // as a check that no longer matches.
     let sound = crate::system::spread(&layouts, crate::system::cores(), |l| {
         let (n, len) = l.at[4];
-        std::str::from_utf8(&bytes[n..n + len]).is_ok()
+        digest(l.at, bytes) == l.sum && std::str::from_utf8(&bytes[n..n + len]).is_ok()
     });
     if sound.contains(&false) {
         return None;
@@ -436,6 +442,23 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
     Some(Run::new(blocks))
 }
 
+// The bytes of a block's seven arrays, by where each starts and how many
+// items it holds, checked as one.
+fn digest(at: [(usize, usize); 7], bytes: &[u8]) -> u64 {
+    let sizes = [1, 4, 4, 16, 1, 8, 8];
+    combine(
+        at.iter()
+            .zip(sizes)
+            .map(|(&(place, len), size)| &bytes[place..place + len * size]),
+    )
+}
+
+fn combine<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
+    parts.fold(0, |state, part| {
+        crate::store::sum(part).rotate_left(17) ^ state.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    })
+}
+
 // Blocks a run holds in memory before it goes to a file. Small runs, such
 // as the latest changes, stay in memory.
 const SPILL_AFTER: usize = 32;
@@ -451,6 +474,24 @@ impl Block {
             (spill.put(&self.ids)?, self.ids.len()),
             (spill.put(&self.stamps)?, self.stamps.len()),
         ])
+    }
+
+    // The check `digest` takes over the same arrays once written.
+    fn digest(&self) -> u64 {
+        fn raw<T>(items: &[T]) -> &[u8] {
+            // Plain data, as it is written to the file.
+            unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, size_of_val(items)) }
+        }
+        let parts = [
+            raw(&self.paths),
+            raw(&self.restarts),
+            raw(&self.first),
+            raw(&self.entries),
+            self.names.as_bytes(),
+            raw(&self.ids),
+            raw(&self.stamps),
+        ];
+        combine(parts.into_iter())
     }
 
     fn mapped(map: &Arc<Map>, layout: Layout) -> Block {
@@ -605,7 +646,12 @@ impl Builder {
                 .iter()
                 .map(|w| AtomicU64::new(w.load(Relaxed)))
                 .collect();
-            *sealed = Sealed::Spilled(Layout { at, fresh });
+            let sum = if self.kept.is_some() {
+                block.digest()
+            } else {
+                0
+            };
+            *sealed = Sealed::Spilled(Layout { at, fresh, sum });
         }
     }
 
@@ -624,6 +670,7 @@ impl Builder {
                     for (at, len) in l.at {
                         table.extend([at as u64, len as u64]);
                     }
+                    table.push(l.sum);
                 }
             }
             let written = spill.put(&table).and_then(|at| {

@@ -291,16 +291,18 @@ impl Spill {
         if self.failed {
             self.unkeep();
         }
-        if let Some((tmp, path)) = self.kept.take() {
-            let (file, _) = self.file.into_parts();
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &path)?;
-            return Map::open(&path);
-        }
         // Only what reached the file is mapped. Anything still buffered
         // belongs to a block that failed to go in, and is left out.
         let (mut file, _) = self.file.into_parts();
+        // The kept name is taken while the file stays open, and it is mapped
+        // from this handle whatever lies under that name by then. Where the
+        // name cannot be had, as on Windows while an older map file is still
+        // mapped, this one is used under its own name and given up after.
+        if let Some((tmp, path)) = self.kept.take()
+            && !(file.sync_all().is_ok() && fs::rename(&tmp, &path).is_ok())
+        {
+            self.temporary = Some(tmp);
+        }
         let len = self.good;
         // Linux and macOS read a mapping from the same cache the writes
         // went to. Windows is asked to make sure.

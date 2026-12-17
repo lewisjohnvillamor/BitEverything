@@ -76,7 +76,7 @@ fn fold(a: u64, b: u64) -> u64 {
     wide as u64 ^ (wide >> 64) as u64
 }
 
-fn sum(bytes: &[u8]) -> u64 {
+pub(crate) fn sum(bytes: &[u8]) -> u64 {
     const A: u64 = 0x9e37_79b9_7f4a_7c15;
     const B: u64 = 0xd6e8_feb8_6659_fd93;
     let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -1573,6 +1573,14 @@ mod tests {
         let third = load(&file, false).unwrap();
         same(&third, &dirs);
         assert_eq!(fs::metadata(&map).unwrap().len(), size);
+        // Damaged inside, its end intact: every byte of what it maps counts.
+        drop(third);
+        for at in [bytes.len() / 5, bytes.len() / 3, bytes.len() / 2] {
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 0x40;
+            fs::write(&map, &flipped).unwrap();
+            same(&load(&file, false).unwrap(), &dirs);
+        }
         // A map of another copy is not used.
         let mut ledger = Ledger::default();
         let mut snapshot = Snapshot::from_dirs(dirs[..10].iter().map(Directory::copy).collect());
