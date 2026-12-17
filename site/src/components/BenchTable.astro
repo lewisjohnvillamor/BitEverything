@@ -1,0 +1,29 @@
+---
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { BENCH_VERSION } from "@/data/facts";
+interface Props { label: string; rows: { metric: string; be: string; ev: string; note?: string }[]; caption?: string }
+const { label, rows, caption } = Astro.props;
+---
+<div class="overflow-hidden rounded-xl border bg-card">
+  <Table>
+    {caption && <TableCaption className="caption-bottom px-4 pb-4 text-left text-xs">{caption}</TableCaption>}
+    <TableHeader>
+      <TableRow className="bg-muted/50 hover:bg-muted/50">
+        <TableHead scope="col" className="h-11 px-4 font-semibold whitespace-normal text-foreground">{label}</TableHead>
+        <TableHead scope="col" className="h-11 px-4 text-right font-semibold text-brand">BitEverything</TableHead>
+        <TableHead scope="col" className="h-11 px-4 text-right font-semibold whitespace-normal text-foreground">{BENCH_VERSION}</TableHead>
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+      {rows.map((r) => (
+        <TableRow>
+          <TableHead scope="row" className="px-4 py-3 font-normal whitespace-normal text-muted-foreground">
+            {r.metric}{r.note && <span class="block text-xs">{r.note}</span>}
+          </TableHead>
+          <TableCell className="px-4 py-3 text-right font-semibold tabular-nums">{r.be}</TableCell>
+          <TableCell className="px-4 py-3 text-right tabular-nums text-muted-foreground">{r.ev}</TableCell>
+        </TableRow>
+      ))}
+    </TableBody>
+  </Table>
+</div>

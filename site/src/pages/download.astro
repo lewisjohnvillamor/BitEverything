@@ -1,0 +1,107 @@
+---
+import Base from "@/layouts/Base.astro";
+import PageHeader from "@/components/PageHeader.astro";
+import Shot from "@/components/Shot.astro";
+import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Download, ShieldAlert, Code2 } from "lucide-react";
+import { APP_VERSION, DOWNLOAD_URL, DOWNLOADS_FROM_RELEASE, GITHUB_URL, SITE_URL } from "@/config";
+import { freeApp } from "@/lib/schema";
+import { SHOTS, screenshotUrls } from "@/data/shots";
+
+const screenshots = await screenshotUrls(SITE_URL);
+
+const platforms = [
+  {
+    os: "Windows 10 and 11",
+    items: [
+      { name: "Installer (.exe)", text: "Per-user setup that also installs the bite command.", href: DOWNLOAD_URL, cta: "Download installer" },
+      { name: "Portable (.zip)", text: "Extract anywhere and run BitEverything.exe. Nothing to install.", href: DOWNLOAD_URL, cta: "Download ZIP" },
+      { name: "Microsoft Store", text: "A Store package is on its way.", href: null, cta: "Coming soon" },
+    ],
+  },
+  {
+    os: "macOS",
+    items: [
+      { name: "Apple silicon", text: "For Macs with M-series chips.", href: DOWNLOAD_URL, cta: "Download for Apple silicon" },
+      { name: "Intel", text: "For Intel-based Macs.", href: DOWNLOAD_URL, cta: "Download for Intel" },
+    ],
+  },
+  {
+    os: "Linux",
+    items: [
+      { name: "Linux x64", text: "Debian package or tarball.", href: DOWNLOAD_URL, cta: "Download for Linux" },
+    ],
+  },
+];
+---
+<Base
+  title="Download BitEverything for Windows, macOS and Linux"
+  description={`Download BitEverything ${APP_VERSION}, the free file-name search app: Windows 10/11 installer or portable ZIP, macOS for Intel and Apple silicon, and Linux. No account needed.`}
+  path="/download/"
+  crumbs={[{ name: "Download", path: "/download/" }]}
+  jsonLd={[freeApp(screenshots)]}
+>
+  <PageHeader title="Download BitEverything" eyebrow={`Version ${APP_VERSION} · free · MIT`}>
+    {DOWNLOADS_FROM_RELEASE ? (
+      <>Pick your platform. Every download comes from the project's latest release on GitHub and includes the <code class="rounded bg-muted px-1.5 py-0.5 text-base">bite</code> command-line tool.</>
+    ) : (
+      <>Pick your platform. No release has been published on GitHub yet, so for now every button opens the project's Desktop builds on GitHub: open the latest successful run and download your platform under <strong>Artifacts</strong> (GitHub asks you to sign in, and you extract the outer archive first). Every build includes the <code class="rounded bg-muted px-1.5 py-0.5 text-base">bite</code> command-line tool.</>
+    )}
+  </PageHeader>
+
+  <div class="mx-auto max-w-6xl space-y-12 px-4 sm:px-6">
+    {platforms.map((p) => (
+      <section aria-labelledby={`os-${p.os.replace(/\W+/g, "-")}`}>
+        <h2 id={`os-${p.os.replace(/\W+/g, "-")}`} class="mb-4 text-2xl font-semibold tracking-tight">{p.os}</h2>
+        <div class="grid gap-4 md:grid-cols-3">
+          {p.items.map((it) => (
+            <Card className="shadow-none">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><h3>{it.name}</h3>{!it.href && <Badge variant="secondary">Soon</Badge>}</CardTitle>
+                <CardDescription>{it.text}</CardDescription>
+              </CardHeader>
+              <CardFooter className="mt-auto">
+                {it.href ? (
+                  <a href={it.href} class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90">
+                    <Download className="size-4" aria-hidden="true" /> {it.cta}
+                  </a>
+                ) : (
+                  <span aria-disabled="true" class="inline-flex h-10 w-full cursor-not-allowed items-center justify-center rounded-md border text-sm font-semibold text-muted-foreground">{it.cta}</span>
+                )}
+              </CardFooter>
+            </Card>
+          ))}
+        </div>
+      </section>
+    ))}
+
+    <Alert className="border-amber-500/40 bg-amber-50 text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+      <ShieldAlert className="size-4" aria-hidden="true" />
+      <AlertTitle><h2 class="font-semibold">Windows SmartScreen and macOS Gatekeeper</h2></AlertTitle>
+      <AlertDescription className="text-current/90">
+        <p>The Windows builds are not yet signed with a publisher certificate, so Microsoft Defender SmartScreen may say “Windows protected your PC”. Choose <strong>More info</strong>, check the name, then <strong>Run anyway</strong>. The Mac app is not notarized by Apple: Control-click it in Applications and choose <strong>Open</strong> the first time. You can always check the source or build it yourself from <a class="underline underline-offset-4" href={GITHUB_URL}>GitHub</a>.</p>
+      </AlertDescription>
+    </Alert>
+
+    <section aria-labelledby="req-title" class="grid gap-8 lg:grid-cols-2 lg:items-start">
+      <div>
+        <h2 id="req-title" class="text-2xl font-semibold tracking-tight">System requirements</h2>
+        <dl class="mt-5 divide-y rounded-xl border bg-card text-sm">
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Windows</dt><dd class="text-muted-foreground">Windows 10 or Windows 11, x64. Administrator rights are optional: with them the first index of a whole NTFS drive reads the file table directly; without them it walks the folders.</dd></div>
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">macOS</dt><dd class="text-muted-foreground">Intel or Apple silicon. Allow access only to the folders you want to search.</dd></div>
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Linux</dt><dd class="text-muted-foreground">x64 desktop with X11 or Wayland and working OpenGL. The .deb installs on Ubuntu 24.04 or Debian 13.</dd></div>
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Memory</dt><dd class="text-muted-foreground">Depends on how many files you index. For very large collections, low-memory mode keeps the index in a mapped file.</dd></div>
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Network</dt><dd class="text-muted-foreground">None. The app makes no network connections.</dd></div>
+        </dl>
+        <p class="mt-5 text-sm text-muted-foreground">
+          Prefer to build it yourself? <a class="font-medium text-brand underline underline-offset-4" href={`${GITHUB_URL}#build-from-source`}><Code2 className="mr-1 inline size-4 align-[-2px]" aria-hidden="true" />Build from source</a> with Rust.
+        </p>
+      </div>
+      <figure class="overflow-hidden rounded-xl border bg-card shadow-sm">
+        <Shot src={SHOTS.settings.src} alt={SHOTS.settings.alt} class="h-auto w-full" sizes="(min-width: 1024px) 540px, 100vw" widths={[480, 800, 1200]} />
+      </figure>
+    </section>
+  </div>
+</Base>

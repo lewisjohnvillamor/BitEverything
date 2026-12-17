@@ -1,0 +1,179 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Dark mode follows the .dark class on <html>, which an inline script sets
+   from the saved choice or prefers-color-scheme before first paint. */
+@custom-variant dark (&:is(.dark *));
+
+/* Inter, self-hosted (SIL Open Font License, /fonts/Inter-OFL.txt). */
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-420.ttf") format("truetype");
+  font-weight: 100 540;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-620.ttf") format("truetype");
+  font-weight: 541 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.99 0.003 250);
+  --foreground: oklch(0.2 0.03 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.03 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.03 260);
+  /* #1456ea: white text on it passes WCAG AA. */
+  --primary: #1456ea;
+  --primary-foreground: #ffffff;
+  --secondary: oklch(0.955 0.012 250);
+  --secondary-foreground: oklch(0.25 0.04 260);
+  --muted: oklch(0.96 0.008 250);
+  --muted-foreground: oklch(0.45 0.03 260);
+  --accent: oklch(0.95 0.02 250);
+  --accent-foreground: oklch(0.25 0.05 260);
+  --destructive: oklch(0.55 0.22 27);
+  --border: oklch(0.91 0.01 250);
+  --input: oklch(0.89 0.012 250);
+  --ring: #1887ff;
+  --brand-1: #51c5ff;
+  --brand-2: #1887ff;
+  --brand-3: #1456ea;
+  --brand-text: #1456ea;
+}
+
+.dark {
+  --background: oklch(0.17 0.02 260);
+  --foreground: oklch(0.96 0.005 250);
+  --card: oklch(0.21 0.022 260);
+  --card-foreground: oklch(0.96 0.005 250);
+  --popover: oklch(0.21 0.022 260);
+  --popover-foreground: oklch(0.96 0.005 250);
+  --primary: #51c5ff;
+  --primary-foreground: #04203f;
+  --secondary: oklch(0.27 0.025 260);
+  --secondary-foreground: oklch(0.96 0.005 250);
+  --muted: oklch(0.25 0.02 260);
+  --muted-foreground: oklch(0.75 0.02 255);
+  --accent: oklch(0.28 0.03 258);
+  --accent-foreground: oklch(0.96 0.005 250);
+  --destructive: oklch(0.7 0.19 22);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: #51c5ff;
+  --brand-text: #6ccfff;
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand-1: var(--brand-1);
+  --color-brand-2: var(--brand-2);
+  --color-brand-3: var(--brand-3);
+  --color-brand: var(--brand-text);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    color-scheme: light;
+    scroll-padding-top: 5rem;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  code,
+  kbd {
+    @apply font-mono;
+  }
+}
+
+@layer components {
+  .text-gradient {
+    background: linear-gradient(100deg, var(--brand-2), var(--brand-3) 70%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .dark .text-gradient {
+    background: linear-gradient(100deg, #8fdcff, var(--brand-1) 45%, #3aa2ff);
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .hero-glow {
+    background:
+      radial-gradient(60% 50% at 70% 0%, color-mix(in oklab, var(--brand-1) 22%, transparent), transparent 70%),
+      radial-gradient(40% 40% at 10% 10%, color-mix(in oklab, var(--brand-2) 12%, transparent), transparent 70%);
+  }
+  .prose-doc {
+    @apply text-base leading-7 text-foreground;
+  }
+  .prose-doc h2 {
+    @apply mt-10 mb-3 text-2xl font-semibold tracking-tight;
+  }
+  .prose-doc h3 {
+    @apply mt-6 mb-2 text-lg font-semibold;
+  }
+  .prose-doc p {
+    @apply my-3 text-muted-foreground;
+  }
+  .prose-doc ul {
+    @apply my-3 list-disc space-y-1.5 pl-6 text-muted-foreground;
+  }
+  .prose-doc ol {
+    @apply my-3 list-decimal space-y-1.5 pl-6 text-muted-foreground;
+  }
+  .prose-doc strong {
+    @apply font-semibold text-foreground;
+  }
+  .prose-doc a {
+    @apply font-medium text-brand underline underline-offset-4;
+  }
+  .prose-doc :not(pre) > code {
+    @apply rounded bg-muted px-1.5 py-0.5 text-[0.9em] text-foreground;
+  }
+  .prose-doc pre {
+    @apply my-4 overflow-x-auto rounded-lg border bg-muted p-4 text-sm leading-6;
+  }
+  .kbd {
+    @apply inline-flex min-w-6 items-center justify-center rounded border bg-muted px-1.5 py-0.5 font-sans text-xs font-medium text-foreground shadow-xs;
+  }
+}

@@ -1,0 +1,79 @@
+---
+import Base from "@/layouts/Base.astro";
+import PageHeader from "@/components/PageHeader.astro";
+import PricingPlans from "@/components/PricingPlans.tsx";
+import Faq from "@/components/Faq.astro";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Check, Minus } from "lucide-react";
+import { TIERS, PRO_INCLUDES, FREE_INCLUDES, checkoutReady } from "@/config";
+import { faqPage, proApp } from "@/lib/schema";
+import type { Faq as FaqItem } from "@/data/faq";
+
+const tiers = TIERS.map((t) => ({ ...t, ready: checkoutReady(t.checkoutUrl) }));
+
+const rows: [string, boolean, boolean][] = [
+  ["Instant file-name search on every drive", true, true],
+  ["Filters, regex: and content: search", true, true],
+  ["Quick search window and tray icon", true, true],
+  ["bite command-line tool", true, true],
+  ["AI assistants search your files through MCP", false, true],
+  ["Folder allow-list and optional text reading for assistants", false, true],
+  ["Local log of every assistant call", false, true],
+];
+
+const faq: FaqItem[] = [
+  { q: "Is BitEverything Pro a subscription?", a: "No. Each Pro tier is a one-time payment in US dollars: Personal $29, Professional $59, Team $119." },
+  { q: "What is the difference between the tiers?", a: "How many people and devices can use the license: Personal covers 1 user on 3 devices, Professional 1 user on 10 devices, and Team 5 users on 20 devices. Every tier includes the same features." },
+  { q: "Who processes the payment?", a: "Polar, as merchant of record, handles checkout, payment and tax. After paying you are sent back to this site, which shows your license key." },
+  { q: "Do I need Pro to use BitEverything?", a: "No. The search app, quick search and the bite command-line tool are free and open source. Pro is only for connecting AI assistants." },
+  { q: "What if I lose my license key?", a: "Use the recover page with the email address you bought with; if a purchase matches, the key is sent to that address." },
+];
+---
+<Base
+  title="Pricing: BitEverything is free, Pro starts at $29"
+  description="BitEverything is free and open source. Pro, for AI assistants, is a one-time payment: Personal $29, Professional $59 or Team $119 (USD)."
+  path="/pricing/"
+  crumbs={[{ name: "Pricing", path: "/pricing/" }]}
+  jsonLd={[proApp(), faqPage(faq)]}
+>
+  <PageHeader title="Simple pricing. The app is free." eyebrow="Pricing" center>
+    Search your files for free, forever. Add Pro when you want AI assistants to find files for you: one payment, no subscription.
+  </PageHeader>
+
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <PricingPlans client:load tiers={tiers} proIncludes={PRO_INCLUDES} freeIncludes={FREE_INCLUDES} downloadHref="/download/" />
+
+    <section aria-labelledby="compare-plans" class="mx-auto mt-20 max-w-3xl">
+      <h2 id="compare-plans" class="text-center text-3xl font-semibold tracking-tight">Free and Pro side by side</h2>
+      <div class="mt-8 overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-muted/50 hover:bg-muted/50">
+              <TableHead scope="col" className="h-11 px-4 text-foreground">Feature</TableHead>
+              <TableHead scope="col" className="h-11 w-24 px-4 text-center text-foreground">Free</TableHead>
+              <TableHead scope="col" className="h-11 w-24 px-4 text-center text-foreground">Pro</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map(([name, free, pro]) => (
+              <TableRow>
+                <TableHead scope="row" className="px-4 py-3 font-normal whitespace-normal text-foreground">{name}</TableHead>
+                {[free, pro].map((v) => (
+                  <TableCell className="px-4 py-3 text-center">
+                    {v ? <><Check className="mx-auto size-4 text-brand" aria-hidden="true" /><span class="sr-only">Included</span></>
+                       : <><Minus className="mx-auto size-4 text-muted-foreground" aria-hidden="true" /><span class="sr-only">Not included</span></>}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <p class="mt-4 text-center text-sm text-muted-foreground">
+        See <a class="font-medium text-brand underline underline-offset-4" href="/pro/">how Pro works</a>, the <a class="font-medium text-brand underline underline-offset-4" href="/terms/">license terms</a> and the <a class="font-medium text-brand underline underline-offset-4" href="/privacy/">privacy policy</a>. Lost your key? <a class="font-medium text-brand underline underline-offset-4" href="/recover/">Recover it</a>.
+      </p>
+    </section>
+  </div>
+
+  <div class="mt-20"><Faq items={faq} heading="Pricing questions" /></div>
+</Base>

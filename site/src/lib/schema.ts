@@ -1,0 +1,124 @@
+import {
+  APP_VERSION,
+  CURRENCY,
+  GITHUB_URL,
+  PUBLISHER,
+  DOWNLOAD_URL,
+  SITE_NAME,
+  SITE_URL,
+  TIERS,
+  checkoutReady,
+} from "@/config";
+
+export type JsonLd = Record<string, unknown>;
+
+export const abs = (path: string) => new URL(path, SITE_URL + "/").toString();
+
+const ORG_ID = `${SITE_URL}/#organization`;
+const SITE_ID = `${SITE_URL}/#website`;
+const APP_ID = `${SITE_URL}/#app`;
+const PRO_ID = `${SITE_URL}/pro/#product`;
+
+export function organization(): JsonLd {
+  return {
+    "@type": "Organization",
+    "@id": ORG_ID,
+    name: PUBLISHER,
+    url: SITE_URL + "/",
+    logo: abs("/icon-512.png"),
+    sameAs: [GITHUB_URL],
+  };
+}
+
+export function website(): JsonLd {
+  return {
+    "@type": "WebSite",
+    "@id": SITE_ID,
+    name: SITE_NAME,
+    url: SITE_URL + "/",
+    inLanguage: "en",
+    publisher: { "@id": ORG_ID },
+  };
+}
+
+export function freeApp(screenshots: string[] = []): JsonLd {
+  return {
+    "@type": "SoftwareApplication",
+    "@id": APP_ID,
+    name: SITE_NAME,
+    description:
+      "Free, open-source file-name search app for Windows, macOS and Linux. Results appear as you type across every drive; it reads the NTFS file table, works offline and has no account or telemetry.",
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: "Windows 10, Windows 11, macOS, Linux",
+    softwareVersion: APP_VERSION,
+    url: SITE_URL + "/",
+    downloadUrl: DOWNLOAD_URL,
+    installUrl: abs("/download/"),
+    license: "https://opensource.org/licenses/MIT",
+    isAccessibleForFree: true,
+    publisher: { "@id": ORG_ID },
+    author: { "@id": ORG_ID },
+    codeRepository: GITHUB_URL,
+    ...(screenshots.length ? { screenshot: screenshots } : {}),
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: CURRENCY,
+      availability: "https://schema.org/InStock",
+      url: abs("/download/"),
+    },
+  };
+}
+
+export function proApp(): JsonLd {
+  return {
+    "@type": ["SoftwareApplication", "Product"],
+    "@id": PRO_ID,
+    name: `${SITE_NAME} Pro`,
+    description:
+      "Paid add-on program (biteverything-mcp) that lets AI assistants such as Claude Desktop, Claude Code, Cursor, VS Code and Codex search files on your PC by name through the Model Context Protocol, limited to folders you allow.",
+    applicationCategory: "UtilitiesApplication",
+    url: abs("/pro/"),
+    brand: { "@type": "Brand", name: SITE_NAME },
+    publisher: { "@id": ORG_ID },
+    offers: TIERS.map((t) => ({
+      "@type": "Offer",
+      name: `${SITE_NAME} Pro ${t.name}`,
+      description: `One-time payment. ${t.users} ${t.users === 1 ? "user" : "users"}, ${t.devices} devices.`,
+      price: t.price.toFixed(2),
+      priceCurrency: CURRENCY,
+      // InStock only once the tier's Buy button is live; until then the page shows "Coming soon".
+      availability: checkoutReady(t.checkoutUrl) ? "https://schema.org/InStock" : "https://schema.org/PreOrder",
+      url: checkoutReady(t.checkoutUrl) ? t.checkoutUrl : abs("/pricing/"),
+      seller: { "@id": ORG_ID },
+    })),
+  };
+}
+
+export function breadcrumbs(items: { name: string; path: string }[]): JsonLd {
+  const all = [{ name: "Home", path: "/" }, ...items];
+  return {
+    "@type": "BreadcrumbList",
+    itemListElement: all.map((item, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: item.name,
+      item: abs(item.path),
+    })),
+  };
+}
+
+export function faqPage(faqs: { q: string; a: string }[]): JsonLd {
+  return {
+    "@type": "FAQPage",
+    mainEntity: faqs.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  };
+}
+
+export function graph(nodes: JsonLd[]): JsonLd {
+  return { "@context": "https://schema.org", "@graph": nodes };
+}

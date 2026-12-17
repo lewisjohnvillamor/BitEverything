@@ -1,0 +1,117 @@
+---
+import Base from "@/layouts/Base.astro";
+import PageHeader from "@/components/PageHeader.astro";
+import Faq from "@/components/Faq.astro";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import { Bot, FolderLock, FileText, ScrollText, WifiOff, Zap, KeyRound, ArrowRight } from "lucide-react";
+import { PRO_FAQ } from "@/data/faq";
+import { ACTIVATE_FROM_FILE, PRO_DOWNLOAD_READY, PRO_DOWNLOAD_URL, SUPPORTED_ASSISTANTS, TIERS } from "@/config";
+import { faqPage, proApp } from "@/lib/schema";
+
+const points = [
+  { icon: Bot, title: "Search by name from your assistant", text: "Ask “find last month's invoices” and the assistant gets matching paths from your PC through the Model Context Protocol." },
+  { icon: FolderLock, title: "Only the folders you allow", text: "You choose which folders an assistant may search. Everything else stays invisible to it." },
+  { icon: FileText, title: "Reading files is opt-in", text: "By default assistants see names and paths. Reading text files is a separate permission you turn on yourself." },
+  { icon: ScrollText, title: "Every call logged locally", text: "Pro writes a local log of each request an assistant makes. The log never stores file contents." },
+  { icon: WifiOff, title: "Works offline after activation", text: "The license is an Ed25519-signed key, checked on your computer. No check-in is needed to keep working." },
+  { icon: Zap, title: "Uses the live index", text: "When the free app is running, Pro answers from its live index, so results are current and fast." },
+];
+
+const steps: { title: string; body?: string; code?: string; link?: { href: string; label: string } }[] = [
+  { title: "Buy a license", body: "Choose a tier on the pricing page. Checkout is handled by Polar." },
+  { title: "Copy your license key", body: "After payment the thanks page shows your key, which starts with BEPRO-. It is also sent by email." },
+  PRO_DOWNLOAD_READY
+    ? { title: "Install biteverything-mcp", body: "Download the Pro program for your computer. For live results, also install and run the free app.", link: { href: PRO_DOWNLOAD_URL, label: "Download biteverything-mcp" } }
+    : { title: "Install biteverything-mcp", body: "The download for the Pro program is coming soon and will be linked here. For live results, also install and run the free app." },
+  { title: "Activate Pro", code: "biteverything-mcp activate <license>", body: `This puts the key in your shell history. To avoid that, save the key in a file and run ${ACTIVATE_FROM_FILE}, or pipe it in with biteverything-mcp activate -.` },
+  { title: "Connect your assistant", code: "biteverything-mcp setup --install claude-desktop", body: "This adds BitEverything to Claude Desktop. Restart the assistant and ask it to find a file." },
+];
+---
+<Base
+  title="BitEverything Pro: let AI assistants search files on your PC"
+  description="BitEverything Pro lets Claude, Cursor, VS Code, Codex and other MCP clients search files on your PC by name, only in folders you allow. One-time, from $29."
+  path="/pro/"
+  crumbs={[{ name: "Pro", path: "/pro/" }]}
+  jsonLd={[proApp(), faqPage(PRO_FAQ)]}
+>
+  <PageHeader title="Let your AI assistant find files on your PC" eyebrow="BitEverything Pro">
+    BitEverything Pro is a separate program, <code class="rounded bg-muted px-1.5 py-0.5 text-base">biteverything-mcp</code>, that lets AI assistants search your files by name through the Model Context Protocol (MCP). You decide which folders they can see and whether they may read text files.
+  </PageHeader>
+
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <div class="flex flex-wrap gap-3">
+      <a href="/pricing/?plan=pro" class="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-6 font-semibold text-primary-foreground hover:bg-primary/90">Buy Pro from ${TIERS[0].price} <ArrowRight className="size-4" aria-hidden="true" /></a>
+      <a href="#setup" class="inline-flex h-11 items-center rounded-md border px-6 font-semibold hover:bg-accent">See the setup steps</a>
+    </div>
+
+    <section aria-labelledby="works-with" class="mt-14">
+      <h2 id="works-with" class="text-2xl font-semibold tracking-tight">Which assistants does Pro work with?</h2>
+      <ul class="mt-5 flex flex-wrap gap-2">
+        {SUPPORTED_ASSISTANTS.map((a) => <li><Badge variant="secondary" className="rounded-full px-3 py-1 text-sm">{a}</Badge></li>)}
+      </ul>
+    </section>
+
+    <section aria-labelledby="what-title" class="mt-16">
+      <h2 id="what-title" class="text-2xl font-semibold tracking-tight">What does Pro do, and what can assistants see?</h2>
+      <ul class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {points.map((p) => (
+          <li>
+            <Card className="h-full gap-3 shadow-none">
+              <CardHeader>
+                <span class="mb-2 inline-flex size-10 items-center justify-center rounded-lg bg-primary/10 text-brand" aria-hidden="true"><p.icon className="size-5" /></span>
+                <CardTitle className="text-base"><h3>{p.title}</h3></CardTitle>
+              </CardHeader>
+              <CardContent><p class="text-sm leading-6 text-muted-foreground">{p.text}</p></CardContent>
+            </Card>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section aria-labelledby="privacy-title" class="mt-16 grid gap-8 rounded-2xl border bg-card p-6 sm:p-10 lg:grid-cols-2">
+      <div>
+        <h2 id="privacy-title" class="text-2xl font-semibold tracking-tight">Permissions and privacy</h2>
+        <p class="mt-4 leading-7 text-muted-foreground">
+          Pro runs on your computer. It never sends file names or contents to Lewis Software Solutions. Activating a license online sends only the license and a random device identifier to the licensing service, to count devices. After that it works offline.
+        </p>
+        <p class="mt-4 leading-7 text-muted-foreground">
+          What an assistant does with the results it receives is governed by that assistant's own policy. Read the full <a href="/privacy/" class="font-medium text-brand underline underline-offset-4">privacy policy</a>.
+        </p>
+      </div>
+      <dl class="divide-y rounded-xl border text-sm">
+        <div class="grid grid-cols-[6.5rem_1fr] gap-3 p-4 sm:grid-cols-[10rem_1fr] sm:gap-4"><dt class="font-medium">Folders</dt><dd class="text-muted-foreground">Only those you allow</dd></div>
+        <div class="grid grid-cols-[6.5rem_1fr] gap-3 p-4 sm:grid-cols-[10rem_1fr] sm:gap-4"><dt class="font-medium">File contents</dt><dd class="text-muted-foreground">Text files, only when you allow reading</dd></div>
+        <div class="grid grid-cols-[6.5rem_1fr] gap-3 p-4 sm:grid-cols-[10rem_1fr] sm:gap-4"><dt class="font-medium">Activity log</dt><dd class="text-muted-foreground">Every call, stored locally, without contents</dd></div>
+        <div class="grid grid-cols-[6.5rem_1fr] gap-3 p-4 sm:grid-cols-[10rem_1fr] sm:gap-4"><dt class="font-medium">Network</dt><dd class="text-muted-foreground">Online activation only; offline afterwards</dd></div>
+        <div class="grid grid-cols-[6.5rem_1fr] gap-3 p-4 sm:grid-cols-[10rem_1fr] sm:gap-4"><dt class="font-medium">License</dt><dd class="text-muted-foreground">Ed25519-signed key starting BEPRO-, verified offline</dd></div>
+      </dl>
+    </section>
+
+    <section id="setup" aria-labelledby="setup-title" class="mt-16">
+      <h2 id="setup-title" class="text-2xl font-semibold tracking-tight">How do I set up Pro?</h2>
+      <ol class="mt-6 space-y-4">
+        {steps.map((s, i) => (
+          <li class="flex gap-4 rounded-xl border bg-card p-5">
+            <span class="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground" aria-hidden="true">{i + 1}</span>
+            <div class="min-w-0 flex-1">
+              <h3 class="font-semibold">{s.title}</h3>
+              {s.body && <p class="mt-1 text-sm leading-6 text-muted-foreground">{s.body}</p>}
+              {s.code && <pre class="mt-3 overflow-x-auto rounded-lg border bg-muted px-4 py-3 text-sm"><code>{s.code}</code></pre>}
+              {s.link && <a href={s.link.href} class="mt-3 inline-flex h-10 items-center rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90">{s.link.label}</a>}
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p class="mt-4 text-sm text-muted-foreground">
+        <KeyRound className="mr-1 inline size-4 align-[-3px]" aria-hidden="true" />
+        Lost your key? <a href="/recover/" class="font-medium text-brand underline underline-offset-4">Recover it by email</a>.
+      </p>
+    </section>
+
+    <Separator className="my-16" />
+  </div>
+
+  <Faq items={PRO_FAQ} heading="Pro questions" id="pro-faq" />
+</Base>

@@ -1,0 +1,129 @@
+---
+import Base from "@/layouts/Base.astro";
+import PageHeader from "@/components/PageHeader.astro";
+import Faq from "@/components/Faq.astro";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { faqPage } from "@/lib/schema";
+import type { Faq as FaqItem } from "@/data/faq";
+
+const syntax = [
+  { q: "deck final", m: "Names containing both words, in either order" },
+  { q: "\"annual report\"", m: "The exact phrase" },
+  { q: "\"annual report\" -draft", m: "The phrase, without names containing “draft”" },
+  { q: "ext:pdf,docx invoice", m: "An invoice in either file type" },
+  { q: "*.png size:>1mb", m: "PNG files larger than 1 MiB" },
+  { q: "date:today", m: "Modified today" },
+  { q: "date:7d", m: "Modified in the last seven days" },
+  { q: "path:\"Design Team\" logo", m: "Names containing “logo” under a matching parent path" },
+  { q: "regex:^img_\\d{4}\\.jpe?g$", m: "Names matching a regular expression, in any case" },
+  { q: "content:\"quarterly budget\" ext:txt", m: "Text files that contain the phrase (reads each candidate, so slower)" },
+];
+
+const filters = [
+  { f: "ext:", d: "File extension. Separate several with commas: ext:jpg,png." },
+  { f: "size:", d: "File size with a comparison and a unit, for example size:>1mb or size:<10kb." },
+  { f: "date:", d: "Modification date: date:today, or a span such as date:7d for the last seven days." },
+  { f: "path:", d: "Text that must appear in the folder path. Quote it when it has spaces." },
+  { f: "-word", d: "Exclude names that contain the word." },
+  { f: "\"phrase\"", d: "Match the words together, in this order." },
+  { f: "regex:", d: "A regular expression matched against the name, ignoring case. BitEverything uses its own regex engine." },
+  { f: "content:", d: "Search inside files: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only for searches that include this term." },
+];
+
+const keys = [
+  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app (customisable in Settings; Windows, macOS and X11. On Wayland, bind biteverything --quick in your compositor)" },
+  { k: ["↑", "↓"], sep: "/", a: "Move through results" },
+  { k: ["Enter"], a: "Open the selected file" },
+  { k: ["Shift", "Enter"], a: "Show it in its folder" },
+  { k: ["Ctrl", "Shift", "C"], a: "Copy the full path" },
+  { k: ["Space"], a: "Preview the selected row (or F3)" },
+  { k: ["Ctrl", "K"], a: "Focus the search box and select the query" },
+  { k: ["Ctrl", "D"], a: "Save or remove the current search" },
+  { k: ["Ctrl", "R"], a: "Rebuild the index" },
+  { k: ["Esc"], a: "Clear the query, then the filters" },
+  { k: ["F1"], a: "Search tips" },
+];
+
+const faq: FaqItem[] = [
+  { q: "Is BitEverything search case-sensitive?", a: "No. Name search ignores case, regex: patterns match in any case, and content: matches accented letters in any case." },
+  { q: "How do I find files of one type?", a: "Add ext: followed by the extension, for example ext:pdf, or several separated by commas: ext:pdf,docx." },
+  { q: "How do I search inside files?", a: "Add a content: term, for example content:\"quarterly budget\" ext:txt. BitEverything then reads regular files under 64 MiB that match the rest of the search. Narrowing with ext: or path: keeps it fast." },
+  { q: "How are results ordered?", a: "Exact and prefix matches come first, then recently modified items. Click a column header to sort by name, location, date or size instead." },
+];
+---
+<Base
+  title="Search syntax: filters, regex and content search"
+  description="BitEverything search syntax reference: ext:, size:, date:, path:, -word, exact “phrases”, regex: patterns and content: search inside files, plus keyboard shortcuts."
+  path="/docs/search/"
+  crumbs={[{ name: "Search syntax", path: "/docs/search/" }]}
+  jsonLd={[faqPage(faq)]}
+  ogType="article"
+>
+  <PageHeader title="Search syntax reference" eyebrow="Docs">
+    Type any part of a name. Add words to narrow the results, and combine the filters below in any order. Search ignores case.
+  </PageHeader>
+
+  <div class="mx-auto max-w-6xl space-y-14 px-4 sm:px-6 [&>section]:max-w-4xl">
+    <section aria-labelledby="examples">
+      <h2 id="examples" class="text-2xl font-semibold tracking-tight">Examples</h2>
+      <div class="mt-5 overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-muted/50 hover:bg-muted/50">
+              <TableHead scope="col" className="h-11 px-4 text-foreground">Type</TableHead>
+              <TableHead scope="col" className="h-11 px-4 text-foreground">Finds</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {syntax.map((s) => (
+              <TableRow>
+                <TableCell className="px-4 py-3 align-top"><code class="rounded bg-muted px-1.5 py-0.5 text-[0.85rem] whitespace-pre-wrap break-all">{s.q}</code></TableCell>
+                <TableCell className="px-4 py-3 whitespace-normal text-muted-foreground">{s.m}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </section>
+
+    <section aria-labelledby="filters">
+      <h2 id="filters" class="text-2xl font-semibold tracking-tight">Filters</h2>
+      <dl class="mt-5 divide-y rounded-xl border bg-card">
+        {filters.map((f) => (
+          <div class="grid gap-2 p-4 sm:grid-cols-[9rem_1fr] sm:gap-6">
+            <dt><code class="rounded bg-muted px-1.5 py-0.5 text-sm font-semibold">{f.f}</code></dt>
+            <dd class="text-sm leading-6 text-muted-foreground">{f.d}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+
+    <section aria-labelledby="ordering" class="prose-doc">
+      <h2 id="ordering">How results are ordered</h2>
+      <p>Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location in the sidebar together to narrow the results further.</p>
+      <h2>Command line</h2>
+      <p>The <code>bite</code> tool takes the same syntax from a terminal or a script. While the app runs it asks the live index; otherwise it searches the saved one.</p>
+      <pre><code>bite invoice ext:pdf            # paths, best matches first
+bite -l -n 20 report date:7d    # with size and date
+bite -d . config                # only inside the current folder
+bite --json budget              # for scripts</code></pre>
+    </section>
+
+    <section aria-labelledby="keys">
+      <h2 id="keys" class="text-2xl font-semibold tracking-tight">Keyboard shortcuts</h2>
+      <p class="mt-2 text-sm text-muted-foreground">On a Mac, use Cmd where Windows and Linux use Ctrl.</p>
+      <dl class="mt-5 divide-y rounded-xl border bg-card">
+        {keys.map((k) => (
+          <div class="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <dt class="flex flex-wrap items-center gap-1">
+              {k.k.map((key, i) => <>{i > 0 && <span class="text-xs text-muted-foreground" aria-hidden="true">{(k as { sep?: string }).sep ?? "+"}</span>}<kbd class="kbd">{key}</kbd></>)}
+            </dt>
+            <dd class="text-sm text-muted-foreground">{k.a}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  </div>
+
+  <div class="mt-20"><Faq items={faq} heading="Search questions" /></div>
+</Base>

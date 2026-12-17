@@ -1,0 +1,116 @@
+---
+import "@/styles/global.css";
+import { getImage } from "astro:assets";
+import Header from "@/components/Header.astro";
+import Footer from "@/components/Footer.astro";
+import Breadcrumbs from "@/components/Breadcrumbs.astro";
+import { SITE_NAME, SITE_URL } from "@/config";
+import { breadcrumbs as breadcrumbLd, graph, organization, website, type JsonLd } from "@/lib/schema";
+import defaultOg from "@/assets/promo/store-1-hero.png";
+
+interface Props {
+  title: string;
+  description: string;
+  /** Path of this page, e.g. "/pricing/". */
+  path: string;
+  /** Trail after Home, e.g. [{ name: "Pricing", path: "/pricing/" }]. */
+  crumbs?: { name: string; path: string }[];
+  jsonLd?: JsonLd[];
+  ogImage?: ImageMetadata;
+  ogImageAlt?: string;
+  noindex?: boolean;
+  /** Leave out the canonical link and og:url, for pages with no real address such as the 404 page. */
+  noCanonical?: boolean;
+  ogType?: "website" | "article";
+}
+
+const {
+  title,
+  description,
+  path,
+  crumbs = [],
+  jsonLd = [],
+  ogImage = defaultOg,
+  ogImageAlt = "BitEverything on Windows: results for “invoice” appear as you type, with the headline “Find any file. As you type.”",
+  noindex = false,
+  noCanonical = false,
+  ogType = "website",
+} = Astro.props;
+
+const canonical = new URL(path, SITE_URL + "/").toString();
+const fullTitle = path === "/" ? title : `${title} | ${SITE_NAME}`;
+
+const og = await getImage({ src: ogImage, width: 1200, format: "jpg", quality: 82 });
+const ogUrl = new URL(og.src, SITE_URL + "/").toString();
+const ogWidth = Number(og.attributes.width ?? 1200);
+const ogHeight = Number(og.attributes.height ?? Math.round((1200 * ogImage.height) / ogImage.width));
+
+const nodes: JsonLd[] = [organization(), website(), ...jsonLd];
+if (crumbs.length) nodes.push(breadcrumbLd(crumbs));
+const ld = JSON.stringify(graph(nodes)).replace(/</g, "\\u003c");
+---
+
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    {!noCanonical && <link rel="canonical" href={canonical} />}
+    {noindex ? <meta name="robots" content="noindex, follow" /> : <meta name="robots" content="index, follow, max-image-preview:large" />}
+    <meta name="generator" content={Astro.generator} />
+    <meta name="author" content="Lewis Software Solutions" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f7f9fc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121826" media="(prefers-color-scheme: dark)" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="sitemap" type="application/xml" href="/sitemap-index.xml" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM summary" />
+    <link rel="preload" href="/fonts/Inter-420.ttf" as="font" type="font/ttf" crossorigin />
+
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    {!noCanonical && <meta property="og:url" content={canonical} />}
+    <meta property="og:image" content={ogUrl} />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content={String(ogWidth)} />
+    <meta property="og:image:height" content={String(ogHeight)} />
+    <meta property="og:image:alt" content={ogImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogUrl} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
+
+    <script is:inline>
+      (function () {
+        var saved = null;
+        try { saved = localStorage.getItem("theme"); } catch (e) {}
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.classList.toggle("dark", dark);
+      })();
+    </script>
+    <script type="application/ld+json" set:html={ld} />
+  </head>
+  <body class="flex min-h-dvh flex-col font-sans">
+    <a
+      href="#main"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+      >Skip to content</a
+    >
+    <Header path={path} />
+    <main id="main" tabindex="-1" class="flex-1 outline-none">
+      {crumbs.length > 0 && <Breadcrumbs crumbs={crumbs} />}
+      <slot />
+    </main>
+    <Footer />
+  </body>
+</html>

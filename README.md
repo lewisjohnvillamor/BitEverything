@@ -1,117 +1,148 @@
 # BitEverything
 
-Find a file by the part of its name you remember. Start typing, use the arrow keys to select a result, then press **Enter** to open it or **Shift + Enter** to show its folder.
+Find any file on your computer by the part of its name you remember. Results appear as you type, across every drive you choose. Free, open source (MIT), and it never connects to the network.
 
-[Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) · [Startup measured against Everything and plocate](docs/startup.md) · [Search measured against Everything and plocate](docs/performance-1.0.md) · [MIT license](LICENSE)
+![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
 
-![BitEverything on Linux showing an example folder collection](docs/desktop.png)
+[Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
 
-## Get the app
+Published by Lewis Software Solutions. Written in Rust with [egui](https://github.com/emilk/egui).
 
-The 1.0.1 packages are available as test builds pending publisher signing. Open the latest successful **Desktop builds** run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+## Download
+
+No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
 
 | Platform | Package | How to run |
 | --- | --- | --- |
-| Windows x64 | Installer or portable ZIP | Run the per-user setup or extract the ZIP and run `BitEverything.exe`. Closing the window keeps search in the tray when Windows accepts the icon. Click the icon or launch again to restore. Right-click the icon to quit. |
-| macOS | Apple silicon or Intel DMG or ZIP | Open the disk image or unzip and move BitEverything to Applications. Allow access only to folders you want to search. |
-| Linux x64 | Debian package or tarball | On Ubuntu 24.04 or Debian 13, run `sudo apt install ./BitEverything-1.0.1-amd64.deb`. Otherwise extract the tarball and run `bin/biteverything` on a compatible desktop. |
+| Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
+| Windows, Microsoft Store | Store package | Coming soon. |
+| macOS (Intel and Apple silicon) | Disk image or ZIP | Open the disk image, or unzip, and move BitEverything to Applications. |
+| Linux (x64) | Debian package or tarball | `sudo apt install ./BitEverything-<version>-amd64.deb`, or extract the tarball and run `bin/biteverything`. |
 
-The Windows build is unsigned. The Mac app has a local ad hoc signature, without Apple notarization. Platform security checks may prevent launching downloaded builds. You can also [build from source](#build-from-source).
+The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**. The Mac app has an ad hoc signature without Apple notarization, so macOS may also ask before the first launch. You can always [build from source](#build-from-source).
 
-## What changed in 1.0
+## Features
 
-Windows resumes from the NTFS change journal on every indexed volume, with or without administrator rights, and reads the file table directly as administrator. The Linux X11 shortcut listener sleeps until a key event. The desktop exposes control names, selected results and status announcements through AccessKit. [Verification and distribution](docs/verification.md) covers the native tests, storage harness and signing options.
+- **Results as you type** across every drive and folder you add. Add whole drives with one click in Settings.
+- **Fast first index on Windows.** Started as administrator, it reads each NTFS volume's file table directly. Without administrator rights it walks the folders instead.
+- **Fast restarts.** The index is saved between launches and brought up to date from the NTFS change journal (with or without administrator rights), or elsewhere by checking which folders changed (0.61 s to a complete index across 2.46 million entries in the head-to-head).
+- **Filters:** `ext:` `size:` `date:` `path:`, `-word` to exclude and `"exact phrase"`.
+- **Patterns** with `regex:`, using BitEverything's own regular-expression engine.
+- **Search inside files** with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
+- **Low-memory mode** for very large indexes: the index lives in a mapped file instead of the app's own memory.
+- **Quick search window** from any app with **Ctrl + Shift + Space** on Windows, macOS and X11 (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor), and a tray icon on Windows.
+- **Windows 11 look:** Segoe UI, the system accent colour, light and dark themes. The footer shows the app's own memory and CPU use.
+- **`bite` command-line tool** that searches the same index from a terminal or script.
+- **No account, no telemetry, no network connections.**
 
-## Quick search
+| Search | Filters, dark theme | Settings |
+| --- | --- | --- |
+| ![Search results in the light theme](docs/screenshots/search-light.png) | ![Filtered search in the dark theme](docs/screenshots/filters-dark.png) | ![Settings page](docs/screenshots/settings-light.png) |
 
-![Quick search with two invoice results](docs/quick.png)
+## Performance
 
-The sidebar starts with icons only. Hover for labels, click the top-left button or drag the divider to snap between icons and labels. BitEverything remembers your choice.
+Measured against voidtools Everything 1.4.1.1032 on fresh GitHub-hosted Windows runners (4 logical CPUs), one run per table, both reading a warmed disk; the whole-volume run read each NTFS file table as administrator. Searches are medians of ten rounds. Another run may differ. Full method, every query and caveats: [docs/headtohead.md](docs/headtohead.md).
 
-Press **Ctrl + Shift + Space** to bring up quick search from another app on Windows, macOS or X11. Customize or disable the shortcut in Settings. On Wayland bind `biteverything --quick` in your compositor. Ctrl/Cmd + J switches layouts. Escape minimizes quick search.
+**Whole volumes: 2.46 million files and folders** (C:, D: and a test volume, read from each NTFS file table)
 
-Settings also includes system, light and dark themes, launch at sign-in and a switch to keep the index between launches. [How startup, monitoring and privacy work](docs/desktop.md).
+| | BitEverything | Everything 1.4.1.1032 |
+| --- | ---: | ---: |
+| First full index | 7.1 s | 17.2 s |
+| Private memory once indexed | 128 MiB | 201 MiB |
+| Searches (7 queries) | 1.9 to 26 ms | 40 to 107 ms |
+| Relaunch to a complete index | 0.61 s | 0.59 s |
+| Saved database | 71.5 MiB | 91.5 MiB |
 
-## Find the right file
+**One folder of 1,000,000 files** (no file-table read on either side)
 
-The first launch scans your home directory in the background. Start searching while the counter updates. Later launches show the saved index at once and check it against the disk while you search. In **Settings**, change the locations, add whole drives with one click, exclude bulky subfolders or include hidden items. To narrow a broad root to one subfolder, remove the root and add that subfolder. Removing a location leaves files untouched.
+| | BitEverything | Everything 1.4.1.1032 |
+| --- | ---: | ---: |
+| First full index | 0.73 s | 5.01 s |
+| Private memory once indexed | 74 MiB | 80 MiB |
+| Searches (7 queries) | 1.0 to 20.6 ms | 10.6 to 42.4 ms |
+
+BitEverything was measured as its headless probe, without a window; Everything ran with its window and tray icon. The desktop app adds its interface on top of the probe's memory.
+
+**At scale:** with 179 million entries the index takes 9.8 GB of memory in normal mode. In low-memory mode the app holds 45 MB of its own, and a relaunch from the kept map is searchable after 1.8 s (8.3 s with the system file cache emptied first), against 78 s for loading the index into memory. Details: [docs/startup.md](docs/startup.md).
+
+## Search syntax
+
+Searches ignore case. Every word must appear in the name, in any order.
 
 | Type | Matches |
 | --- | --- |
-| `*.png size:>1mb` | PNG files larger than 1 MiB |
-| `date:today` or `date:7d` | Modified today or in the last seven days |
 | `deck final` | Both words, in either order |
-| `"annual report" -draft` | The phrase without the word “draft” |
+| `"annual report" -draft` | The exact phrase, without the word "draft" |
 | `ext:pdf,docx invoice` | An invoice in either file type |
+| `*.png size:>1mb` | PNG files larger than 1 MiB |
+| `date:today` or `date:7d` | Modified today, or in the last seven days |
+| `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case |
-| `content:"quarterly budget" ext:txt` | Text files that contain the phrase; reads each candidate, so slower |
-| `path:"Design Team" logo` | A name containing “logo” under a matching parent path |
+| `content:"quarterly budget" ext:txt` | Text files that contain the phrase (reads each candidate, so slower) |
 
-Search ignores case. Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location together to narrow the results. Hover for the complete path, or right-click for actions. On Linux, Show in folder opens the parent directory.
+Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app for search tips and keyboard shortcuts.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl/Cmd + B | Expand or collapse the sidebar |
-| Ctrl/Cmd + D | Save or remove the current search text |
-| Space after selecting a row, or F3 | Preview |
-| Ctrl/Cmd + K or F | Focus search and select the query |
-| ↑ / ↓ or Page Up / Down | Move through matches |
+| Ctrl + Shift + Space | Quick search from any app (Windows, macOS and X11) |
 | Enter / Shift + Enter | Open / show in folder |
+| Space or F3 | Preview |
 | Ctrl/Cmd + Shift + C | Copy the full path |
-| Esc | Clear the query, then the filters |
+| Ctrl/Cmd + D | Save or remove the current search |
 | Ctrl/Cmd + R | Rebuild the index |
-| Ctrl/Cmd + comma | Open settings |
-| F1 | Search tips |
+| Esc | Clear the query, then the filters |
 
-## Command line
+## Privacy
 
-Every package also installs `bite`, which finds files by name from a terminal, a script or an AI coding assistant:
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for or a search with a `content:` term. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no network connections. Full policy: [docs/privacy.md](docs/privacy.md).
+
+## BitEverything Pro
+
+BitEverything Pro is a separate, paid program (`biteverything-mcp`) that lets AI assistants such as Claude Desktop, Claude Code, Cursor, VS Code and Codex search files on your PC by name through the Model Context Protocol, limited to folders you allow. It uses the free app's live index when the app is running. The free app and `bite` need no license.
+
+## Build from source
+
+Use Rust 1.91 or newer. On Windows use the MSVC toolchain with the Visual Studio C++ Build Tools; on macOS, the Xcode Command Line Tools. Linux needs a C toolchain, X11 or Wayland, OpenGL, xkbcommon, xdg-utils and a desktop portal for the native folder picker.
+
+```sh
+git clone https://github.com/lewisjohnvillamor/BitEverything.git
+cd BitEverything
+cargo build --locked --release
+cargo test --locked --all-targets
+```
+
+This builds the desktop app (`target/release/biteverything`) and the `bite` command-line tool (`target/release/bite`). The desktop app is behind the default `desktop` feature; the search engine alone builds with `cargo build --locked --no-default-features --lib`.
+
+For distributable packages run `bash packaging/linux.sh` or `bash packaging/mac.sh`, or on Windows `./packaging/windows.ps1` in PowerShell with the Windows SDK and Inno Setup 6 installed. Packages go to `dist/`. Signing and notarization are covered in [docs/verification.md](docs/verification.md).
+
+### The `bite` command-line tool
+
+Every package also includes `bite`. While the app is running it asks the app's live index; otherwise it searches the saved index, building one first if there is none.
 
 ```sh
 bite invoice ext:pdf            # paths, best matches first
 bite -l -n 20 report date:7d    # with size and date
 bite -d . config                # only inside the current folder
+bite -k image holiday           # folder, document, image, video, audio, archive or code
 bite -n 0 ext:mp4               # just the count
-bite --json budget              # for scripts
+bite --json budget              # one JSON object, for scripts
 ```
 
-While the app is running, `bite` asks its live index and answers in milliseconds. Otherwise it searches the index the app saved, and says how old that is; with none saved, it builds one first. It exits with 1 when nothing matched, as `grep` does. On a 214,000-file test folder it answered in 32 to 35 ms where `find` took 264 to 291 ms, and in 63 ms where `find` took 2.5 s after the disk cache was cleared. It searches names, and reads inside files only for a `content:` term.
+It exits with 0 when something matched and 1 when nothing did, as `grep` does. Run `bite --help` for every option.
 
-On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`.
+On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`. On Windows, `bite.exe` sits next to `BitEverything.exe` (for the installer, by default in `%LOCALAPPDATA%\Programs\BitEverything`), so add that folder to your PATH or call it by its full path.
 
-The app shares its index only with programs of the same user on this computer, through a loopback port and a secret kept in a file only that user can read.
+## Documentation
 
-## AI assistants
+- [Head to head with Everything](docs/headtohead.md): folder and whole-volume measurements on Windows
+- [Startup](docs/startup.md): how the saved index, change journal and low-memory mode work, and how they were measured
+- [Desktop](docs/desktop.md): settings, the saved index, monitoring and previews
+- [Privacy policy](docs/privacy.md)
+- [Verification and distribution](docs/verification.md): tests, packaging and signing
+- [Search measurements](docs/performance-1.0.md) and [earlier benchmarks](docs/benchmarks.md)
 
-BitEverything Pro, sold separately, lets Claude Desktop, Claude Code, Codex, Cursor and other assistants that use the Model Context Protocol search your files by name, inside folders you choose. It searches the app's live index while the app runs. The free app and `bite` need no license.
+## License
 
-## Privacy and tradeoffs
+BitEverything is released under the [MIT license](LICENSE). The bundled [Inter](https://github.com/rsms/inter) font subsets are under the [SIL Open Font License](assets/Inter-OFL.txt).
 
-- Indexing reads names, sizes and modification times. File contents are read only for an explicit preview, or by a search with a `content:` term, which reads regular files under 64 MiB that match the rest of the query. Programs using the shared index, such as an assistant through Pro, may search inside files only when they are allowed to. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
-- Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index, which holds names, sizes and dates and nothing else, is kept in `index.bin` in the OS cache directory so the next launch can start from it. Later saves append only the folders that changed to `index.log` beside it, and the whole file is written again only when that log reaches a quarter of its size: five changed folders cost a 4 KB write instead of a 4.9 MB one. Turn off **Keep the index between launches** in Settings to delete that file and rebuild on every launch. A mounted remote folder can generate filesystem traffic.
-- After a restart the saved index is searchable immediately and is then brought up to date. On NTFS the change journal names the folders that changed while the app was closed, with or without administrator rights. Elsewhere each folder's own change time is compared with the saved one, in the order the folders lie on the disk, and a slower background pass reads every folder again to catch files edited in place. Until that pass reaches a file, its size and date may be those of the last run. Refresh rebuilds everything from the disk.
-- While the app runs, the NTFS change journal or file notifications update changed folders in batches. The status bar reports skipped items and limited monitoring. A drive that is unplugged keeps its saved index and is searchable again moments after it returns. Use Refresh after permission changes or when a filesystem drops events.
-- Started as administrator on Windows, the app reads a volume's file table directly, which indexes a whole drive in seconds. Without those rights it walks the folders instead, several at once on drives that have no moving parts. Files opened from an administrator's window also run as administrator, so prefer a normal launch for everyday use. Later launches are equally fast either way.
-- The scanner skips symbolic links, Windows junctions, non-UTF-8 filenames, special files and inaccessible items. Cloud placeholders are listed as the files they stand for. Hidden entries are off by default. Some scripts may need additional font coverage. The app follows the system theme and requires a working OpenGL desktop.
-- Cloud sync and paid integrations are outside this build. MCP and payment providers are separate opt-in components.
-
-## Build from source
-
-Use Rust 1.91 or newer and the platform linker. On Windows use the MSVC toolchain with Visual Studio C++ Build Tools. On Mac install Xcode Command Line Tools. Linux needs a C toolchain, X11 or Wayland, OpenGL, xkbcommon, xdg-utils and a desktop portal for the native folder picker. A manual path field works without the picker.
-
-```sh
-git clone https://github.com/lewisjohnvillamor/BitEverything.git
-cd BitEverything
-cargo test --locked --all-targets
-cargo run --locked --release
-```
-
-For a distributable build, run `cargo build --locked --release` then `bash packaging/linux.sh` or `bash packaging/mac.sh`. On Windows run `./packaging/windows.ps1` in PowerShell with the Windows SDK installed. Packages go to `dist/`.
-
-The search engine can be built separately with `cargo build --locked --no-default-features --lib`. The [comparison harness](bench/compare.py) uses that same library.
-
-## Implementation
-
-The scanner stores compact, immutable blocks of names, one per folder, and looks up individual files on small edits. Each filesystem has its own worker. Folders waiting to be read are served in the order they lie on the disk, so a mechanical drive sweeps once instead of seeking, and volumes that share one such drive take turns. The saved index is a single sequential file with a checksum. A file this build cannot prove sound is ignored and rebuilt, so the format can change between versions without a migration. [How startup works and how it was measured](docs/startup.md). Searches run in memory. The search thread scans each block for the longest requested word, then checks the remaining terms only on candidate names. For broad queries it counts every hit, keeps at most 8,000 candidates during initial selection and orders the best 2,000. Scrolling requests larger pages. The desktop renders only visible rows and uses a steady caret to avoid idle redraws.
-
-Rust source is [MIT licensed](LICENSE). The bundled [Inter](https://github.com/rsms/inter) subsets use the [SIL Open Font License](assets/Inter-OFL.txt). Everything is a separate product by voidtools. Its executable and SDK are fetched only by the isolated Windows comparison job and are never distributed with BitEverything.
+Everything is a separate product by voidtools. It is downloaded only by the isolated Windows comparison job and is never distributed with BitEverything.

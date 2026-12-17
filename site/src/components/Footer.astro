@@ -1,0 +1,51 @@
+---
+import Logo from "./Logo.astro";
+import { DOWNLOAD_URL, DOWNLOADS_FROM_RELEASE, GITHUB_URL, ISSUES_URL, PUBLISHER, LICENSE_URL } from "@/config";
+const year = new Date().getFullYear();
+const cols = [
+  { title: "Product", links: [
+    { href: "/download/", label: "Download" },
+    { href: "/pricing/", label: "Pricing" },
+    { href: "/pro/", label: "Pro for AI assistants" },
+    { href: "/compare/everything/", label: "Compared with Everything" },
+  ]},
+  { title: "Help", links: [
+    { href: "/docs/search/", label: "Search syntax" },
+    { href: "/recover/", label: "Recover a license" },
+    { href: ISSUES_URL, label: "Report an issue" },
+    { href: DOWNLOAD_URL, label: DOWNLOADS_FROM_RELEASE ? "Release notes" : "Desktop builds" },
+  ]},
+  { title: "Company", links: [
+    { href: "/privacy/", label: "Privacy" },
+    { href: "/terms/", label: "Terms" },
+    { href: GITHUB_URL, label: "Source on GitHub" },
+    { href: "/llms.txt", label: "llms.txt" },
+  ]},
+];
+---
+<footer class="mt-24 border-t bg-muted/40">
+  <div class="mx-auto grid max-w-6xl grid-cols-2 gap-10 px-4 py-12 sm:px-6 md:grid-cols-[1.4fr_repeat(3,1fr)]">
+    <div class="col-span-2 space-y-3 md:col-span-1">
+      <Logo />
+      <p class="max-w-xs text-sm text-muted-foreground">
+        Free, open-source file search for Windows, macOS and Linux. No account, no telemetry.
+      </p>
+    </div>
+    {cols.map((col) => (
+      <nav aria-label={col.title}>
+        <h2 class="mb-3 text-sm font-semibold">{col.title}</h2>
+        <ul class="space-y-2 text-sm">
+          {col.links.map((l) => (
+            <li><a href={l.href} class="text-muted-foreground hover:text-foreground hover:underline underline-offset-4">{l.label}</a></li>
+          ))}
+        </ul>
+      </nav>
+    ))}
+  </div>
+  <div class="border-t">
+    <div class="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <p>© {year} {PUBLISHER}. The app is <a class="underline underline-offset-4 hover:text-foreground" href={LICENSE_URL}>MIT licensed</a>; Inter font under the <a class="underline underline-offset-4 hover:text-foreground" href="/fonts/Inter-OFL.txt">SIL Open Font License</a>.</p>
+      <p>Everything is a product of voidtools; its name belongs to its owner. BitEverything is not affiliated with or endorsed by voidtools.</p>
+    </div>
+  </div>
+</footer>

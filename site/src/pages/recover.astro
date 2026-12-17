@@ -1,0 +1,28 @@
+---
+import Base from "@/layouts/Base.astro";
+import PageHeader from "@/components/PageHeader.astro";
+import RecoverForm from "@/components/RecoverForm.tsx";
+import { Card, CardContent } from "@/components/ui/card";
+import { LICENSING_URL } from "@/config";
+---
+<Base
+  title="Recover your BitEverything Pro license"
+  description="Lost your BitEverything Pro license key? Enter the email address you bought with and we will send the key to it."
+  path="/recover/"
+  noindex
+>
+  <PageHeader title="Recover your license" eyebrow="BitEverything Pro">
+    Enter the email address you used at checkout. If it matches a purchase, the license key is sent to that address.
+  </PageHeader>
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <Card className="max-w-xl shadow-none">
+      <CardContent>
+        <RecoverForm client:load licensingUrl={LICENSING_URL} />
+        <noscript><p class="mt-4 text-sm">This form needs JavaScript. Your key is also in the email from your purchase.</p></noscript>
+      </CardContent>
+    </Card>
+    <p class="mt-6 max-w-xl text-sm text-muted-foreground">
+      We show the same message whether or not the address has a license, so nobody can use this page to find out who bought one. The address is used only to find your purchase and send the key.
+    </p>
+  </div>
+</Base>
