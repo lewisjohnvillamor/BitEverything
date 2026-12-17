@@ -130,17 +130,18 @@ impl App {
                     return;
                 }
                 let settings = self.results.snapshot.count == 0;
-                if ui
-                    .put(
-                        Rect::from_center_size(center + vec2(0., 74.), vec2(135., 34.)),
-                        Button::new(if settings {
-                            "Open settings"
-                        } else {
-                            "Clear filters"
-                        }),
-                    )
-                    .clicked()
-                {
+                let place = Rect::from_center_size(center + vec2(0., 74.), vec2(135., 32.));
+                let mut button = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(place)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                let text = if settings {
+                    "Open settings"
+                } else {
+                    "Clear filters"
+                };
+                if action_sized(&mut button, text, true, 135.).clicked() {
                     if settings {
                         self.settings(ui.ctx())
                     } else {

@@ -99,14 +99,20 @@ impl App {
                             "This file may run a program. Only open it if you trust its source.",
                         );
                         ui.label(path.display().to_string());
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                close = true;
-                            }
-                            if ui.button("Open").clicked() {
+                        ui.add_space(8.);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            let (open, cancel) = if fluent() {
+                                let cancel = action(ui, "Cancel", false).clicked();
+                                (action(ui, "Open", true).clicked(), cancel)
+                            } else {
+                                let open = action(ui, "Open", true).clicked();
+                                (open, action(ui, "Cancel", false).clicked())
+                            };
+                            if open {
                                 self.launch(path, false);
-                                close = true;
                             }
+                            close |= open || cancel;
                         });
                     }
                     Dialog::Help => {
