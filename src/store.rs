@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     fs, io,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -16,8 +16,10 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"BitEvIdx";
-// Goes up with every change to the layout, so no build reads another's file.
-const VERSION: u32 = 4;
+// Goes up with every change to the layout, so no build misreads another's file.
+// 5 writes each run behind its own length, so a file can be written and
+// read without holding it whole. 4 is still read.
+const VERSION: u32 = 5;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -116,9 +118,7 @@ fn sum(bytes: &[u8]) -> u64 {
 pub fn checksum(bytes: &[u8]) -> u64 {
     let pieces: Vec<_> = bytes.chunks(1 << 20).collect();
     let sums = spread(&pieces, cores(), |piece| sum(piece));
-    sums.iter().fold(bytes.len() as u64, |all, &one| {
-        fold(all ^ one, 0x9e37_79b9_7f4a_7c15)
-    })
+    chain(bytes.len() as u64, &sums)
 }
 
 fn put(out: &mut Vec<u8>, mut value: u64) {
@@ -363,10 +363,15 @@ fn read_run(run: &[u8]) -> Option<Vec<(Directory, u64)>> {
     r.0.is_empty().then_some(dirs)
 }
 
-// Write `bytes` beside `path`, then swap them in. Nothing is replaced once
-// `stop` is set, so a superseded indexer cannot overwrite the file its
-// successor has already written.
-fn replace(path: &Path, bytes: &[u8], stop: &AtomicBool) -> io::Result<()> {
+// Write a file beside `path` with `fill`, then swap it in. Nothing is
+// replaced once `stop` is set, so a superseded indexer cannot overwrite the
+// file its successor has already written. `fill` starts past a header it
+// leaves zeroed for now, and may seek back to write it.
+fn replace<T>(
+    path: &Path,
+    stop: &AtomicBool,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<T>,
+) -> io::Result<T> {
     // The names of someone's files are for their eyes only.
     let (mut folder, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
     folder.recursive(true);
@@ -384,19 +389,68 @@ fn replace(path: &Path, bytes: &[u8], stop: &AtomicBool) -> io::Result<()> {
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
     let written = file.open(&tmp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_data()
+        file.write_all(&[0; HEADER])?;
+        let done = fill(&mut file)?;
+        file.sync_data()?;
+        Ok(done)
     });
-    let swapped = written.and_then(|()| {
+    let swapped = written.and_then(|done| {
         if stop.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path).map(|()| done)
     });
     if swapped.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     swapped
+}
+
+// A writer that keeps the file's check as bytes pass: the sum of each
+// megabyte, chained in order once the length is known, as `checksum` does.
+struct Summed<W> {
+    out: W,
+    piece: Vec<u8>,
+    sums: Vec<u64>,
+    len: u64,
+}
+
+impl<W: Write> Summed<W> {
+    fn new(out: W) -> Self {
+        Self {
+            out,
+            piece: Vec::with_capacity(1 << 20),
+            sums: vec![],
+            len: 0,
+        }
+    }
+    fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        self.out.write_all(bytes)?;
+        self.len += bytes.len() as u64;
+        while !bytes.is_empty() {
+            let take = bytes.len().min((1 << 20) - self.piece.len());
+            self.piece.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.piece.len() == 1 << 20 {
+                self.sums.push(sum(&self.piece));
+                self.piece.clear();
+            }
+        }
+        Ok(())
+    }
+    // The length written, its check, and the writer.
+    fn finish(mut self) -> io::Result<(u64, u64, W)> {
+        if !self.piece.is_empty() {
+            self.sums.push(sum(&self.piece));
+        }
+        self.out.flush()?;
+        Ok((self.len, chain(self.len, &self.sums), self.out))
+    }
+}
+
+fn chain(len: u64, sums: &[u64]) -> u64 {
+    sums.iter()
+        .fold(len, |all, &one| fold(all ^ one, 0x9e37_79b9_7f4a_7c15))
 }
 
 impl Ledger {
@@ -513,17 +567,18 @@ impl Ledger {
                 return Ok(());
             }
         }
-        // The whole file, under a new generation.
+        // The whole file, under a new generation. It is written as it is
+        // encoded, a few runs at a time, so it is never held in memory whole.
         let generation = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), path) | 1;
-        let mut out = vec![0; HEADER];
-        out.extend_from_slice(&generation.to_le_bytes());
+        let mut prefix = vec![];
+        prefix.extend_from_slice(&generation.to_le_bytes());
         for paths in [&settings.roots, &settings.excluded] {
-            put(&mut out, paths.len() as u64);
+            put(&mut prefix, paths.len() as u64);
             for path in paths {
-                text(&mut out, path);
+                text(&mut prefix, path);
             }
         }
-        cursors_and_unread(&mut out, cursors, &unread);
+        cursors_and_unread(&mut prefix, cursors, &unread);
         // Runs of about RUN bytes, each decodable on its own.
         let mut runs = vec![];
         let mut from = 0;
@@ -531,30 +586,46 @@ impl Ledger {
         for (i, (_, dir)) in dirs.iter().enumerate() {
             size += dir.names.len() + dir.entries.len() * 6 + 16;
             if size >= RUN || i + 1 == dirs.len() {
-                let mut run = vec![];
-                run_of(dirs[from..=i].iter().copied(), &mut run);
-                runs.push(run);
+                runs.push(&dirs[from..=i]);
                 (from, size) = (i + 1, 0);
             }
         }
-        put(&mut out, runs.len() as u64);
-        for run in &runs {
-            put(&mut out, run.len() as u64);
-        }
-        runs.iter().for_each(|run| out.extend_from_slice(run));
-        let body = out.len() - HEADER;
-        let check = checksum(&out[HEADER..]);
-        out[..8].copy_from_slice(MAGIC);
-        out[8..12].copy_from_slice(&VERSION.to_le_bytes());
-        out[12..16].copy_from_slice(&u32::from(settings.hidden).to_le_bytes());
-        out[16..24].copy_from_slice(&(body as u64).to_le_bytes());
-        out[24..32].copy_from_slice(&check.to_le_bytes());
-        replace(path, &out, stop)?;
+        let threads = cores();
+        let total = replace(path, stop, |file| {
+            let mut body = Summed::new(io::BufWriter::with_capacity(1 << 20, file));
+            body.write_all(&prefix)?;
+            // Each run behind its length, and a length of nothing to end.
+            for batch in runs.chunks(threads * 4) {
+                let encoded = spread(batch, threads, |run| {
+                    let mut out = vec![];
+                    run_of(run.iter().copied(), &mut out);
+                    out
+                });
+                for run in encoded {
+                    let mut length = vec![];
+                    put(&mut length, run.len() as u64);
+                    body.write_all(&length)?;
+                    body.write_all(&run)?;
+                }
+            }
+            body.write_all(&[0])?;
+            let (len, check, out) = body.finish()?;
+            let file = out.into_inner().map_err(|e| e.into_error())?;
+            let mut head = [0_u8; HEADER];
+            head[..8].copy_from_slice(MAGIC);
+            head[8..12].copy_from_slice(&VERSION.to_le_bytes());
+            head[12..16].copy_from_slice(&u32::from(settings.hidden).to_le_bytes());
+            head[16..24].copy_from_slice(&len.to_le_bytes());
+            head[24..32].copy_from_slice(&check.to_le_bytes());
+            io::Seek::seek(&mut *file, io::SeekFrom::Start(0))?;
+            file.write_all(&head)?;
+            Ok(HEADER as u64 + len)
+        })?;
         // The old log belongs to the old generation and is never read again.
         let _ = fs::remove_file(log_path(path));
         *self = Ledger {
             generation,
-            base: out.len() as u64,
+            base: total,
             log: 0,
             held: now,
             cursors: cursors.to_vec(),
@@ -580,48 +651,166 @@ pub fn save<'a>(
 
 /// The whole copy alone, without the log of changes after it.
 pub fn parse(bytes: &[u8], hidden: bool) -> Option<Saved> {
-    let (head, body) = bytes.split_at_checked(HEADER)?;
+    read(bytes, bytes.len() as u64, hidden)
+}
+
+// How much of the file is read at a time: whole megabytes, so the check is
+// taken over the same pieces it was written with.
+const BLOCK: usize = if cfg!(test) { 1 << 20 } else { 32 << 20 };
+
+// The body of a file, read a block at a time, with the sums of what has
+// been read so far.
+struct Body<R> {
+    from: R,
+    buffer: Vec<u8>,
+    // Where the unread part of the buffer starts.
+    at: usize,
+    left: u64,
+    sums: Vec<u64>,
+}
+
+impl<R: Read> Body<R> {
+    // Read the next block. Returns false at the end of the body.
+    fn more(&mut self) -> Option<bool> {
+        if self.left == 0 {
+            return Some(false);
+        }
+        self.buffer.drain(..self.at);
+        self.at = 0;
+        let start = self.buffer.len();
+        let take = self.left.min(BLOCK as u64) as usize;
+        self.buffer.resize(start + take, 0);
+        self.from.read_exact(&mut self.buffer[start..]).ok()?;
+        self.left -= take as u64;
+        let pieces: Vec<_> = self.buffer[start..].chunks(1 << 20).collect();
+        self.sums
+            .extend(spread(&pieces, cores(), |piece| sum(piece)));
+        Some(true)
+    }
+    fn rest(&self) -> &[u8] {
+        &self.buffer[self.at..]
+    }
+    // Read until `parse` succeeds on what is buffered, and step past what it took.
+    fn take<T>(&mut self, mut parse: impl FnMut(&mut Reader) -> Option<T>) -> Option<T> {
+        loop {
+            let mut r = Reader(self.rest());
+            if let Some(found) = parse(&mut r) {
+                self.at = self.buffer.len() - r.0.len();
+                return Some(found);
+            }
+            // Twice as much each time, so a long part is parsed a few
+            // times rather than once per block.
+            let mut read = false;
+            for _ in 0..(self.rest().len() / BLOCK).max(1) {
+                read |= self.more()?;
+            }
+            if !read {
+                return None;
+            }
+        }
+    }
+}
+
+// Read a copy from `from`, `total` bytes long, a block at a time. Folders
+// are decoded as their runs arrive, so the file is never held whole.
+fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
+    let mut head = [0_u8; HEADER];
+    from.read_exact(&mut head).ok()?;
     let word = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+    let version = u32::from_le_bytes(head[8..12].try_into().unwrap());
+    let len = word(16);
     if &head[..8] != MAGIC
-        || head[8..12] != VERSION.to_le_bytes()
+        || !(4..=VERSION).contains(&version)
         || head[12..16] != u32::from(hidden).to_le_bytes()
-        || word(16) != body.len() as u64
-        || word(24) != checksum(body)
+        || Some(len) != total.checked_sub(HEADER as u64)
     {
         return None;
     }
-    let mut r = Reader(body);
+    let mut body = Body {
+        from,
+        buffer: vec![],
+        at: 0,
+        left: len,
+        sums: vec![],
+    };
     let mut saved = Saved::default();
-    saved.ledger.generation = r.fixed()?;
-    for _ in 0..r.size()? {
-        saved.roots.push(r.text()?.into());
-    }
-    for _ in 0..r.size()? {
-        saved.excluded.push(r.text()?.into());
-    }
-    read_cursors_and_unread(&mut r, &mut saved.cursors, &mut saved.unread)?;
-    // The lengths of the runs, which together make up the rest of the file.
-    let count = r.size()?;
-    if count > r.0.len() {
-        return None;
-    }
-    let lens: Vec<_> = (0..count).map(|_| r.size()).collect::<Option<_>>()?;
-    let mut runs = Vec::with_capacity(count);
-    for len in lens {
-        runs.push(r.bytes(len)?);
-    }
-    if !r.0.is_empty() {
-        return None;
-    }
-    let decoded = spread(&runs, cores(), |run| read_run(run));
-    for dirs in decoded {
-        for (dir, digest) in dirs? {
-            saved.ledger.held.push((dir.path.clone(), digest));
-            saved.dirs.push(dir);
+    let (roots, excluded, cursors, unread) = body.take(|r| {
+        let generation = r.fixed()?;
+        let mut roots = vec![];
+        for _ in 0..r.size()? {
+            roots.push(PathBuf::from(r.text()?));
+        }
+        let mut excluded = vec![];
+        for _ in 0..r.size()? {
+            excluded.push(PathBuf::from(r.text()?));
+        }
+        let (mut cursors, mut unread) = (vec![], vec![]);
+        read_cursors_and_unread(r, &mut cursors, &mut unread)?;
+        saved.ledger.generation = generation;
+        Some((roots, excluded, cursors, unread))
+    })?;
+    (saved.roots, saved.excluded, saved.cursors, saved.unread) = (roots, excluded, cursors, unread);
+    // Version 4 lists the lengths of its runs first. Version 5 puts each
+    // length before its run and ends with a length of nothing.
+    let listed = if version == 4 {
+        let count = body.take(|r| r.size())?;
+        if count as u64 > len {
+            return None;
+        }
+        Some(body.take(|r| (0..count).map(|_| r.size()).collect::<Option<Vec<_>>>())?)
+    } else {
+        None
+    };
+    let mut next = 0;
+    loop {
+        // Every run whole in the buffer, decoded side by side.
+        let mut runs = vec![];
+        let mut r = Reader(body.rest());
+        let ended = loop {
+            let before = r.0;
+            let length = match &listed {
+                Some(all) => match all.get(next) {
+                    Some(&length) => length,
+                    None => break true,
+                },
+                None => match r.size() {
+                    Some(0) => break true,
+                    Some(length) => length,
+                    None => break false,
+                },
+            };
+            let Some(run) = r.bytes(length) else {
+                r.0 = before;
+                break false;
+            };
+            next += 1;
+            runs.push(run);
+        };
+        let used = body.rest().len() - r.0.len();
+        let decoded = spread(&runs, cores(), |run| read_run(run));
+        for dirs in decoded {
+            for (dir, digest) in dirs? {
+                saved.ledger.held.push((dir.path.clone(), digest));
+                saved.dirs.push(dir);
+            }
+        }
+        body.at += used;
+        if ended {
+            break;
+        }
+        if !body.more()? {
+            return None;
         }
     }
+    // Nothing may follow, and every byte must be as written.
+    if !body.rest().is_empty() || body.left != 0 {
+        return None;
+    }
+    if chain(len, &body.sums) != word(24) {
+        return None;
+    }
     let ledger = &mut saved.ledger;
-    ledger.base = bytes.len() as u64;
+    ledger.base = total;
     ledger.cursors = saved.cursors.clone();
     ledger.unread = saved.unread.clone();
     ledger.roots = saved.roots.clone();
@@ -731,7 +920,9 @@ fn replay(saved: &mut Saved, log: &[u8]) {
 
 /// The copy and every change logged after it.
 pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
-    let mut saved = parse(&fs::read(path).ok()?, hidden)?;
+    let file = fs::File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut saved = read(io::BufReader::with_capacity(1 << 16, file), total, hidden)?;
     if let Ok(log) = fs::read(log_path(path)) {
         replay(&mut saved, &log);
     }
@@ -776,5 +967,121 @@ pub fn clear(path: &Path, all: bool) {
         if ours && name.extension().is_some_and(|e| e == "tmp") {
             let _ = fs::remove_file(item.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> Vec<Directory> {
+        let mut all = vec![];
+        for n in 0..3000 {
+            let mut dir = Directory::new(Arc::from(
+                PathBuf::from(format!("/data/{:05}/inner", n)).as_path(),
+            ));
+            // One folder far larger than a block, the rest small.
+            let count = if n == 1500 { 120_000 } else { n % 40 };
+            for i in 0..count {
+                dir.push(
+                    &format!("File-{n}-{i}.Txt"),
+                    i % 7 == 0,
+                    i as u64,
+                    1_700_000_000 + i as i64,
+                );
+            }
+            all.push(dir);
+        }
+        all
+    }
+
+    fn settings() -> Settings {
+        Settings {
+            roots: vec!["/data".into()],
+            hidden: false,
+            excluded: vec!["/data/skip".into()],
+        }
+    }
+
+    fn same(a: &Saved, b: &[Directory]) {
+        assert_eq!(a.dirs.len(), b.len());
+        for (x, y) in a.dirs.iter().zip(b) {
+            assert_eq!(x.path, y.path);
+            assert_eq!(x.names, y.names);
+            assert!(x.entries == y.entries);
+        }
+    }
+
+    #[test]
+    fn a_file_written_and_read_in_pieces_is_whole() {
+        let dirs = folders();
+        let place = std::env::temp_dir().join(format!("bit-stream-{}", std::process::id()));
+        let file = place.join("index.bin");
+        let stop = AtomicBool::new(false);
+        save(&file, &settings(), dirs.iter(), &[], &stop).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert!(bytes.len() > 4 * BLOCK, "the test spans several blocks");
+        // The check written as the file streamed out is the one over its body.
+        assert_eq!(
+            u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
+            checksum(&bytes[HEADER..])
+        );
+        let back = load(&file, false).unwrap();
+        same(&back, &dirs);
+        assert_eq!(back.ledger.base, bytes.len() as u64);
+        assert_eq!(back.excluded, settings().excluded);
+        // Cut anywhere, or changed anywhere, it is refused.
+        for at in [HEADER, HEADER + 9, bytes.len() / 3, bytes.len() - 1] {
+            assert!(parse(&bytes[..at], false).is_none());
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x10;
+            assert!(parse(&bad, false).is_none());
+        }
+        let _ = fs::remove_dir_all(&place);
+    }
+
+    // The layout written before 5 lists every run's length first.
+    #[test]
+    fn a_file_of_version_four_is_still_read() {
+        let dirs = folders();
+        let mut sorted: Vec<_> = dirs.iter().map(|d| (d.path.to_str().unwrap(), d)).collect();
+        sorted.sort_unstable_by_key(|d| d.0);
+        let mut body = vec![];
+        body.extend_from_slice(&7_u64.to_le_bytes());
+        for paths in [&settings().roots, &settings().excluded] {
+            put(&mut body, paths.len() as u64);
+            for path in paths {
+                text(&mut body, path);
+            }
+        }
+        cursors_and_unread(&mut body, &[], &[]);
+        let runs: Vec<Vec<u8>> = sorted
+            .chunks(97)
+            .map(|chunk| {
+                let mut run = vec![];
+                run_of(chunk.iter().copied(), &mut run);
+                run
+            })
+            .collect();
+        put(&mut body, runs.len() as u64);
+        for run in &runs {
+            put(&mut body, run.len() as u64);
+        }
+        runs.iter().for_each(|run| body.extend_from_slice(run));
+        let mut file = vec![0; HEADER];
+        file[..8].copy_from_slice(MAGIC);
+        file[8..12].copy_from_slice(&4_u32.to_le_bytes());
+        file[16..24].copy_from_slice(&(body.len() as u64).to_le_bytes());
+        file[24..32].copy_from_slice(&checksum(&body).to_le_bytes());
+        file.extend_from_slice(&body);
+        let back = parse(&file, false).unwrap();
+        assert_eq!(back.ledger.generation, 7);
+        let want: Vec<_> = sorted.iter().map(|d| d.1).collect();
+        assert_eq!(back.dirs.len(), want.len());
+        for (x, y) in back.dirs.iter().zip(want) {
+            assert_eq!(x.path, y.path);
+            assert!(x.entries == y.entries);
+        }
+        assert!(parse(&file[..file.len() - 1], false).is_none());
     }
 }
