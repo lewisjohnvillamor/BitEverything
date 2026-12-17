@@ -279,6 +279,8 @@ enum Step {
 #[derive(Debug, Clone)]
 pub struct Regex {
     steps: Vec<Step>,
+    // Whether every match starts at the start of the name.
+    anchored: bool,
     // Text every match must contain, to find candidates fast; empty when
     // there is none.
     literal: String,
@@ -419,8 +421,17 @@ impl Regex {
         let mut steps = vec![];
         compile(&node, &mut steps, &mut 0)?;
         steps.push(Step::Done);
+        // A pattern every part of which begins with ^ starts at the start.
+        let anchored = match &node {
+            Node::Concat(items) => matches!(items.first(), Some(Node::Start)),
+            Node::Either(options) => options.iter().all(
+                |o| matches!(o, Node::Concat(items) if matches!(items.first(), Some(Node::Start))),
+            ),
+            _ => false,
+        };
         Ok(Self {
             steps,
+            anchored,
             literal: required(&node),
         })
     }
@@ -431,64 +442,119 @@ impl Regex {
     }
 
     // Every step reachable from `at` without taking a character, into `set`.
-    fn close(
-        &self,
-        at: usize,
-        pos: usize,
-        len: usize,
-        set: &mut Vec<usize>,
-        seen: &mut [u32],
-        mark: u32,
-    ) {
-        let mut stack = vec![at];
+    fn close(&self, at: usize, edges: (bool, bool), work: &mut Work) {
+        let Work {
+            seen,
+            mark,
+            stack,
+            next,
+            ..
+        } = work;
+        stack.push(at);
         while let Some(at) = stack.pop() {
-            if seen[at] == mark {
+            if seen[at] == *mark {
                 continue;
             }
-            seen[at] = mark;
+            seen[at] = *mark;
             match self.steps[at] {
                 Step::Split(a, b) => {
                     stack.push(b);
                     stack.push(a);
                 }
                 Step::Jump(a) => stack.push(a),
-                Step::Start if pos == 0 => stack.push(at + 1),
-                Step::End if pos == len => stack.push(at + 1),
+                Step::Start if edges.0 => stack.push(at + 1),
+                Step::End if edges.1 => stack.push(at + 1),
                 Step::Start | Step::End => {}
-                _ => set.push(at),
+                _ => next.push(at),
             }
         }
     }
 
     /// Whether some part of `text` matches.
     pub fn is_match(&self, text: &str) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        let len = chars.len();
-        let mut seen = vec![0_u32; self.steps.len()];
-        let mut mark = 1;
-        let (mut now, mut next) = (vec![], vec![]);
-        for pos in 0..=len {
-            // A match may start anywhere.
-            self.close(0, pos, len, &mut now, &mut seen, mark);
-            if now.iter().any(|&s| matches!(self.steps[s], Step::Done)) {
+        // The working sets are kept from one name to the next, so a search
+        // over millions of names does not allocate for each.
+        WORK.with(|work| {
+            let mut work = work.borrow_mut();
+            work.ready(self.steps.len());
+            self.run(text, &mut work)
+        })
+    }
+
+    fn run(&self, text: &str, work: &mut Work) -> bool {
+        let mut chars = text.chars().peekable();
+        let mut first = true;
+        loop {
+            // The states this character led to are in `now`. A new match
+            // may start here too, unless the pattern says where.
+            let last = chars.peek().is_none();
+            if first || !self.anchored {
+                self.close(0, (first, last), work);
+            }
+            let started = std::mem::take(&mut work.next);
+            work.now.extend_from_slice(&started);
+            work.next = started;
+            work.next.clear();
+            if work
+                .now
+                .iter()
+                .any(|&s| matches!(self.steps[s], Step::Done))
+            {
                 return true;
             }
-            let Some(&c) = chars.get(pos) else {
-                break;
+            let Some(c) = chars.next() else {
+                return false;
             };
-            mark += 1;
+            if work.now.is_empty() && self.anchored {
+                return false;
+            }
+            work.step();
+            let last = chars.peek().is_none();
+            let now = std::mem::take(&mut work.now);
             for &s in &now {
                 if let Step::Take(ranges, negate) = &self.steps[s]
                     && within(ranges, c) != *negate
                 {
-                    self.close(s + 1, pos + 1, len, &mut next, &mut seen, mark);
+                    self.close(s + 1, (false, last), work);
                 }
             }
-            std::mem::swap(&mut now, &mut next);
-            next.clear();
+            // What this character reached becomes the current set.
+            work.now = std::mem::replace(&mut work.next, now);
+            work.next.clear();
+            first = false;
         }
-        false
     }
+}
+
+// What a match keeps between characters, reused from one name to the next.
+#[derive(Default)]
+struct Work {
+    seen: Vec<u32>,
+    mark: u32,
+    stack: Vec<usize>,
+    now: Vec<usize>,
+    next: Vec<usize>,
+}
+
+impl Work {
+    fn ready(&mut self, steps: usize) {
+        if self.seen.len() < steps || self.mark > u32::MAX - 1_000_000 {
+            self.seen = vec![0; steps.max(self.seen.len())];
+            self.mark = 0;
+        }
+        self.step();
+        self.now.clear();
+        self.next.clear();
+    }
+
+    // A new character: nothing is marked yet.
+    fn step(&mut self) {
+        self.mark += 1;
+    }
+}
+
+thread_local! {
+    static WORK: std::cell::RefCell<Work> = std::cell::RefCell::default();
 }
 
 #[cfg(test)]
