@@ -14,6 +14,12 @@ Each engine indexes one generated folder, then the script measures:
 
 The two interfaces differ in cost, and Everything also keeps a window and
 tray icon. Both are noted in the output; nothing here is a desktop UI test.
+
+BIT_MODE=volumes puts the files on an NTFS volume of their own, made for the
+run, and has both engines index every fixed volume of the machine whole, as
+Everything does by default: each reads the volumes' file tables. Hidden and
+system files are included for both. Result sets are compared for the
+generated files; timings cover everything indexed.
 """
 import ctypes as c
 import os
@@ -32,6 +38,25 @@ FILES = int(os.environ.get("BIT_FILES", "1000000"))
 PER = 250
 QUERIES = ["atlas", "invoice", "04291", ".pdf", "not-present", "regex:^scan-\\d+1\\.png$"]
 ROUNDS = 11
+VOLUMES = os.environ.get("BIT_MODE") == "volumes"
+
+
+def volume():
+    """An NTFS volume of its own, X:, in a growable virtual disk."""
+    script = Path(tempfile.gettempdir()) / "bench-volume.txt"
+    script.write_text('create vdisk file="D:\\bench.vhdx" maximum=16384 type=expandable\n'
+                      "attach vdisk\ncreate partition primary\n"
+                      "format fs=ntfs quick label=bench\nassign letter=X\n")
+    sp.run(["diskpart", "/s", str(script)], check=True, stdout=sp.DEVNULL)
+    return Path("X:/")
+
+
+def fixed():
+    """Every fixed volume, as Everything would index them."""
+    k = c.windll.kernel32
+    mask = k.GetLogicalDrives()
+    return [f"{chr(65 + i)}:\\" for i in range(26)
+            if mask >> i & 1 and k.GetDriveTypeW(f"{chr(65 + i)}:\\") == 3]
 
 
 def fixture(root):
@@ -73,7 +98,11 @@ class Bit:
     def __init__(self, folder, db):
         # BIT_SAVE: the probe waits for its index file before it leaves.
         env = dict(os.environ, BIT_SAVE="1")
-        self.proc = sp.Popen([compare.PROBE, db, folder], stdin=sp.PIPE, stdout=sp.PIPE,
+        roots = [str(folder)]
+        if VOLUMES:
+            roots = fixed()
+            env["BIT_HIDDEN"] = "1"
+        self.proc = sp.Popen([compare.PROBE, db, *roots], stdin=sp.PIPE, stdout=sp.PIPE,
                              stderr=sp.PIPE, text=True, encoding="utf8", env=env)
         # The count comes once the index is complete and checked against the
         # disk. A relaunch can search its saved index before that: the probe
@@ -100,10 +129,10 @@ class Everything(compare.Everything):
 
     def __init__(self, folder, db):
         ini = folder.parent / "Everything.ini"
-        ini.write_text("[Everything]\napp_data=0\nrun_as_admin=0\n"
-                       "auto_include_fixed_volumes=0\nauto_include_removable_volumes=0\n"
-                       "auto_include_fixed_refs_volumes=0\n"
-                       f"folders={folder}\nfolder_monitor_changes=1\n"
+        where = ("auto_include_fixed_volumes=1\n" if VOLUMES else
+                 "auto_include_fixed_volumes=0\nauto_include_removable_volumes=0\n"
+                 f"auto_include_fixed_refs_volumes=0\nfolders={folder}\nfolder_monitor_changes=1\n")
+        ini.write_text("[Everything]\napp_data=0\nrun_as_admin=0\n" + where +
                        "index_file_size=1\nindex_date_modified=1\n", encoding="utf8")
         self.proc = sp.Popen([self.exe, "-startup", "-config", ini, "-db", db],
                              cwd=folder.parent)
@@ -111,7 +140,7 @@ class Everything(compare.Everything):
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
             if self.sdk.Everything_IsDBLoaded():
-                total, _ = self.search("file:", 1)
+                total, _ = self.search(f'"{folder}\\" file:' if VOLUMES else "file:", 1)
                 if total >= FILES:
                     # Files and folders, as BitEverything counts entries.
                     self.count, _ = self.search("", 1)
@@ -188,7 +217,7 @@ if __name__ == "__main__":
         print(f"Windows {sys.getwindowsversion().build}, {os.cpu_count()} logical CPUs")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         base = Path(tmp).resolve()
-        folder = base / "fixture"
+        folder = (volume() if VOLUMES else base) / "fixture"
         if WIN:
             compare.Everything.prepare(base)
             Everything.exe, Everything.sdk = compare.Everything.exe, compare.Everything.sdk
@@ -197,8 +226,13 @@ if __name__ == "__main__":
         if WIN:
             other = results(Everything, folder, base / "Everything.db")
             # Both must agree on what they find before their timings mean anything.
+            # Over whole volumes, each may count system files the other does
+            # not: the generated files are what both must agree on.
+            mine = str(folder).lower()
+            ours = lambda paths: {p for p in paths if p.lower().startswith(mine)}
             for q in QUERIES:
-                a, b = bit[q], other[q]
-                if a[0] != b[0] or set(a[1]) != set(b[1]):
-                    raise AssertionError(f"{q}: BitEverything {a[0]}, Everything {b[0]}")
-            print("Both engines returned the same full result set for every query.")
+                a, b = ours(bit[q][1]), ours(other[q][1])
+                if a != b or (not VOLUMES and bit[q][0] != other[q][0]):
+                    raise AssertionError(f"{q}: BitEverything {len(a)}, Everything {len(b)}")
+            print("Both engines returned the same full result set for every query"
+                  + (" within the generated files." if VOLUMES else "."))
