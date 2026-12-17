@@ -253,7 +253,8 @@ impl Gen {
         }
         let r = &mut self.rng;
         let subs = match depth {
-            0 => 60,
+            // A top folder holds about 300,000 entries' worth beneath it.
+            0 => (*budget / 300_000).max(60) as usize,
             1 | 2 => 40,
             3..=6 => {
                 // geometric-ish, mean ~1.3
