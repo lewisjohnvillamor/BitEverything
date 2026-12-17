@@ -26,8 +26,9 @@ impl Temp {
             .as_nanos();
         let path = std::env::temp_dir().join(format!("bit-{tag}-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
-        #[cfg(not(windows))]
-        let path = fs::canonicalize(path).unwrap();
+        // As the engine spells it: links resolved, and on Windows the long
+        // names a temporary folder's short ones stand for.
+        let path = biteverything::index::real(&path);
         Self(path)
     }
 }

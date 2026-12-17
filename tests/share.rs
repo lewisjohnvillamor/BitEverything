@@ -22,6 +22,7 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
     fs::create_dir_all(root.join("reports/2026")).unwrap();
     fs::create_dir_all(root.join("private")).unwrap();
     fs::write(root.join("reports/2026/invoice-march.pdf"), b"x").unwrap();
+    let root = biteverything::index::real(&root);
     fs::write(root.join("private/invoice-secret.pdf"), b"x").unwrap();
     let root = root.canonicalize().unwrap();
     let file = root.join("share.json");

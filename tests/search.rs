@@ -133,10 +133,7 @@ fn real_files_are_updated_without_explicit_reindex() {
     let name = format!("bit-test-{}-{stamp}", std::process::id());
     let tmp = Temp(std::env::temp_dir().join(name));
     fs::create_dir(&tmp.0).unwrap();
-    #[cfg(not(windows))]
-    let root = fs::canonicalize(&tmp.0).unwrap();
-    #[cfg(windows)]
-    let root = tmp.0.clone();
+    let root = biteverything::index::real(&tmp.0);
     let excluded = root.join("excluded");
     fs::create_dir(&excluded).unwrap();
     fs::write(excluded.join("private.txt"), b"").unwrap();
