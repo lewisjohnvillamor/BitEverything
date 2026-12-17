@@ -1981,7 +1981,7 @@ mod spilled {
         assert!(a == b);
         let o = mapped.find_path(Path::new("/s/000123/Leaf")).unwrap();
         assert_eq!(mapped.id_at(o), 123);
-        let mut folders = Folders::from_run(mapped, true);
+        let folders = Folders::from_run(mapped, true);
         assert_eq!(folders.by_id(77).unwrap(), Path::new("/s/000077/Leaf"));
         folders.set_fresh(Path::new("/s/000077/Leaf"));
         assert_eq!(folders.fresh(Path::new("/s/000077/Leaf")), Some(true));
