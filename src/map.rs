@@ -154,8 +154,11 @@ impl Drop for Map {
 pub struct Spill {
     file: io::BufWriter<fs::File>,
     len: usize,
-    #[cfg(unix)]
-    path: std::path::PathBuf,
+    // A write failed: nothing more goes in, so no array is ever recorded
+    // at a place the file does not hold it.
+    failed: bool,
+    // How much is surely in the file, as of the last flush.
+    good: usize,
 }
 
 impl Spill {
@@ -179,16 +182,29 @@ impl Spill {
         }
         fs::create_dir_all(folder)?;
         let file = open.open(&path)?;
+        // Nameless from the start: open, it can still be written, read and
+        // mapped, and nothing is left behind whatever happens next.
+        #[cfg(unix)]
+        let _ = fs::remove_file(&path);
         Ok(Self {
             file: io::BufWriter::with_capacity(1 << 20, file),
             len: 0,
-            #[cfg(unix)]
-            path,
+            failed: false,
+            good: 0,
         })
     }
 
     /// Write `items` aligned to eight bytes, and say where they start.
     pub fn put<T: Copy>(&mut self, items: &[T]) -> io::Result<usize> {
+        if self.failed {
+            return Err(io::Error::other("an earlier write failed"));
+        }
+        let at = self.write(items);
+        self.failed |= at.is_err();
+        at
+    }
+
+    fn write<T: Copy>(&mut self, items: &[T]) -> io::Result<usize> {
         use io::Write;
         let pad = self.len.next_multiple_of(8) - self.len;
         self.file.write_all(&[0; 8][..pad])?;
@@ -203,34 +219,55 @@ impl Spill {
         Ok(at)
     }
 
+    /// Push what was written so far into the file. What a block put is
+    /// relied on only once this has succeeded.
+    pub fn flush(&mut self) -> io::Result<()> {
+        use io::Write;
+        if self.failed {
+            return Err(io::Error::other("an earlier write failed"));
+        }
+        let done = self.file.flush();
+        self.failed |= done.is_err();
+        if done.is_ok() {
+            self.good = self.len;
+        }
+        done
+    }
+
     /// Map what was written. Where the system will not map it, it is read
     /// into memory instead: the index then just takes memory as usual.
-    pub fn finish(self) -> io::Result<Arc<Map>> {
+    pub fn finish(mut self) -> io::Result<Arc<Map>> {
         use io::{Read, Seek};
-        let mut file = self.file.into_inner().map_err(|e| e.into_error())?;
+        if !self.failed {
+            let _ = self.flush();
+        }
+        // Only what reached the file is mapped. Anything still buffered
+        // belongs to a block that failed to go in, and is left out.
+        let (mut file, _) = self.file.into_parts();
+        let len = self.good;
+        // Linux and macOS read a mapping from the same cache the writes
+        // went to. Windows is asked to make sure.
+        #[cfg(windows)]
         file.sync_data()?;
-        let map = match file.try_clone().and_then(|f| Map::of(f, self.len)) {
+        let map = match file.try_clone().and_then(|f| Map::of(f, len)) {
             Ok(map) => map,
             Err(_) => {
                 // Eight-byte words keep every array as aligned as written.
-                let mut held = vec![0_u64; self.len.div_ceil(8)];
+                let mut held = vec![0_u64; len.div_ceil(8)];
                 file.rewind()?;
                 let bytes = unsafe {
-                    std::slice::from_raw_parts_mut(held.as_mut_ptr() as *mut u8, self.len)
+                    std::slice::from_raw_parts_mut(held.as_mut_ptr() as *mut u8, len)
                 };
                 file.read_exact(bytes)?;
                 Map {
                     at: held.as_ptr() as *const u8,
-                    len: self.len,
+                    len,
                     held: Some(held),
                     #[cfg(windows)]
                     handles: (0, file),
                 }
             }
         };
-        // Mapped, the file needs no name: it goes when the mapping does.
-        #[cfg(unix)]
-        let _ = fs::remove_file(&self.path);
         Ok(Arc::new(map))
     }
 }

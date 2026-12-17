@@ -504,9 +504,10 @@ impl Builder {
             let Sealed::Held(block) = sealed else {
                 continue;
             };
-            // A block that cannot be written stays in memory.
-            let Ok(at) = block.write(spill) else {
-                continue;
+            // A block that cannot be written whole stays in memory, and so
+            // does every block after it.
+            let Ok(at) = block.write(spill).and_then(|at| spill.flush().map(|()| at)) else {
+                break;
             };
             let fresh = block
                 .fresh
@@ -1934,8 +1935,52 @@ mod spilled {
 
     // A run large enough to go to a mapped file reads back exactly as one
     // held in memory: paths, entries, names, lookups and fresh marks.
+    // The place spilled runs go is shared by the whole process.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn listing(n: usize) -> Vec<Directory> {
+        (0..n)
+            .map(|i| {
+                let mut d = Directory::new(Arc::from(
+                    PathBuf::from(format!("/s/{i:06}/Leaf")).as_path(),
+                ));
+                for j in 0..(i % 5) {
+                    d.push(&format!("File-{j}.Txt"), false, j as u64, 1_700_000_000);
+                }
+                d.id = i as u64;
+                d
+            })
+            .collect()
+    }
+
+    fn left(folder: &Path) -> usize {
+        std::fs::read_dir(folder).map_or(0, |r| r.count())
+    }
+
+    // A run kept whole, or a build given up, leaves no file behind.
+    #[test]
+    fn nothing_is_left_behind() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let folder = std::env::temp_dir().join(format!("bit-spill-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let run = build(listing((SPILL_AFTER + 2) * FOLDERS));
+        spill_to(Some(folder.clone()));
+        let same = run.filter(|_| true);
+        {
+            let mut b = RunBuilder::default();
+            for d in listing((SPILL_AFTER + 2) * FOLDERS) {
+                b.push(&d);
+            }
+        }
+        spill_to(None);
+        assert_eq!(same.folders(), run.folders());
+        assert_eq!(left(&folder), 0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn a_spilled_run_reads_as_one_in_memory() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let dirs = || {
             (0..(SPILL_AFTER + 8) * FOLDERS)
                 .map(|i| {

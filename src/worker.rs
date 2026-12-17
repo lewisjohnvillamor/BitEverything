@@ -54,6 +54,17 @@ impl Worker {
             let cache = crate::platform::cache();
             // In the low-memory mode, large runs of the index go to mapped
             // files beside it, or in the temporary folder without one.
+            // Files an earlier build left beside the index, before they
+            // were made nameless from the start.
+            if let Some(folder) = cache.as_ref().and_then(|p| p.parent()) {
+                for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                    let name = item.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with("blocks-") && name.ends_with(".map") {
+                        let _ = std::fs::remove_file(item.path());
+                    }
+                }
+            }
             biteverything::folders::spill_to(low_memory.then(|| {
                 cache
                     .as_ref()
