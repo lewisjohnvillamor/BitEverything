@@ -66,23 +66,57 @@ enum Field {
 const CONTENT_LIMIT: u64 = 64 << 20;
 
 // Whether the file at `path` holds `needle`, with ASCII letters in any case.
-// Read a piece at a time, so a large file costs no more memory than a small
-// one, and given up as soon as `cancel` says.
+// Only a regular file is read, never a link, pipe or device: a pipe or
+// device can block a read for ever, and a link can lead out of the folders
+// a search may see. Read a piece at a time, so a large file costs no more
+// memory than a small one, and given up as soon as `cancel` says.
 fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> bool {
     use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(before) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if file
-        .metadata()
-        .map_or(true, |m| !m.is_file() || m.len() > CONTENT_LIMIT)
+    if !before.is_file() || before.len() > CONTENT_LIMIT {
+        return false;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
     {
+        // Not through a link swapped in since, and never waiting on a pipe.
+        const NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+            0x100
+        } else {
+            0o400000
+        };
+        const NONBLOCK: i32 = if cfg!(target_os = "macos") {
+            0x4
+        } else {
+            0o4000
+        };
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, NOFOLLOW | NONBLOCK);
+    }
+    let Ok(mut file) = open.open(path) else {
+        return false;
+    };
+    // Still the regular file looked at, not something put in its place.
+    let Ok(now) = file.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if now.dev() != before.dev() || now.ino() != before.ino() {
+            return false;
+        }
+    }
+    if !now.is_file() || now.len() > CONTENT_LIMIT {
         return false;
     }
     let mut buffer = vec![0_u8; 1 << 16];
     let mut kept = 0;
-    let mut first = true;
-    let mut want = needle;
+    // How far into the file the buffer starts, for UTF-16 alignment.
+    let mut offset = 0_u64;
+    let mut wider = None;
     loop {
         if cancel() {
             return false;
@@ -94,20 +128,38 @@ fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> 
             return false;
         }
         let end = kept + n;
-        if first {
-            first = false;
-            // Text saved as UTF-16, as Windows often does, starts with its mark.
-            if buffer[..end].starts_with(&[0xff, 0xfe]) {
-                want = wide;
+        // Text saved as UTF-16, as Windows often does, starts with its mark.
+        let wide_text = *wider.get_or_insert_with(|| buffer[..end].starts_with(&[0xff, 0xfe]));
+        let want = if wide_text { wide } else { needle };
+        if wide_text {
+            // Only code units whose high byte is nothing are ASCII: lower
+            // those alone, so other characters are left as they are.
+            let first = kept + ((offset + kept as u64) % 2) as usize;
+            for unit in buffer[first..end].chunks_exact_mut(2) {
+                if unit[1] == 0 {
+                    unit[0].make_ascii_lowercase();
+                }
             }
+        } else {
+            buffer[kept..end].make_ascii_lowercase();
         }
-        buffer[kept..end].make_ascii_lowercase();
-        if memchr::memmem::find(&buffer[..end], want).is_some() {
-            return true;
+        let mut from = 0;
+        while let Some(at) = memchr::memmem::find(&buffer[from..end], want) {
+            let at = from + at;
+            // In UTF-16, a match starts on a code unit.
+            if !wide_text || (offset + at as u64).is_multiple_of(2) {
+                return true;
+            }
+            from = at + 1;
         }
-        // A match may straddle two pieces: keep the tail of this one.
-        let keep = (want.len().saturating_sub(1)).min(end);
+        // A match may straddle two pieces: keep the tail of this one, an
+        // even number of bytes for UTF-16, already lowered.
+        let mut keep = want.len().saturating_sub(1).min(end);
+        if wide_text && keep % 2 == 1 && keep < end {
+            keep += 1;
+        }
         buffer.copy_within(end - keep..end, 0);
+        offset += (end - keep) as u64;
         kept = keep;
         if kept == buffer.len() {
             return false;
@@ -150,11 +202,11 @@ fn parse(text: &str) -> Vec<Term> {
             .map(|_| &rest[8..])
             .filter(|t| !t.is_empty())
         {
-            let needle = crate::index::fold(text).into_bytes();
-            let wide = crate::index::fold(text)
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
+            // Lowered as the file's bytes are, ASCII letters alone, so the
+            // exact text typed is always found.
+            let lower = text.to_ascii_lowercase();
+            let wide = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let needle = lower.into_bytes();
             return Some(Term {
                 field: Field::Content(needle, wide),
                 negate: negated,
@@ -280,6 +332,13 @@ impl Query {
                     .iter()
                     .all(|w| now.iter().any(|n| memchr::memmem::find(n, w).is_some()))
         })
+    }
+
+    /// Whether this query reads inside files, as `content:` asks.
+    pub fn reads_contents(&self) -> bool {
+        parse(&self.text)
+            .iter()
+            .any(|t| matches!(t.field, Field::Content(..)))
     }
 
     pub fn search(

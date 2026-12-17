@@ -77,6 +77,10 @@ pub struct Request {
     pub folder: Option<PathBuf>,
     #[serde(default)]
     pub kind: Option<String>,
+    /// Whether the asker may search inside files. Matches reveal what a
+    /// file holds, so this is asked for, never assumed.
+    #[serde(default)]
+    pub contents: bool,
 }
 
 fn fifty() -> usize {
@@ -153,7 +157,14 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         kind,
         ..Query::default()
     };
-    if let Some(found) = query.search(snapshot.clone(), || false) {
+    if query.reads_contents() && !request.contents {
+        reply.error = Some("searching inside files was not allowed".into());
+        return reply;
+    }
+    // A search inside files can meet one that never answers, such as a
+    // network file on a server that went away. Give it so long, no more.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    if let Some(found) = query.search(snapshot.clone(), || std::time::Instant::now() > until) {
         reply.total = found.total;
         for i in 0..found.hits.len() {
             let (_, e) = found.row(i);

@@ -4,7 +4,7 @@ Effective 16 December 2026. Lewis Software Solutions publishes BitEverything.
 
 ## What the app reads
 
-BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file.
+BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, or when a search includes a `content:` term: then it reads regular files under 64 MiB that match the rest of that search, on this computer, and keeps nothing it read. Other programs using the app's shared index may search inside files only when they ask to and, for an assistant through Pro, only when you have allowed it to read files.
 
 ## What it keeps
 

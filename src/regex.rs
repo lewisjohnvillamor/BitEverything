@@ -25,6 +25,40 @@ const MOST: usize = 4096;
 
 struct Parser<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
+    // Groups open around the current place.
+    depth: usize,
+}
+
+// Groups nested deeper than this are refused, so neither parsing nor
+// compiling can run out of stack.
+const DEEPEST: usize = 128;
+
+// Ranges a class may hold once merged.
+const RANGES: usize = 512;
+
+// A character of a class as names are folded, where that is one character.
+fn folded(c: char) -> char {
+    let f: Vec<char> = crate::index::fold(&c.to_string()).chars().collect();
+    match f[..] {
+        [one] => one,
+        _ => c,
+    }
+}
+
+// Sorted, with overlapping and touching ranges joined.
+fn merged(mut ranges: Vec<(char, char)>) -> Result<Vec<(char, char)>, String> {
+    ranges.sort_unstable();
+    let mut out: Vec<(char, char)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a as u32 <= last.1 as u32 + 1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    if out.len() > RANGES {
+        return Err("a class is too large".into());
+    }
+    Ok(out)
 }
 
 impl Parser<'_> {
@@ -96,6 +130,10 @@ impl Parser<'_> {
         let c = self.chars.next().ok_or("the pattern ends too soon")?;
         Ok(match c {
             '(' => {
+                self.depth += 1;
+                if self.depth > DEEPEST {
+                    return Err("groups are nested too deeply".into());
+                }
                 // A group that only groups.
                 if self.chars.peek() == Some(&'?') {
                     self.chars.next();
@@ -107,6 +145,7 @@ impl Parser<'_> {
                 if self.chars.next() != Some(')') {
                     return Err("a group is not closed".into());
                 }
+                self.depth -= 1;
                 inner
             }
             '[' => self.class()?,
@@ -135,6 +174,7 @@ impl Parser<'_> {
             'S' => Node::Class(space, true),
             't' => Node::Class(vec![('\t', '\t')], false),
             'n' => Node::Class(vec![('\n', '\n')], false),
+            'r' => Node::Class(vec![('\r', '\r')], false),
             c if c.is_ascii_alphanumeric() => return Err(format!("\\{c} is not known")),
             c => literal(c),
         })
@@ -175,7 +215,10 @@ impl Parser<'_> {
                     Some(_) => {
                         let mut high = self.chars.next().unwrap();
                         if high == '\\' {
-                            high = self.chars.next().ok_or("a class is not closed")?;
+                            high = match self.escape(true)? {
+                                Node::Class(r, false) if r.len() == 1 && r[0].0 == r[0].1 => r[0].0,
+                                _ => return Err("a range ends in one character".into()),
+                            };
                         }
                         if high < low {
                             return Err("a range goes the wrong way".into());
@@ -184,10 +227,12 @@ impl Parser<'_> {
                     }
                 }
             } else {
+                // A single character as names are folded: [ς] is σ.
+                let low = folded(low);
                 ranges.push((low, low));
             }
         }
-        Ok(Node::Class(ranges, negate))
+        Ok(Node::Class(merged(ranges)?, negate))
     }
 }
 
@@ -209,7 +254,12 @@ fn literal(c: char) -> Node {
 // [A-Z] finds the lower case letters names are folded to.
 fn within(ranges: &[(char, char)], c: char) -> bool {
     let has = |c: char| ranges.iter().any(|&(a, b)| a <= c && c <= b);
-    has(c) || c.to_uppercase().any(has)
+    if has(c) {
+        return true;
+    }
+    // Only where the capital is one letter: ß is not SS for a class.
+    let mut upper = c.to_uppercase();
+    upper.len() == 1 && upper.next().is_some_and(has)
 }
 
 // One step of the automaton.
@@ -234,8 +284,11 @@ pub struct Regex {
     literal: String,
 }
 
-fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
-    if steps.len() > MOST {
+fn compile(node: &Node, steps: &mut Vec<Step>, work: &mut usize) -> Result<(), String> {
+    // Each call costs, even for a group that adds no step, so no pattern
+    // can make compiling take long.
+    *work += 1;
+    if steps.len() > MOST || *work > MOST * 4 {
         return Err("the pattern is too large".into());
     }
     match node {
@@ -244,7 +297,7 @@ fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
         Node::End => steps.push(Step::End),
         Node::Concat(items) => {
             for item in items {
-                compile(item, steps)?;
+                compile(item, steps, work)?;
             }
         }
         Node::Either(options) => {
@@ -254,13 +307,13 @@ fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
                 if i + 1 < options.len() {
                     let split = steps.len();
                     steps.push(Step::Split(split + 1, 0));
-                    compile(option, steps)?;
+                    compile(option, steps, work)?;
                     jumps.push(steps.len());
                     steps.push(Step::Jump(0));
                     let next = steps.len();
                     steps[split] = Step::Split(split + 1, next);
                 } else {
-                    compile(option, steps)?;
+                    compile(option, steps, work)?;
                 }
             }
             let end = steps.len();
@@ -270,14 +323,14 @@ fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         Node::Repeat(inner, low, high) => {
             for _ in 0..*low {
-                compile(inner, steps)?;
+                compile(inner, steps, work)?;
             }
             match high {
                 None => {
                     // As many more as there are.
                     let split = steps.len();
                     steps.push(Step::Split(split + 1, 0));
-                    compile(inner, steps)?;
+                    compile(inner, steps, work)?;
                     steps.push(Step::Jump(split));
                     let end = steps.len();
                     steps[split] = Step::Split(split + 1, end);
@@ -288,7 +341,7 @@ fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
                     for _ in *low..*high {
                         splits.push(steps.len());
                         steps.push(Step::Split(0, 0));
-                        compile(inner, steps)?;
+                        compile(inner, steps, work)?;
                     }
                     let end = steps.len();
                     for s in splits {
@@ -309,7 +362,12 @@ fn required(node: &Node) -> String {
     if let Node::Concat(items) = node {
         for item in items {
             match item {
-                Node::Class(r, false) if r.len() == 1 && r[0].0 == r[0].1 => run.push(r[0].0),
+                // Only a character names can hold: they are folded.
+                Node::Class(r, false)
+                    if r.len() == 1 && r[0].0 == r[0].1 && folded(r[0].0) == r[0].0 =>
+                {
+                    run.push(r[0].0)
+                }
                 Node::Repeat(inner, low, _) if *low >= 1 => {
                     // At least once: its own literal counts, but the run breaks.
                     if run.len() > best.len() {
@@ -352,13 +410,14 @@ impl Regex {
         }
         let mut parser = Parser {
             chars: pattern.chars().peekable(),
+            depth: 0,
         };
         let node = parser.either()?;
         if parser.chars.next().is_some() {
             return Err("a ) has no (".into());
         }
         let mut steps = vec![];
-        compile(&node, &mut steps)?;
+        compile(&node, &mut steps, &mut 0)?;
         steps.push(Step::Done);
         Ok(Self {
             steps,
@@ -462,6 +521,12 @@ mod tests {
         assert!(!m(r"^\D+$", "Read1"));
         assert!(m("[A-Z]{3}", "abc"));
         assert!(m("REPORT", "report.pdf"));
+        // Found by the review of this engine.
+        assert!(m("[R]eport", "Report.pdf"));
+        assert!(!m("^stra[A-Z]e$", "Straße"));
+        assert!(m("[ς]", "λόγος"));
+        assert!(!m(r"[\t-\r]", "abc"));
+        assert!(Regex::new(r"[a-\d]").is_err());
     }
 
     #[test]
@@ -480,6 +545,12 @@ mod tests {
         assert!(!r.is_match(&"a".repeat(2000)));
         let r = Regex::new("(a*)*$x").unwrap();
         assert!(!r.is_match(&"a".repeat(2000)));
+        // Groups that compile to nothing, repeated, and huge classes.
+        assert!(Regex::new("((((){1000}){1000}){1000}){1000}").is_err());
+        let wide = format!("(?:[{}]{{1000}}){{4}}", r"\w".repeat(2015));
+        let _ = Regex::new(&wide);
+        let deep = format!("{}a{}", "(".repeat(2000), ")".repeat(2000));
+        assert!(Regex::new(&deep).is_err());
         assert!(started.elapsed().as_secs() < 2);
     }
 

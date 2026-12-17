@@ -49,6 +49,8 @@ struct Options {
 fn options() -> Result<Options, String> {
     let mut request = Request {
         limit: 50,
+        // Run by the person in their own terminal: they may read their files.
+        contents: true,
         ..Request::default()
     };
     let (mut long, mut json, mut words) = (false, false, vec![]);

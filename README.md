@@ -75,7 +75,7 @@ bite -n 0 ext:mp4               # just the count
 bite --json budget              # for scripts
 ```
 
-While the app is running, `bite` asks its live index and answers in milliseconds. Otherwise it searches the index the app saved, and says how old that is; with none saved, it builds one first. It exits with 1 when nothing matched, as `grep` does. On a 214,000-file test folder it answered in 32 to 35 ms where `find` took 264 to 291 ms, and in 63 ms where `find` took 2.5 s after the disk cache was cleared. It searches names, not file contents.
+While the app is running, `bite` asks its live index and answers in milliseconds. Otherwise it searches the index the app saved, and says how old that is; with none saved, it builds one first. It exits with 1 when nothing matched, as `grep` does. On a 214,000-file test folder it answered in 32 to 35 ms where `find` took 264 to 291 ms, and in 63 ms where `find` took 2.5 s after the disk cache was cleared. It searches names, and reads inside files only for a `content:` term.
 
 On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`.
 
@@ -87,13 +87,13 @@ BitEverything Pro, sold separately, lets Claude Desktop, Claude Code, Codex, Cur
 
 ## Privacy and tradeoffs
 
-- Indexing reads names, sizes and modification times. An explicit preview can read file contents. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
+- Indexing reads names, sizes and modification times. File contents are read only for an explicit preview, or by a search with a `content:` term, which reads regular files under 64 MiB that match the rest of the query. Programs using the shared index, such as an assistant through Pro, may search inside files only when they are allowed to. Searches run locally. It has no accounts, telemetry, licensing checks, network server or bundled browser. Opening a result hands it to the system's associated application.
 - Locations, exclusions and the hidden-items preference are stored in `settings.json` in the OS application configuration directory. The index, which holds names, sizes and dates and nothing else, is kept in `index.bin` in the OS cache directory so the next launch can start from it. Later saves append only the folders that changed to `index.log` beside it, and the whole file is written again only when that log reaches a quarter of its size: five changed folders cost a 4 KB write instead of a 4.9 MB one. Turn off **Keep the index between launches** in Settings to delete that file and rebuild on every launch. A mounted remote folder can generate filesystem traffic.
 - After a restart the saved index is searchable immediately and is then brought up to date. On NTFS the change journal names the folders that changed while the app was closed, with or without administrator rights. Elsewhere each folder's own change time is compared with the saved one, in the order the folders lie on the disk, and a slower background pass reads every folder again to catch files edited in place. Until that pass reaches a file, its size and date may be those of the last run. Refresh rebuilds everything from the disk.
 - While the app runs, the NTFS change journal or file notifications update changed folders in batches. The status bar reports skipped items and limited monitoring. A drive that is unplugged keeps its saved index and is searchable again moments after it returns. Use Refresh after permission changes or when a filesystem drops events.
 - Started as administrator on Windows, the app reads a volume's file table directly, which indexes a whole drive in seconds. Without those rights it walks the folders instead, several at once on drives that have no moving parts. Files opened from an administrator's window also run as administrator, so prefer a normal launch for everyday use. Later launches are equally fast either way.
 - The scanner skips symbolic links, Windows junctions, non-UTF-8 filenames, special files and inaccessible items. Cloud placeholders are listed as the files they stand for. Hidden entries are off by default. Some scripts may need additional font coverage. The app follows the system theme and requires a working OpenGL desktop.
-- File content search, cloud sync and paid integrations are outside this build. MCP and payment providers would be separate opt-in components.
+- Cloud sync and paid integrations are outside this build. MCP and payment providers are separate opt-in components.
 
 ## Build from source
 

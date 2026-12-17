@@ -74,8 +74,12 @@ class Bit:
         # BIT_SAVE: the probe waits for its index file before it leaves.
         env = dict(os.environ, BIT_SAVE="1")
         self.proc = sp.Popen([compare.PROBE, db, folder], stdin=sp.PIPE, stdout=sp.PIPE,
-                             text=True, encoding="utf8", env=env)
+                             stderr=sp.PIPE, text=True, encoding="utf8", env=env)
+        # The count comes once the index is complete and checked against the
+        # disk. A relaunch can search its saved index before that: the probe
+        # says when, and that is read once it has gone.
         self.count = int(self.proc.stdout.readline())
+        self.loaded = None
 
     def search(self, q, limit):
         self.proc.stdin.write(f"{limit} {q}\n")
@@ -85,7 +89,10 @@ class Bit:
 
     def close(self):
         self.proc.stdin.close()
-        self.proc.wait(timeout=120)
+        _, err = self.proc.communicate(timeout=120)
+        for line in err.splitlines():
+            if line.startswith("saved index shown after"):
+                self.loaded = float(line.split()[4]) / 1000
 
 
 class Everything(compare.Everything):
@@ -100,14 +107,16 @@ class Everything(compare.Everything):
                        "index_file_size=1\nindex_date_modified=1\n", encoding="utf8")
         self.proc = sp.Popen([self.exe, "-startup", "-config", ini, "-db", db],
                              cwd=folder.parent)
+        self.loaded = None
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
             if self.sdk.Everything_IsDBLoaded():
                 total, _ = self.search("file:", 1)
                 if total >= FILES:
-                    self.count = total
+                    # Files and folders, as BitEverything counts entries.
+                    self.count, _ = self.search("", 1)
                     return
-            time.sleep(.05)
+            time.sleep(.005)
         self.close()
         raise TimeoutError("Everything index not ready")
 
@@ -127,12 +136,10 @@ class Everything(compare.Everything):
 
     def close(self):
         self.sdk.Everything_Reset()
-        # Asked to exit, Everything writes its database.
+        # Asked to exit, Everything writes its database. One that does not
+        # leave would not have written it: the comparison is void.
         sp.run([self.exe, "-exit"], check=False)
-        try:
-            self.proc.wait(timeout=120)
-        except sp.TimeoutExpired:
-            self.proc.terminate()
+        self.proc.wait(timeout=300)
 
 
 def launch(engine, folder, db, label):
@@ -141,7 +148,7 @@ def launch(engine, folder, db, label):
     elapsed = time.perf_counter() - started
     time.sleep(2)
     working, private = memory(client.proc)
-    print(f"{engine.name}: {label} {elapsed:.2f} s, {client.count} entries, "
+    print(f"{engine.name}: {label} {elapsed:.2f} s, {client.count} files and folders, "
           f"working set {working:.1f} MiB, private {private:.1f} MiB")
     return client
 
@@ -162,13 +169,17 @@ def results(engine, folder, db):
     finally:
         client.close()
     for q in QUERIES:
-        one, page = sorted(times[q][1])[1:], sorted(times[q][2000])[1:]
+        # The first round warms up; the rest count.
+        one, page = times[q][1][1:], times[q][2000][1:]
         print(f"  {q:28} {full[q][0]:8} hits  first {median(one):8.2f} ms  "
               f"2000 paths {median(page):8.2f} ms")
-    size = Path(db).stat().st_size / 2**20 if Path(db).exists() else float("nan")
-    print(f"  saved database {size:.1f} MiB")
-    client = launch(engine, folder, db, "relaunch from its database")
+    if not Path(db).exists() or Path(db).stat().st_size == 0:
+        raise AssertionError(f"{engine.name} left no saved database; a relaunch would rescan")
+    print(f"  saved database {Path(db).stat().st_size / 2**20:.1f} MiB")
+    client = launch(engine, folder, db, "relaunch to a complete index")
     client.close()
+    if client.loaded is not None:
+        print(f"  searchable from its database after {client.loaded:.2f} s")
     return full
 
 

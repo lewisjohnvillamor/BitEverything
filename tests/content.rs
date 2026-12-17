@@ -1,4 +1,5 @@
 //! Searching inside files.
+use biteverything::share;
 use biteverything::{
     index::{Directory, Snapshot},
     search::Query,
@@ -79,4 +80,194 @@ fn text_inside_files_is_found_in_any_case_and_encoding() {
     );
     assert!(found(&data, "content:absent").is_empty());
     let _ = fs::remove_dir_all(PathBuf::from(&root));
+}
+
+fn root(tag: &str) -> std::path::PathBuf {
+    let r = std::env::temp_dir().join(format!("rv2-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&r);
+    fs::create_dir_all(&r).unwrap();
+    biteverything::index::real(&r)
+}
+fn snap(root: &std::path::Path, names: &[&str]) -> Arc<Snapshot> {
+    let mut dir = Directory::new(Arc::from(root));
+    for n in names {
+        dir.push(n, false, 1, 1);
+    }
+    Arc::new(Snapshot::from_dirs(vec![dir]))
+}
+fn total(data: &Arc<Snapshot>, text: &str, limit: usize) -> usize {
+    Query {
+        text: text.into(),
+        limit,
+        ..Default::default()
+    }
+    .search(data.clone(), || false)
+    .unwrap()
+    .total
+}
+
+#[test]
+fn exact_greek_text_is_found() {
+    let r = root("sigma");
+    fs::write(r.join("g.txt"), "ο λόγος".as_bytes()).unwrap();
+    let d = snap(&r, &["g.txt"]);
+    assert_eq!(total(&d, "content:λόγος", 50), 1, "exact text not found");
+}
+
+#[test]
+fn utf16_text_beyond_ascii_is_found() {
+    let r = root("cjk");
+    let wide: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("中文".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(r.join("w.txt"), wide).unwrap();
+    let d = snap(&r, &["w.txt"]);
+    assert_eq!(total(&d, "content:中", 50), 1, "UTF-16 CJK not found");
+}
+
+#[test]
+fn utf16_lowering_makes_no_false_match() {
+    let r = root("cjkfp");
+    // U+4E41 bytes 41 4E become 61 4E = U+4E61 after ascii lowercasing
+    let wide: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("\u{4E41}".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(r.join("w.txt"), wide).unwrap();
+    let d = snap(&r, &["w.txt"]);
+    assert_eq!(total(&d, "content:\u{4E61}", 50), 0, "false positive");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_never_waited_on() {
+    let r = root("fifo");
+    fs::write(r.join("a.txt"), b"needle").unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(r.join("z.txt"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let d = snap(&r, &["a.txt", "z.txt"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(total(&d, "content:needle", 1));
+    });
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+        "search hung on FIFO"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_over_a_pipe_can_be_cancelled() {
+    let r = root("fifocancel");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(r.join("z.txt"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let d = snap(&r, &["z.txt"]);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s2 = stop.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let q = Query {
+            text: "content:x".into(),
+            ..Default::default()
+        };
+        let _ = tx.send(
+            q.search(d, || s2.load(std::sync::atomic::Ordering::Relaxed))
+                .is_none(),
+        );
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+        "cancel did not stop it"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_never_followed_out() {
+    let out = root("outside");
+    fs::write(out.join("secret.txt"), b"TOPSECRET").unwrap();
+    let r = root("inside");
+    std::os::unix::fs::symlink(out.join("secret.txt"), r.join("notes.txt")).unwrap();
+    let d = snap(&r, &["notes.txt"]);
+    let reply = share::answer(
+        &d,
+        std::slice::from_ref(&r),
+        &share::Request {
+            text: "content:topsecret".into(),
+            limit: 50,
+            within: vec![r.clone()],
+            contents: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(reply.total, 0, "read through symlink to {:?}", out);
+}
+
+#[test]
+fn the_share_reads_inside_files_only_when_allowed() {
+    let r = root("oracle");
+    fs::write(r.join("key.txt"), b"password=hunter2").unwrap();
+    let d = snap(&r, &["key.txt"]);
+    let ask = |t: &str| {
+        share::answer(
+            &d,
+            std::slice::from_ref(&r),
+            &share::Request {
+                text: t.into(),
+                limit: 50,
+                within: vec![r.clone()],
+                ..Default::default()
+            },
+        )
+        .total
+    };
+    // byte-by-byte oracle
+    let mut known = String::from("password=");
+    for _ in 0..7 {
+        for c in "abcdefghijklmnopqrstuvwxyz0123456789".chars() {
+            let t = format!("{known}{c}");
+            if ask(&format!("content:{t}")) == 1 {
+                known = t;
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        known, "password=",
+        "extracted {known} without leave to read files"
+    );
+    let allowed = share::answer(
+        &d,
+        std::slice::from_ref(&r),
+        &share::Request {
+            text: "content:hunter2".into(),
+            limit: 50,
+            within: vec![r.clone()],
+            contents: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(allowed.total, 1);
+}
+
+#[test]
+fn exact_capital_text_beyond_ascii_is_found() {
+    let r = root("upper");
+    fs::write(r.join("e.txt"), "ÉTÉ".as_bytes()).unwrap();
+    let d = snap(&r, &["e.txt"]);
+    assert_eq!(total(&d, "content:ÉTÉ", 50), 1, "exact text ÉTÉ not found");
 }
