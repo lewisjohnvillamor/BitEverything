@@ -1,0 +1,25 @@
+name: Head to head
+# Run by hand: indexing a million files takes a while, and the comparison
+# only means something on a fresh hosted runner.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Files to generate
+        default: "1000000"
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --no-default-features --locked --example probe
+      - run: python -u bench/headtohead.py
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          BIT_FILES: ${{ inputs.files }}
