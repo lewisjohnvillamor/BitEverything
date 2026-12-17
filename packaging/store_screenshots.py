@@ -111,7 +111,7 @@ def configure(roots, theme):
         {"roots": [str(r) for r in roots], "hidden": False, "excluded": []}))
     (folder / "preferences.json").write_text(json.dumps({
         "keep_index": True, "low_memory": False, "sidebar_expanded": True,
-        "hotkey": "Ctrl+Shift+Space", "saved": ["ext:pdf invoice", "date:7d"],
+        "hotkey": "Ctrl+Shift+Space", "saved": [],
         "startup": False, "theme": theme}))
 
 
@@ -174,7 +174,8 @@ def place(hwnd):
         extra_w = (outer.right - outer.left) - (seen.right - seen.left)
         extra_h = (outer.bottom - outer.top) - (seen.bottom - seen.top)
         left = seen.left - outer.left
-        user32.SetWindowPos(hwnd, 0, 40 - left, 40, WIDTH + extra_w, HEIGHT + extra_h, 0x0040)
+        # Kept above every other window, such as the runner's own console.
+        user32.SetWindowPos(hwnd, -1, 40 - left, 40, WIDTH + extra_w, HEIGHT + extra_h, 0x0040)
         time.sleep(0.5)
     seen = frame(hwnd)
     print(f"window {seen.right - seen.left}x{seen.bottom - seen.top} at {seen.left},{seen.top}")
