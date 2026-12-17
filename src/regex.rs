@@ -1,0 +1,496 @@
+//! Regular expressions for names, without a library. A pattern compiles to
+//! a small automaton that is run over a name once, keeping every state it
+//! could be in at the same time, so matching costs time in proportion to
+//! the name and the pattern, whatever the pattern is. No input can make it
+//! backtrack for long.
+//!
+//! The usual syntax: `.` `[abc]` `[^a-z]` `\d \w \s \D \W \S` and escapes,
+//! `^` `$`, groups `( )`, alternatives `|`, and `* + ?` `{m}` `{m,}` `{m,n}`.
+//! Names are matched as folded, so a pattern finds every case of a letter.
+
+#[derive(Debug, Clone, PartialEq)]
+enum Node {
+    // Any of these ranges of characters, or any not in them.
+    Class(Vec<(char, char)>, bool),
+    Start,
+    End,
+    Concat(Vec<Node>),
+    Either(Vec<Node>),
+    Repeat(Box<Node>, u32, Option<u32>),
+}
+
+// Patterns longer than this, or that expand past this many states, are
+// refused: a search box is no place for a megabyte of automaton.
+const MOST: usize = 4096;
+
+struct Parser<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+}
+
+impl Parser<'_> {
+    fn either(&mut self) -> Result<Node, String> {
+        let mut options = vec![self.concat()?];
+        while self.chars.peek() == Some(&'|') {
+            self.chars.next();
+            options.push(self.concat()?);
+        }
+        Ok(if options.len() == 1 {
+            options.pop().unwrap()
+        } else {
+            Node::Either(options)
+        })
+    }
+
+    fn concat(&mut self) -> Result<Node, String> {
+        let mut items = vec![];
+        while let Some(&c) = self.chars.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            let atom = self.atom()?;
+            items.push(self.quantified(atom)?);
+        }
+        Ok(Node::Concat(items))
+    }
+
+    fn quantified(&mut self, atom: Node) -> Result<Node, String> {
+        let (low, high) = match self.chars.peek() {
+            Some('*') => (0, None),
+            Some('+') => (1, None),
+            Some('?') => (0, Some(1)),
+            Some('{') => {
+                self.chars.next();
+                let number = |p: &mut Self| {
+                    let mut n = String::new();
+                    while let Some(c) = p.chars.peek().filter(|c| c.is_ascii_digit()) {
+                        n.push(*c);
+                        p.chars.next();
+                    }
+                    n.parse::<u32>().ok()
+                };
+                let low = number(self).ok_or("a count is a number")?;
+                let high = if self.chars.peek() == Some(&',') {
+                    self.chars.next();
+                    number(self)
+                } else {
+                    Some(low)
+                };
+                if self.chars.next() != Some('}') {
+                    return Err("a count ends with }".into());
+                }
+                if high.is_some_and(|h| h < low) || low > 1000 || high.is_some_and(|h| h > 1000) {
+                    return Err("a count is too large or the wrong way round".into());
+                }
+                return Ok(Node::Repeat(Box::new(atom), low, high));
+            }
+            _ => return Ok(atom),
+        };
+        self.chars.next();
+        if matches!(atom, Node::Start | Node::End) {
+            return Err("nothing to repeat".into());
+        }
+        Ok(Node::Repeat(Box::new(atom), low, high))
+    }
+
+    fn atom(&mut self) -> Result<Node, String> {
+        let c = self.chars.next().ok_or("the pattern ends too soon")?;
+        Ok(match c {
+            '(' => {
+                // A group that only groups.
+                if self.chars.peek() == Some(&'?') {
+                    self.chars.next();
+                    if self.chars.next() != Some(':') {
+                        return Err("only (?: ) groups are known".into());
+                    }
+                }
+                let inner = self.either()?;
+                if self.chars.next() != Some(')') {
+                    return Err("a group is not closed".into());
+                }
+                inner
+            }
+            '[' => self.class()?,
+            '.' => Node::Class(vec![], true),
+            '^' => Node::Start,
+            '$' => Node::End,
+            '\\' => self.escape(false)?,
+            '*' | '+' | '?' | '{' => return Err("nothing to repeat".into()),
+            c => literal(c),
+        })
+    }
+
+    // A backslash and what follows. Inside a class, only single characters
+    // and the shorthand classes make sense.
+    fn escape(&mut self, _in_class: bool) -> Result<Node, String> {
+        let c = self.chars.next().ok_or("a pattern cannot end with \\")?;
+        let digits = vec![('0', '9')];
+        let word = vec![('0', '9'), ('a', 'z'), ('A', 'Z'), ('_', '_')];
+        let space = vec![(' ', ' '), ('\t', '\r')];
+        Ok(match c {
+            'd' => Node::Class(digits, false),
+            'D' => Node::Class(digits, true),
+            'w' => Node::Class(word, false),
+            'W' => Node::Class(word, true),
+            's' => Node::Class(space, false),
+            'S' => Node::Class(space, true),
+            't' => Node::Class(vec![('\t', '\t')], false),
+            'n' => Node::Class(vec![('\n', '\n')], false),
+            c if c.is_ascii_alphanumeric() => return Err(format!("\\{c} is not known")),
+            c => literal(c),
+        })
+    }
+
+    fn class(&mut self) -> Result<Node, String> {
+        let negate = self.chars.peek() == Some(&'^');
+        if negate {
+            self.chars.next();
+        }
+        let mut ranges = vec![];
+        let mut first = true;
+        loop {
+            let c = self.chars.next().ok_or("a class is not closed")?;
+            if c == ']' && !first {
+                break;
+            }
+            first = false;
+            let low = if c == '\\' {
+                match self.escape(true)? {
+                    Node::Class(r, false) if r.len() == 1 && r[0].0 == r[0].1 => r[0].0,
+                    Node::Class(r, false) => {
+                        ranges.extend(r);
+                        continue;
+                    }
+                    _ => return Err("that shorthand cannot be negated inside a class".into()),
+                }
+            } else {
+                c
+            };
+            if self.chars.peek() == Some(&'-') {
+                self.chars.next();
+                match self.chars.peek() {
+                    Some(']') | None => {
+                        ranges.push((low, low));
+                        ranges.push(('-', '-'));
+                    }
+                    Some(_) => {
+                        let mut high = self.chars.next().unwrap();
+                        if high == '\\' {
+                            high = self.chars.next().ok_or("a class is not closed")?;
+                        }
+                        if high < low {
+                            return Err("a range goes the wrong way".into());
+                        }
+                        ranges.push((low, high));
+                    }
+                }
+            } else {
+                ranges.push((low, low));
+            }
+        }
+        Ok(Node::Class(ranges, negate))
+    }
+}
+
+// A character as names are folded: one or, rarely, several.
+fn literal(c: char) -> Node {
+    let folded: Vec<char> = crate::index::fold(&c.to_string()).chars().collect();
+    match folded[..] {
+        [one] => Node::Class(vec![(one, one)], false),
+        _ => Node::Concat(
+            folded
+                .into_iter()
+                .map(|c| Node::Class(vec![(c, c)], false))
+                .collect(),
+        ),
+    }
+}
+
+// Whether a folded character is in a class, as given or in capitals, so
+// [A-Z] finds the lower case letters names are folded to.
+fn within(ranges: &[(char, char)], c: char) -> bool {
+    let has = |c: char| ranges.iter().any(|&(a, b)| a <= c && c <= b);
+    has(c) || c.to_uppercase().any(has)
+}
+
+// One step of the automaton.
+#[derive(Debug, Clone)]
+enum Step {
+    // Take a character in (or, negated, not in) these ranges.
+    Take(Vec<(char, char)>, bool),
+    // Go on at either place.
+    Split(usize, usize),
+    Jump(usize),
+    Start,
+    End,
+    Done,
+}
+
+/// A compiled pattern.
+#[derive(Debug, Clone)]
+pub struct Regex {
+    steps: Vec<Step>,
+    // Text every match must contain, to find candidates fast; empty when
+    // there is none.
+    literal: String,
+}
+
+fn compile(node: &Node, steps: &mut Vec<Step>) -> Result<(), String> {
+    if steps.len() > MOST {
+        return Err("the pattern is too large".into());
+    }
+    match node {
+        Node::Class(ranges, negate) => steps.push(Step::Take(ranges.clone(), *negate)),
+        Node::Start => steps.push(Step::Start),
+        Node::End => steps.push(Step::End),
+        Node::Concat(items) => {
+            for item in items {
+                compile(item, steps)?;
+            }
+        }
+        Node::Either(options) => {
+            // A chain of splits, each to one option, all joining after.
+            let mut jumps = vec![];
+            for (i, option) in options.iter().enumerate() {
+                if i + 1 < options.len() {
+                    let split = steps.len();
+                    steps.push(Step::Split(split + 1, 0));
+                    compile(option, steps)?;
+                    jumps.push(steps.len());
+                    steps.push(Step::Jump(0));
+                    let next = steps.len();
+                    steps[split] = Step::Split(split + 1, next);
+                } else {
+                    compile(option, steps)?;
+                }
+            }
+            let end = steps.len();
+            for j in jumps {
+                steps[j] = Step::Jump(end);
+            }
+        }
+        Node::Repeat(inner, low, high) => {
+            for _ in 0..*low {
+                compile(inner, steps)?;
+            }
+            match high {
+                None => {
+                    // As many more as there are.
+                    let split = steps.len();
+                    steps.push(Step::Split(split + 1, 0));
+                    compile(inner, steps)?;
+                    steps.push(Step::Jump(split));
+                    let end = steps.len();
+                    steps[split] = Step::Split(split + 1, end);
+                }
+                Some(high) => {
+                    // Up to so many more, each one optional.
+                    let mut splits = vec![];
+                    for _ in *low..*high {
+                        splits.push(steps.len());
+                        steps.push(Step::Split(0, 0));
+                        compile(inner, steps)?;
+                    }
+                    let end = steps.len();
+                    for s in splits {
+                        steps[s] = Step::Split(s + 1, end);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Text every match of `node` contains: the longest run of single characters
+// in a sequence that is always taken.
+fn required(node: &Node) -> String {
+    let mut best = String::new();
+    let mut run = String::new();
+    if let Node::Concat(items) = node {
+        for item in items {
+            match item {
+                Node::Class(r, false) if r.len() == 1 && r[0].0 == r[0].1 => run.push(r[0].0),
+                Node::Repeat(inner, low, _) if *low >= 1 => {
+                    // At least once: its own literal counts, but the run breaks.
+                    if run.len() > best.len() {
+                        best = std::mem::take(&mut run);
+                    }
+                    run.clear();
+                    let inside = required(&Node::Concat(vec![(**inner).clone()]));
+                    if inside.len() > best.len() {
+                        best = inside;
+                    }
+                }
+                Node::Start | Node::End => {}
+                other => {
+                    if run.len() > best.len() {
+                        best = std::mem::take(&mut run);
+                    }
+                    run.clear();
+                    let inside = match other {
+                        Node::Concat(_) => required(other),
+                        _ => String::new(),
+                    };
+                    if inside.len() > best.len() {
+                        best = inside;
+                    }
+                }
+            }
+        }
+    }
+    if run.len() > best.len() {
+        best = run;
+    }
+    best
+}
+
+impl Regex {
+    /// Compile `pattern`. Its letters match names in any case.
+    pub fn new(pattern: &str) -> Result<Self, String> {
+        if pattern.len() > MOST {
+            return Err("the pattern is too long".into());
+        }
+        let mut parser = Parser {
+            chars: pattern.chars().peekable(),
+        };
+        let node = parser.either()?;
+        if parser.chars.next().is_some() {
+            return Err("a ) has no (".into());
+        }
+        let mut steps = vec![];
+        compile(&node, &mut steps)?;
+        steps.push(Step::Done);
+        Ok(Self {
+            steps,
+            literal: required(&node),
+        })
+    }
+
+    /// Text every match contains.
+    pub fn literal(&self) -> &str {
+        &self.literal
+    }
+
+    // Every step reachable from `at` without taking a character, into `set`.
+    fn close(
+        &self,
+        at: usize,
+        pos: usize,
+        len: usize,
+        set: &mut Vec<usize>,
+        seen: &mut [u32],
+        mark: u32,
+    ) {
+        let mut stack = vec![at];
+        while let Some(at) = stack.pop() {
+            if seen[at] == mark {
+                continue;
+            }
+            seen[at] = mark;
+            match self.steps[at] {
+                Step::Split(a, b) => {
+                    stack.push(b);
+                    stack.push(a);
+                }
+                Step::Jump(a) => stack.push(a),
+                Step::Start if pos == 0 => stack.push(at + 1),
+                Step::End if pos == len => stack.push(at + 1),
+                Step::Start | Step::End => {}
+                _ => set.push(at),
+            }
+        }
+    }
+
+    /// Whether some part of `text` matches.
+    pub fn is_match(&self, text: &str) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        let len = chars.len();
+        let mut seen = vec![0_u32; self.steps.len()];
+        let mut mark = 1;
+        let (mut now, mut next) = (vec![], vec![]);
+        for pos in 0..=len {
+            // A match may start anywhere.
+            self.close(0, pos, len, &mut now, &mut seen, mark);
+            if now.iter().any(|&s| matches!(self.steps[s], Step::Done)) {
+                return true;
+            }
+            let Some(&c) = chars.get(pos) else {
+                break;
+            };
+            mark += 1;
+            for &s in &now {
+                if let Step::Take(ranges, negate) = &self.steps[s]
+                    && within(ranges, c) != *negate
+                {
+                    self.close(s + 1, pos + 1, len, &mut next, &mut seen, mark);
+                }
+            }
+            std::mem::swap(&mut now, &mut next);
+            next.clear();
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Regex;
+
+    fn m(pattern: &str, text: &str) -> bool {
+        Regex::new(pattern)
+            .unwrap()
+            .is_match(&crate::index::fold(text))
+    }
+
+    #[test]
+    fn the_usual_syntax_matches_as_expected() {
+        assert!(m("rep.rt", "Annual Report.pdf"));
+        assert!(m(r"^img_\d{4}\.jpe?g$", "IMG_2041.JPG"));
+        assert!(!m(r"^img_\d{4}\.jpe?g$", "IMG_204.JPG"));
+        assert!(m(r"\.(docx?|pdf)$", "notes.DOC"));
+        assert!(!m(r"\.(docx?|pdf)$", "notes.docs"));
+        assert!(m("[^a-z0-9]", "a b"));
+        assert!(!m("^[a-z]+$", "ab1"));
+        assert!(m("a{2,3}b", "caaab"));
+        assert!(!m("^a{2,3}b", "aaaab"));
+        assert!(m("^$", ""));
+        assert!(m("colou?r", "Color.txt"));
+        assert!(m(r"[\d-]+", "2024-01"));
+        assert!(m("(?:ab)+c", "ababc"));
+        assert!(m("ß", "STRAßE"));
+        assert!(m(r"^\D+$", "Readme"));
+        assert!(!m(r"^\D+$", "Read1"));
+        assert!(m("[A-Z]{3}", "abc"));
+        assert!(m("REPORT", "report.pdf"));
+    }
+
+    #[test]
+    fn bad_patterns_are_refused_not_run() {
+        for bad in ["(", "a)", "[a", "*a", "a{3,2}", r"\q", "x{9999}", "a**"] {
+            assert!(Regex::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    // Patterns that make a backtracking matcher take exponential time finish
+    // here at once.
+    #[test]
+    fn no_pattern_is_slow() {
+        let started = std::time::Instant::now();
+        let r = Regex::new("(a|a)*(a|a)*(a|a)*b").unwrap();
+        assert!(!r.is_match(&"a".repeat(2000)));
+        let r = Regex::new("(a*)*$x").unwrap();
+        assert!(!r.is_match(&"a".repeat(2000)));
+        assert!(started.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn a_required_literal_is_found() {
+        assert_eq!(Regex::new(r"^img_\d+\.jpg$").unwrap().literal(), "img_");
+        assert_eq!(
+            Regex::new("annual report").unwrap().literal(),
+            "annual report"
+        );
+        assert_eq!(Regex::new("a|b").unwrap().literal(), "");
+        assert_eq!(Regex::new(r"\d+invoice").unwrap().literal(), "invoice");
+    }
+}

@@ -571,3 +571,49 @@ fn extension_terms_skip_folders_without_losing_matches() {
         assert_eq!(r.total, expected, "{text}");
     }
 }
+
+// A pattern finds exactly the names a check of every name finds, alone,
+// negated, or beside other terms; one that does not compile finds nothing.
+#[test]
+fn patterns_find_exactly_what_checking_every_name_finds() {
+    let data = wide();
+    let all: Vec<String> = data
+        .listings()
+        .iter()
+        .flat_map(|d| {
+            d.entries
+                .iter()
+                .map(|e| d.folded(e).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (text, pattern, negate, also) in [
+        (r"regex:^inv.*\d$", r"^inv.*\d$", false, None),
+        (r"regex:o[a-c]", "o[a-c]", false, None),
+        (r"regex:(re|in)v", "(re|in)v", false, None),
+        (r"-regex:[aeiou]{2}", "[aeiou]{2}", true, None),
+        (r"in regex:\d{2,}", r"\d{2,}", false, Some("in")),
+        (r"REGEX:^[A-Z]", "^[a-z]", false, None),
+    ] {
+        let r = biteverything::regex::Regex::new(pattern).unwrap();
+        let expected = all
+            .iter()
+            .filter(|n| r.is_match(n) != negate && also.is_none_or(|a| n.contains(a)))
+            .count();
+        let q = Query {
+            text: text.into(),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            q.search(data.clone(), || false).unwrap().total,
+            expected,
+            "{text}"
+        );
+    }
+    let broken = Query {
+        text: "regex:(unclosed".into(),
+        ..Default::default()
+    };
+    assert_eq!(broken.search(data.clone(), || false).unwrap().total, 0);
+}

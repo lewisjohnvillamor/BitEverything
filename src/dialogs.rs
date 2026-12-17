@@ -130,6 +130,8 @@ impl App {
             ("*.png size:>1mb", "Images larger than 1 MiB"),
             ("date:7d", "Modified in the last 7 days"),
             ("date:today", "Modified today"),
+            ("regex:^img_\\d+\\.jpg$", "A pattern in the name"),
+            ("content:budget ext:txt", "Text inside files (slower)"),
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized(

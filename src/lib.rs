@@ -3,6 +3,7 @@ pub mod folders;
 pub mod index;
 pub mod mft;
 pub mod ntfs;
+pub mod regex;
 pub mod search;
 pub mod share;
 pub mod store;

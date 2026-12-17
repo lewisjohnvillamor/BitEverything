@@ -55,6 +55,64 @@ enum Field {
     Extension(Vec<String>),
     Size(Ordering, u64),
     Date(i64, i64),
+    Regex(crate::regex::Regex),
+    // Text inside the file, as folded, and as UTF-16 spells it.
+    Content(Vec<u8>, Vec<u8>),
+    // A pattern that does not compile matches nothing.
+    Nothing,
+}
+
+// Files larger than this are not read for their contents.
+const CONTENT_LIMIT: u64 = 64 << 20;
+
+// Whether the file at `path` holds `needle`, with ASCII letters in any case.
+// Read a piece at a time, so a large file costs no more memory than a small
+// one, and given up as soon as `cancel` says.
+fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file
+        .metadata()
+        .map_or(true, |m| !m.is_file() || m.len() > CONTENT_LIMIT)
+    {
+        return false;
+    }
+    let mut buffer = vec![0_u8; 1 << 16];
+    let mut kept = 0;
+    let mut first = true;
+    let mut want = needle;
+    loop {
+        if cancel() {
+            return false;
+        }
+        let Ok(n) = file.read(&mut buffer[kept..]) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        let end = kept + n;
+        if first {
+            first = false;
+            // Text saved as UTF-16, as Windows often does, starts with its mark.
+            if buffer[..end].starts_with(&[0xff, 0xfe]) {
+                want = wide;
+            }
+        }
+        buffer[kept..end].make_ascii_lowercase();
+        if memchr::memmem::find(&buffer[..end], want).is_some() {
+            return true;
+        }
+        // A match may straddle two pieces: keep the tail of this one.
+        let keep = (want.len().saturating_sub(1)).min(end);
+        buffer.copy_within(end - keep..end, 0);
+        kept = keep;
+        if kept == buffer.len() {
+            return false;
+        }
+    }
 }
 
 struct Term {
@@ -71,7 +129,38 @@ fn parse(text: &str) -> Vec<Term> {
         c.is_whitespace() && !quoted
     })
     .filter_map(|word| {
-        let word = crate::index::fold(&word.replace('"', ""));
+        let raw = word.replace('"', "");
+        let bare = raw.strip_prefix('-').filter(|w| !w.is_empty());
+        let (negated, rest) = (bare.is_some(), bare.unwrap_or(&raw));
+        // A pattern keeps its case: \D is not \d.
+        if let Some(pattern) = rest
+            .get(..6)
+            .filter(|p| p.eq_ignore_ascii_case("regex:"))
+            .map(|_| &rest[6..])
+        {
+            let field = crate::regex::Regex::new(pattern).map_or(Field::Nothing, Field::Regex);
+            return Some(Term {
+                field,
+                negate: negated,
+            });
+        }
+        if let Some(text) = rest
+            .get(..8)
+            .filter(|p| p.eq_ignore_ascii_case("content:"))
+            .map(|_| &rest[8..])
+            .filter(|t| !t.is_empty())
+        {
+            let needle = crate::index::fold(text).into_bytes();
+            let wide = crate::index::fold(text)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            return Some(Term {
+                field: Field::Content(needle, wide),
+                negate: negated,
+            });
+        }
+        let word = crate::index::fold(&raw);
         let negate = word.starts_with('-') && word.len() > 1;
         let word = if negate { &word[1..] } else { &word };
         if word.is_empty() {
@@ -237,6 +326,16 @@ impl Query {
             Field::Name(f) => f,
             _ => unreachable!(),
         });
+        // Text a pattern's every match contains finds its candidates as a
+        // name term would; the pattern itself is checked on each.
+        let required = required.or_else(|| {
+            terms.iter().find_map(|t| match &t.field {
+                Field::Regex(r) if !t.negate && !r.literal().is_empty() => {
+                    Some(Finder::new(r.literal().as_bytes()).into_owned())
+                }
+                _ => None,
+            })
+        });
         let key_of = |e: &Entry| -> u64 {
             let time = |t: i64| (t as u64) ^ (1 << 63);
             match self.sort {
@@ -328,6 +427,7 @@ impl Query {
             .map(|run| roots.iter().map(|r| run.subtree_of(r)).collect())
             .collect();
         let limit = self.limit;
+        let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
         // A prefix of k results is sufficient. After every batch discard
         // everything beyond the kth element. The cutoff can only improve,
         // so later candidates behind it never need to enter the buffer.
@@ -409,6 +509,8 @@ impl Query {
                             continue;
                         }
                     }
+                    // The folder's path, once a file in it is to be read.
+                    let mut folder: Option<PathBuf> = None;
                     for ei in entries {
                         let e = &block.entries[ei];
                         if ei % 4096 == 0 && cancel() {
@@ -440,6 +542,8 @@ impl Query {
                         }
                         let matched = terms.iter().all(|term| {
                             let found = match &term.field {
+                                // Read last, once everything else agrees.
+                                Field::Content(..) => return true,
                                 Field::Name(f) => {
                                     let pos = f.find(name.as_bytes());
                                     if pos == Some(0) && !term.negate {
@@ -457,12 +561,27 @@ impl Query {
                                             ext.iter().any(|s| s == suffix)
                                         })
                                 }
+                                Field::Regex(r) => r.is_match(name),
+                                Field::Nothing => false,
                                 Field::Path(_) => unreachable!(),
                             };
                             found != term.negate
                         });
                         if !matched {
                             continue;
+                        }
+                        if reads {
+                            let here = folder.get_or_insert_with(|| block.path(fi));
+                            let file = here.join(&*crate::index::spelled(&block.names, e));
+                            let inside = |needle: &[u8], wide: &[u8]| {
+                                e.kind() != Kind::Folder && holds(&file, needle, wide, &cancel)
+                            };
+                            if !terms.iter().all(|t| match &t.field {
+                                Field::Content(needle, wide) => inside(needle, wide) != t.negate,
+                                _ => true,
+                            }) {
+                                continue;
+                            }
                         }
                         total += 1;
                         if limit == 0 {

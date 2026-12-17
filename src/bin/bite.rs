@@ -27,7 +27,8 @@ bite: find files by name, instantly
 Usage: bite [options] <words>...
 
 Every word must appear in the name, in any case. Filters work as in the
-app: ext:pdf  size:>10mb  date:7d  path:projects  -word to leave out.
+app: ext:pdf  size:>10mb  date:7d  path:projects  regex:^img_\\d+  content:text
+(reads inside files, slower)  -word to leave out.
 
 Options:
   -n, --limit N     show at most N results (default 50, 0 to count only)

@@ -43,6 +43,8 @@ The first launch scans your home directory in the background. Start searching wh
 | `deck final` | Both words, in either order |
 | `"annual report" -draft` | The phrase without the word “draft” |
 | `ext:pdf,docx invoice` | An invoice in either file type |
+| `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case |
+| `content:"quarterly budget" ext:txt` | Text files that contain the phrase; reads each candidate, so slower |
 | `path:"Design Team" logo` | A name containing “logo” under a matching parent path |
 
 Search ignores case. Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location together to narrow the results. Hover for the complete path, or right-click for actions. On Linux, Show in folder opens the parent directory.
