@@ -131,7 +131,7 @@ def window():
 def frame(hwnd):
     """The window as seen, without the invisible resizing border."""
     r = w.RECT()
-    dwm.DwmGetWindowExtendedFrameBounds(hwnd, 9, c.byref(r), c.sizeof(r))
+    dwm.DwmGetWindowAttribute(w.HWND(hwnd), 9, c.byref(r), c.sizeof(r))
     return r
 
 
