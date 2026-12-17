@@ -1,0 +1,22 @@
+name: Store screenshots
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release
+      - name: Capture the app as the Store shows it
+        run: python -u packaging/store_screenshots.py target/release/biteverything.exe screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error

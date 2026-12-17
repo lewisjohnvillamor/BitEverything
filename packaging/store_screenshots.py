@@ -1,0 +1,286 @@
+"""Microsoft Store screenshots, taken on Windows from the real app.
+
+    python packaging/store_screenshots.py <BitEverything.exe> <output folder>
+
+Fills the user's Documents, Pictures, Downloads, Music and Videos with a
+plausible set of files, points the app at them, and captures its window at
+exactly 1366 x 768 in light and dark, searching and in Settings. Uses only
+the standard library, so it runs on a fresh Windows runner. Run it on a
+machine you do not mind it writing files on and changing the display of.
+"""
+import ctypes as c
+import ctypes.wintypes as w
+import json
+import os
+import random
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+user32, gdi32, dwm = c.windll.user32, c.windll.gdi32, c.windll.dwmapi
+# Coordinates in pixels, whatever the display's scaling.
+user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+WIDTH, HEIGHT = 1366, 768
+HOME = Path(os.environ["USERPROFILE"])
+
+
+def files():
+    """Names people have, with sizes and dates spread over a few months."""
+    rng = random.Random(7)
+    now = time.time()
+    made = []
+
+    def add(path, size, text=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as f:
+            if text:
+                f.write(text.encode())
+            f.truncate(max(size, len(text or "")))
+        when = now - rng.uniform(0, 120) * 86400
+        os.utime(path, (when, when))
+        made.append(path)
+
+    docs = HOME / "Documents"
+    for client in ["Atlas Logistics", "Brightwater Clinic", "Northwind Traders", "Harbor & Pine"]:
+        for month in range(1, 13):
+            add(docs / "Clients" / client / f"Invoice {client.split()[0]} 2026-{month:02}.pdf",
+                rng.randint(80, 400) * 1024)
+        add(docs / "Clients" / client / "Contract signed.pdf", rng.randint(200, 900) * 1024)
+        add(docs / "Clients" / client / "Meeting notes.docx", rng.randint(20, 90) * 1024)
+    for q in range(1, 5):
+        add(docs / "Reports" / f"Quarterly report Q{q} 2026.pdf", rng.randint(1, 4) * 1024 * 1024)
+        add(docs / "Reports" / f"Quarterly report Q{q} 2026.xlsx", rng.randint(100, 600) * 1024)
+        add(docs / "Reports" / f"Q{q} summary.txt", 0,
+            f"Quarterly summary Q{q} 2026\nRevenue grew in every region. Invoice backlog cleared.\n")
+    for name in ["Budget 2026.xlsx", "Tax return 2025.pdf", "Passport scan.pdf", "Lease agreement.pdf",
+                 "Car insurance renewal.pdf", "Resume - updated.docx", "Wedding guest list.xlsx"]:
+        add(docs / "Personal" / name, rng.randint(40, 900) * 1024)
+    for project in ["website-redesign", "mobile-app", "data-pipeline"]:
+        base = docs / "Projects" / project
+        for name in ["README.md", "package.json", "src/index.ts", "src/app.ts", "src/utils.ts",
+                     "src/components/Header.tsx", "src/components/Footer.tsx", "tests/app.test.ts",
+                     "docs/architecture.md", "docs/roadmap.md"]:
+            add(base / name, rng.randint(1, 30) * 1024)
+    pictures = HOME / "Pictures"
+    for album, count in [("2026 Lisbon trip", 120), ("2026 Birthday", 60), ("Screenshots", 40)]:
+        for i in range(count):
+            if album == "Screenshots":
+                add(pictures / album / f"Screenshot 2026-{rng.randint(1, 12):02}-{rng.randint(1, 28):02} {i:03}.png",
+                    rng.randint(200, 900) * 1024)
+            else:
+                add(pictures / album / f"IMG_{4100 + i:04}.jpg", rng.randint(2, 6) * 1024 * 1024)
+    downloads = HOME / "Downloads"
+    for name in ["vscode-setup-x64.exe", "python-3.13-amd64.exe", "Invoice-88213.pdf", "Invoice-88214.pdf",
+                 "boarding-pass-LIS.pdf", "photos-from-ana.zip", "presentation-final-v3.pptx",
+                 "manual-espresso-machine.pdf", "bank-statement-november.pdf", "fonts.zip"]:
+        add(downloads / name, rng.randint(100, 9000) * 1024)
+    music = HOME / "Music"
+    for artist in ["Atlas Sound", "Brightwater", "Northern Lights"]:
+        for track in range(1, 11):
+            add(music / artist / f"{track:02} Track {track}.mp3", rng.randint(3, 9) * 1024 * 1024)
+    videos = HOME / "Videos"
+    for name in ["Lisbon sunset.mp4", "Birthday cake.mp4", "Screen recording - demo.mp4"]:
+        add(videos / name, rng.randint(20, 80) * 1024 * 1024)
+    return [docs, pictures, downloads, music, videos]
+
+
+def configure(roots, theme):
+    folder = Path(os.environ["APPDATA"]) / "BitEverything" / "BitEverything" / "config"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.json").write_text(json.dumps(
+        {"roots": [str(r) for r in roots], "hidden": False, "excluded": []}))
+    (folder / "preferences.json").write_text(json.dumps({
+        "keep_index": True, "low_memory": False, "sidebar_expanded": True,
+        "hotkey": "Ctrl+Shift+Space", "saved": ["ext:pdf invoice", "date:7d"],
+        "startup": False, "theme": theme}))
+
+
+class DEVMODEW(c.Structure):
+    _fields_ = [("dmDeviceName", c.c_wchar * 32), ("dmSpecVersion", w.WORD), ("dmDriverVersion", w.WORD),
+                ("dmSize", w.WORD), ("dmDriverExtra", w.WORD), ("dmFields", w.DWORD),
+                ("dmUnion", c.c_byte * 16), ("dmColor", c.c_short), ("dmDuplex", c.c_short),
+                ("dmYResolution", c.c_short), ("dmTTOption", c.c_short), ("dmCollate", c.c_short),
+                ("dmFormName", c.c_wchar * 32), ("dmLogPixels", w.WORD), ("dmBitsPerPel", w.DWORD),
+                ("dmPelsWidth", w.DWORD), ("dmPelsHeight", w.DWORD), ("dmDisplayFlags", w.DWORD),
+                ("dmDisplayFrequency", w.DWORD), ("dmRest", w.DWORD * 8)]
+
+
+def display(width, height):
+    """Make the screen large enough to hold the whole window."""
+    mode = DEVMODEW()
+    mode.dmSize = c.sizeof(DEVMODEW)
+    user32.EnumDisplaySettingsW(None, -1, c.byref(mode))
+    mode.dmPelsWidth, mode.dmPelsHeight = width, height
+    mode.dmFields = 0x80000 | 0x100000
+    result = user32.ChangeDisplaySettingsW(c.byref(mode), 0)
+    print(f"display {width}x{height}: {'set' if result == 0 else f'not set ({result})'}")
+
+
+def window():
+    for _ in range(100):
+        hwnd = user32.FindWindowW(None, "BitEverything")
+        if hwnd:
+            return hwnd
+        time.sleep(0.2)
+    raise RuntimeError("the window did not appear")
+
+
+def frame(hwnd):
+    """The window as seen, without the invisible resizing border."""
+    r = w.RECT()
+    dwm.DwmGetWindowExtendedFrameBounds(hwnd, 9, c.byref(r), c.sizeof(r))
+    return r
+
+
+def place(hwnd):
+    user32.ShowWindow(hwnd, 9)
+    for _ in range(3):
+        outer, seen = w.RECT(), frame(hwnd)
+        user32.GetWindowRect(hwnd, c.byref(outer))
+        extra_w = (outer.right - outer.left) - (seen.right - seen.left)
+        extra_h = (outer.bottom - outer.top) - (seen.bottom - seen.top)
+        left = seen.left - outer.left
+        user32.SetWindowPos(hwnd, 0, 40 - left, 40, WIDTH + extra_w, HEIGHT + extra_h, 0x0040)
+        time.sleep(0.5)
+    seen = frame(hwnd)
+    print(f"window {seen.right - seen.left}x{seen.bottom - seen.top} at {seen.left},{seen.top}")
+
+
+def client(hwnd, x, y):
+    """A point in the window's drawing area, from its left or right and top or bottom edges."""
+    r = w.RECT()
+    user32.GetClientRect(hwnd, c.byref(r))
+    p = w.POINT(x if x >= 0 else r.right + x, y if y >= 0 else r.bottom + y)
+    user32.ClientToScreen(hwnd, c.byref(p))
+    return p.x, p.y
+
+
+def click(x, y):
+    user32.SetCursorPos(x, y)
+    time.sleep(0.1)
+    user32.mouse_event(2, 0, 0, 0, 0)
+    user32.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(0.3)
+
+
+def away():
+    # Nowhere near the window, so no tooltip shows.
+    user32.SetCursorPos(1900, 1060)
+    time.sleep(0.8)
+
+
+class KEYBDINPUT(c.Structure):
+    _fields_ = [("wVk", w.WORD), ("wScan", w.WORD), ("dwFlags", w.DWORD), ("time", w.DWORD),
+                ("dwExtraInfo", c.c_size_t)]
+
+
+class INPUT(c.Structure):
+    _fields_ = [("type", w.DWORD), ("ki", KEYBDINPUT), ("pad", c.c_byte * 8)]
+
+
+def key(vk, up=False):
+    i = INPUT(type=1, ki=KEYBDINPUT(wVk=vk, dwFlags=2 if up else 0))
+    user32.SendInput(1, c.byref(i), c.sizeof(INPUT))
+
+
+def chord(*vks):
+    for vk in vks:
+        key(vk)
+    for vk in reversed(vks):
+        key(vk, True)
+    time.sleep(0.2)
+
+
+def type_text(text):
+    for ch in text:
+        for flags in (4, 4 | 2):
+            i = INPUT(type=1, ki=KEYBDINPUT(wScan=ord(ch), dwFlags=flags))
+            user32.SendInput(1, c.byref(i), c.sizeof(INPUT))
+        time.sleep(0.02)
+
+
+def search(hwnd, text):
+    click(*client(hwnd, 400, 39))
+    chord(0x11, 0x41)  # Ctrl+A
+    type_text(text)
+    away()
+    time.sleep(1.5)
+
+
+def png(path, width, height, bgra):
+    rows = bytearray()
+    for i in range(height):
+        row = bgra[i * width * 4:(i + 1) * width * 4]
+        rgb = bytearray(width * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
+        rows += b"\x00" + rgb
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def shot(hwnd, path):
+    seen = frame(hwnd)
+    width, height = seen.right - seen.left, seen.bottom - seen.top
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+    gdi32.SelectObject(memory, bitmap)
+    gdi32.BitBlt(memory, 0, 0, width, height, screen, seen.left, seen.top, 0x00CC0020)
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    info = c.create_string_buffer(header + b"\x00" * 16)
+    pixels = c.create_string_buffer(width * height * 4)
+    gdi32.GetDIBits(memory, bitmap, 0, height, pixels, info, 0)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(memory)
+    user32.ReleaseDC(None, screen)
+    png(path, width, height, pixels.raw)
+    print(f"{path}: {width}x{height}")
+
+
+def session(exe, out, roots, theme, steps):
+    configure(roots, theme)
+    app = subprocess.Popen([exe])
+    try:
+        hwnd = window()
+        place(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(8)  # Let the index settle.
+        for name, act in steps:
+            act(hwnd)
+            shot(hwnd, out / name)
+    finally:
+        subprocess.run(["taskkill", "/F", "/IM", Path(exe).name], capture_output=True)
+        app.wait(timeout=30)
+        time.sleep(1)
+
+
+def main():
+    exe, out = sys.argv[1], Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    display(1920, 1080)
+    roots = files()
+
+    def settings(hwnd):
+        click(*client(hwnd, 28, -27))
+        away()
+
+    session(exe, out, roots, "Light", [
+        ("1-search-light.png", lambda h: search(h, "invoice")),
+        ("3-inside-files-light.png", lambda h: search(h, "content:revenue ext:txt")),
+        ("5-settings-light.png", settings),
+    ])
+    session(exe, out, roots, "Dark", [
+        ("2-filters-dark.png", lambda h: search(h, "report ext:pdf")),
+        ("4-pattern-dark.png", lambda h: search(h, r"regex:^IMG_41[0-4]\d\.jpg$")),
+    ])
+
+
+if __name__ == "__main__":
+    main()
