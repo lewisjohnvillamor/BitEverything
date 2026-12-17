@@ -37,6 +37,7 @@ user32.ClientToScreen.argtypes = [H, P]
 user32.SetForegroundWindow.argtypes = [H]
 user32.IsWindowVisible.argtypes = [H]
 user32.GetWindowThreadProcessId.argtypes = [H, P]
+user32.PrintWindow.argtypes = [H, P, c.c_uint]
 dwm.DwmGetWindowAttribute.argtypes = [H, c.c_uint, P, c.c_uint]
 # Coordinates in pixels, whatever the display's scaling.
 user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
@@ -258,23 +259,34 @@ def png(path, width, height, bgra):
 
 
 def shot(hwnd, path):
-    seen = frame(hwnd)
+    """The window's own pixels, as Windows composes them, whatever lies in
+    front of it or however the screen is drawn."""
+    outer, seen = w.RECT(), frame(hwnd)
+    user32.GetWindowRect(hwnd, c.byref(outer))
+    full_w, full_h = outer.right - outer.left, outer.bottom - outer.top
     width, height = seen.right - seen.left, seen.bottom - seen.top
     if width <= 0 or height <= 0:
         raise RuntimeError(f"the window has no size to capture: {width}x{height}")
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(c.c_void_p(screen))
-    bitmap = gdi32.CreateCompatibleBitmap(c.c_void_p(screen), width, height)
+    bitmap = gdi32.CreateCompatibleBitmap(c.c_void_p(screen), full_w, full_h)
     gdi32.SelectObject(c.c_void_p(memory), c.c_void_p(bitmap))
-    gdi32.BitBlt(c.c_void_p(memory), 0, 0, width, height, c.c_void_p(screen), seen.left, seen.top, 0x00CC0020)
-    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    # PW_RENDERFULLCONTENT: what DirectX and OpenGL draw as well.
+    if not user32.PrintWindow(hwnd, c.c_void_p(memory), 2):
+        raise RuntimeError("Windows would not print the window")
+    header = struct.pack("<IiiHHIIiiII", 40, full_w, -full_h, 1, 32, 0, 0, 0, 0, 0, 0)
     info = c.create_string_buffer(header + b"\x00" * 16)
-    pixels = c.create_string_buffer(width * height * 4)
-    gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, height, pixels, info, 0)
+    pixels = c.create_string_buffer(full_w * full_h * 4)
+    gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, full_h, pixels, info, 0)
     gdi32.DeleteObject(c.c_void_p(bitmap))
     gdi32.DeleteDC(c.c_void_p(memory))
     user32.ReleaseDC(None, screen)
-    png(path, width, height, pixels.raw)
+    # Only the part that is seen, without the invisible resizing border.
+    dx, dy = seen.left - outer.left, seen.top - outer.top
+    raw = pixels.raw
+    crop = b"".join(raw[(dy + i) * full_w * 4 + dx * 4:(dy + i) * full_w * 4 + (dx + width) * 4]
+                    for i in range(height))
+    png(path, width, height, crop)
     print(f"{path}: {width}x{height}")
 
 
