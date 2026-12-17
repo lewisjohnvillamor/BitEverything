@@ -34,11 +34,7 @@ fn sample() -> Arc<Snapshot> {
     {
         dir.push(name, i == 5, i as u64, 100 + i as i64);
     }
-    Arc::new(Snapshot {
-        count: dir.entries.len(),
-        dirs: vec![Arc::new(dir)],
-        ..Default::default()
-    })
+    Arc::new(Snapshot::from_dirs(vec![dir]))
 }
 
 fn names(query: Query) -> Vec<String> {
@@ -231,11 +227,7 @@ fn block_matches_obey_boundaries_case_and_filters() {
     for name in &names {
         dir.push(name, false, 0, 0);
     }
-    let snapshot = Arc::new(Snapshot {
-        count: names.len(),
-        dirs: vec![Arc::new(dir)],
-        ..Default::default()
-    });
+    let snapshot = Arc::new(Snapshot::from_dirs(vec![dir]));
     for pattern in [
         "a",
         "aa",
@@ -292,7 +284,7 @@ fn block_matches_obey_boundaries_case_and_filters() {
 
 #[test]
 fn bounded_selection_agrees_with_full_sort_across_batches() {
-    let mut data = Snapshot::default();
+    let mut dirs = vec![];
     for d in 0..7 {
         let mut block = Directory::new(Arc::from(PathBuf::from(format!("dir{d}"))));
         for i in 0..1500 {
@@ -307,10 +299,9 @@ fn bounded_selection_agrees_with_full_sort_across_batches() {
                 (i * 23) % 41,
             );
         }
-        data.count += block.entries.len();
-        data.dirs.push(Arc::new(block));
+        dirs.push(block);
     }
-    let data = Arc::new(data);
+    let data = Arc::new(Snapshot::from_dirs(dirs));
     for sort in [
         Sort::Best,
         Sort::Location,
@@ -355,11 +346,7 @@ fn metadata_and_typo() {
     dir.push("Invoice-123.PDF", false, 2 << 20, now);
     dir.push("old.pdf", false, 15, now - 9 * 86400);
     dir.push("folder.pdf", true, 0, now);
-    let data = Arc::new(Snapshot {
-        dirs: vec![Arc::new(dir)],
-        count: 3,
-        ..Default::default()
-    });
+    let data = Arc::new(Snapshot::from_dirs(vec![dir]));
     for (text, expected) in [
         ("*.pdf", 2),
         ("size:>1mb date:7d", 1),
@@ -402,7 +389,7 @@ fn metadata_and_typo() {
 // most folders lack most letter pairs.
 fn wide() -> Arc<Snapshot> {
     let words = ["invoice", "Report", "atlas", "café", "budget", "x", "notes"];
-    let mut data = Snapshot::default();
+    let mut dirs = vec![];
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
     let mut next = move || {
         seed ^= seed << 13;
@@ -428,10 +415,9 @@ fn wide() -> Arc<Snapshot> {
                 (r >> 30 & 0xffff) as i64,
             );
         }
-        data.count += dir.entries.len();
-        data.dirs.push(Arc::new(dir));
+        dirs.push(dir);
     }
-    Arc::new(data)
+    Arc::new(Snapshot::from_dirs(dirs))
 }
 
 fn page(r: &biteverything::search::Results) -> (usize, Vec<PathBuf>) {
@@ -443,7 +429,7 @@ fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
     let data = wide();
     assert!(data.count > 1 << 16);
     let all: Vec<String> = data
-        .dirs
+        .listings()
         .iter()
         .flat_map(|d| d.entries.iter().map(|e| d.folded(e).to_owned()))
         .collect();
@@ -518,11 +504,7 @@ fn greek_names_match_however_their_sigma_is_typed() {
     for name in ["ΟΔΥΣΣΕΥΣ.txt", "λογος.pdf", "Σοφία"] {
         dir.push(name, false, 1, 1);
     }
-    let data = Arc::new(Snapshot {
-        count: dir.entries.len(),
-        dirs: vec![Arc::new(dir)],
-        ..Snapshot::default()
-    });
+    let data = Arc::new(Snapshot::from_dirs(vec![dir]));
     let found = |text: &str| {
         let r = Query {
             text: text.into(),
@@ -550,7 +532,7 @@ fn greek_names_match_however_their_sigma_is_typed() {
 #[test]
 fn extension_terms_skip_folders_without_losing_matches() {
     let exts = ["png", "svg", "jpg", "JPEG", "tar.gz", "p", "pn"];
-    let mut data = Snapshot::default();
+    let mut dirs = vec![];
     let mut names = vec![];
     for d in 0..40 {
         let mut dir = Directory::new(Arc::from(PathBuf::from(format!("dir{d}"))));
@@ -564,10 +546,9 @@ fn extension_terms_skip_folders_without_losing_matches() {
             dir.push(&name, false, i as u64, 0);
             names.push(name);
         }
-        data.count += dir.entries.len();
-        data.dirs.push(Arc::new(dir));
+        dirs.push(dir);
     }
-    let snapshot = Arc::new(data);
+    let snapshot = Arc::new(Snapshot::from_dirs(dirs));
     let suffix = |n: &str| n.to_lowercase().rsplit_once('.').map(|(_, s)| s.to_owned());
     for (text, wanted, negate) in [
         ("ext:png", vec!["png"], false),

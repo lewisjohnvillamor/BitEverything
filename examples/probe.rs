@@ -65,7 +65,7 @@ fn main() {
     eprintln!(
         "settled after {after:.1} ms, {} entries in {} folders, {} skipped",
         data.count,
-        data.dirs.len(),
+        data.folders(),
         data.skipped
     );
     // A fixture is read in full. A real volume always holds something private.

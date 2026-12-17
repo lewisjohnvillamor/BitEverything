@@ -6,7 +6,7 @@ use biteverything::{
 use std::{mem::size_of, path::PathBuf, sync::Arc};
 
 fn main() {
-    let mut data = Snapshot::default();
+    let mut dirs = vec![];
     for folder in 0..1000 {
         let mut block = Directory::new(Arc::from(PathBuf::from(format!("project-{folder}"))));
         for i in 0..1000 {
@@ -19,10 +19,9 @@ fn main() {
                 1_700_000_000 + n,
             );
         }
-        data.count += block.entries.len();
-        data.dirs.push(Arc::new(block));
+        dirs.push(block);
     }
-    let data = Arc::new(data);
+    let data = Arc::new(Snapshot::from_dirs(dirs));
     println!(
         "{} entries, {} bytes per fixed record",
         data.count,

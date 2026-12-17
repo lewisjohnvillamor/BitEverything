@@ -60,29 +60,30 @@ pub fn suggest(data: &Snapshot, q: &Query, cancel: impl Fn() -> bool + Sync) -> 
         return None;
     }
     let threads = crate::system::cores();
-    let shares: Vec<_> = data
-        .dirs
-        .chunks(data.dirs.len() / (threads * 4) + 1)
+    let blocks: Vec<usize> = (0..data.shelves.len()).collect();
+    let shares: Vec<_> = blocks
+        .chunks(blocks.len() / (threads * 4) + 1)
         .enumerate()
         .collect();
     // The earliest share that has found one. Later shares need not go on.
     let found = AtomicUsize::new(usize::MAX);
-    let answers = crate::system::spread(&shares, threads, |(at, dirs)| {
-        for d in *dirs {
-            if q.scope.as_ref().is_some_and(|p| !d.path.starts_with(p)) {
-                continue;
-            }
-            for (i, e) in d.entries.iter().enumerate() {
-                if i % 1024 == 0 && (cancel() || found.load(Ordering::Relaxed) < *at) {
-                    return None;
-                }
-                if q.kind.is_some_and(|k| k != e.kind()) {
-                    continue;
-                }
-                for token in d.folded(e).split(|c: char| !c.is_ascii_alphanumeric()) {
-                    if near(word.as_bytes(), token.as_bytes()) {
-                        found.fetch_min(*at, Ordering::Relaxed);
-                        return Some(token.to_owned());
+    let answers = crate::system::spread(&shares, threads, |(at, blocks)| {
+        for &shelf in *blocks {
+            let block = &data.shelves[shelf].block;
+            for i in data.live(shelf, q.scope.as_deref()) {
+                let f = crate::folders::Folder { block, index: i };
+                for (n, e) in f.entries().iter().enumerate() {
+                    if n % 1024 == 0 && (cancel() || found.load(Ordering::Relaxed) < *at) {
+                        return None;
+                    }
+                    if q.kind.is_some_and(|k| k != e.kind()) {
+                        continue;
+                    }
+                    for token in f.folded(e).split(|c: char| !c.is_ascii_alphanumeric()) {
+                        if near(word.as_bytes(), token.as_bytes()) {
+                            found.fetch_min(*at, Ordering::Relaxed);
+                            return Some(token.to_owned());
+                        }
                     }
                 }
             }

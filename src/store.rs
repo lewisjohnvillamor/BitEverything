@@ -2,7 +2,8 @@
 //! read instead of a seek per folder. The layout is explicit little-endian
 //! and versioned. A file this build cannot prove sound is ignored and rebuilt.
 use crate::{
-    index::{Directory, Entry, Kind, MASK, ORIGINAL, PLAIN, Settings, TITLE, mask_len},
+    folders::{Folder, Folders, Run, RunBuilder, View, merged},
+    index::{Directory, Entry, Kind, MASK, ORIGINAL, PLAIN, Settings, Snapshot, TITLE, mask_len},
     system::{cores, spread},
 };
 use std::{
@@ -19,8 +20,9 @@ const MAGIC: &[u8; 8] = b"BitEvIdx";
 // Goes up with every change to the layout, so no build misreads another's file.
 // 5 writes each run behind its own length, so a file can be written and
 // read without holding it whole. 6 keeps a name's own spelling as a case
-// mask where it can. 4 and 5 are still read.
-const VERSION: u32 = 6;
+// mask where it can. 7 lists folders in path order, part by part, so they
+// go straight into blocks as they are read. 4 to 6 are still read.
+const VERSION: u32 = 7;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -36,8 +38,8 @@ pub struct Cursor {
 
 #[derive(Default)]
 pub struct Saved {
-    /// Every folder that had been read, each after the folder that holds it.
-    pub dirs: Vec<Directory>,
+    /// Every folder that had been read, in path order.
+    pub run: Run,
     pub cursors: Vec<Cursor>,
     /// The locations and exclusions the listings were read under.
     pub roots: Vec<PathBuf>,
@@ -48,52 +50,20 @@ pub struct Saved {
     pub ledger: Ledger,
 }
 
+impl Saved {
+    /// Every saved folder as a listing of its own.
+    pub fn listings(&self) -> Vec<Directory> {
+        let mut all = vec![];
+        self.run.each(|f, _| all.push(f.block.directory(f.index)));
+        all
+    }
+}
+
 // Fold a 128-bit product back into 64 bits. Two words per multiply keeps
 // the check near memory speed without tables or CPU-specific instructions.
 fn fold(a: u64, b: u64) -> u64 {
     let wide = u128::from(a) * u128::from(b);
     wide as u64 ^ (wide >> 64) as u64
-}
-
-/// Hashes for the index's own tables with the same step. Folder paths are
-/// hashed by the million, and this takes a fraction of the standard
-/// hasher's time. Each table draws its own secret, so names chosen to
-/// collide in one build of one table collide nowhere else.
-#[derive(Clone)]
-pub(crate) struct Keyed(u64);
-
-impl Default for Keyed {
-    fn default() -> Self {
-        Self(std::hash::BuildHasher::hash_one(
-            &std::hash::RandomState::new(),
-            0,
-        ))
-    }
-}
-
-impl std::hash::BuildHasher for Keyed {
-    type Hasher = Folding;
-    fn build_hasher(&self) -> Folding {
-        Folding(self.0)
-    }
-}
-
-pub(crate) struct Folding(u64);
-
-impl std::hash::Hasher for Folding {
-    fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(word) ^ (chunk.len() as u64) << 56);
-        }
-    }
-    fn write_u64(&mut self, word: u64) {
-        self.0 = fold(self.0 ^ word, 0x9e37_79b9_7f4a_7c15);
-    }
-    fn finish(&self) -> u64 {
-        fold(self.0, 0xd6e8_feb8_6659_fd93)
-    }
 }
 
 fn sum(bytes: &[u8]) -> u64 {
@@ -184,12 +154,34 @@ fn encode(dir: &Directory, path: &str, previous: &str, out: &mut Vec<u8>) {
 // What a folder holds, after its path. Equal bytes mean an equal listing,
 // so their sum tells which folders changed since the file was written.
 fn body(dir: &Directory, out: &mut Vec<u8>) {
-    put(out, dir.id);
-    out.extend_from_slice(&dir.stamp.to_le_bytes());
-    put(out, dir.entries.len() as u64);
-    put(out, dir.names.len() as u64);
+    body_of(dir.id, dir.stamp, &dir.entries, &dir.names, out);
+}
+
+// The same for a folder held in a block.
+fn encode_folder(f: Folder<'_>, path: &str, previous: &str, out: &mut Vec<u8>) {
+    let mut shared = path
+        .bytes()
+        .zip(previous.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !path.is_char_boundary(shared) {
+        shared -= 1;
+    }
+    put(out, shared as u64);
+    put(out, (path.len() - shared) as u64);
+    out.extend_from_slice(&path.as_bytes()[shared..]);
+    let (block, i) = (f.block, f.index);
+    let names = &block.names[block.names_of(i)];
+    body_of(block.id(i), block.stamp(i), f.entries(), names, out);
+}
+
+fn body_of(id: u64, stamp: i64, entries: &[Entry], names: &str, out: &mut Vec<u8>) {
+    put(out, id);
+    out.extend_from_slice(&stamp.to_le_bytes());
+    put(out, entries.len() as u64);
+    put(out, names.len() as u64);
     let mut last = 0_i64;
-    for e in &dir.entries {
+    for e in entries {
         out.push(u8::from(e.kind() == Kind::Folder) | e.case() << 1);
         put(out, e.len() as u64);
         put(out, e.size());
@@ -199,7 +191,7 @@ fn body(dir: &Directory, out: &mut Vec<u8>) {
         put(out, (delta << 1 ^ delta >> 63) as u64);
         last = e.modified();
     }
-    out.extend_from_slice(dir.names.as_bytes());
+    out.extend_from_slice(names.as_bytes());
 }
 
 // `budget` is how many more bytes of paths a run may unfold to. A crafted
@@ -305,19 +297,20 @@ fn decode(
     (start == dir.names.len()).then_some((dir, digest))
 }
 
-/// What the index file on disk holds: the folders and a sum of each, and
-/// how long the whole copy and the log of changes after it are. A save
-/// appends to the log only the folders that changed since. The whole file
-/// is written again once the log reaches a quarter of it, so the bytes
-/// written over time stay within five times the bytes that changed.
+/// What the index file on disk holds, and how long the whole copy and the
+/// log of changes after it are. A save appends to the log only the folders
+/// that changed since, as each location's own log of changes names them.
+/// The whole file is written again once the log reaches a quarter of it, so
+/// the bytes written over time stay within five times the bytes that changed.
 #[derive(Default)]
 pub struct Ledger {
     // Ties the log to the copy it follows. Zero before anything is written.
     generation: u64,
     base: u64,
     log: u64,
-    // Paths and their folders' sums, sorted as their text sorts.
-    held: Vec<(Arc<Path>, u64)>,
+    // How far each location's changes are in the file. Empty before a
+    // save: a launch's locations start from what the file holds.
+    seqs: Vec<u64>,
     cursors: Vec<Cursor>,
     unread: Vec<PathBuf>,
     roots: Vec<PathBuf>,
@@ -488,79 +481,63 @@ fn chain(len: u64, sums: &[u64]) -> u64 {
 }
 
 impl Ledger {
-    /// Bring the file up to `dirs`, `cursors` and `settings`, writing as
-    /// little as that takes.
-    pub fn save<'a>(
+    /// Bring the file up to `snapshot` and `settings`, writing as little as
+    /// that takes.
+    pub fn save(
         &mut self,
         path: &Path,
         settings: &Settings,
-        dirs: impl Iterator<Item = &'a Directory>,
-        cursors: &[Cursor],
+        snapshot: &Snapshot,
         stop: &AtomicBool,
     ) -> io::Result<()> {
-        // A path that is not Unicode cannot round-trip through this format on
-        // every platform. Its folder is scanned again on the next launch instead.
-        let mut dirs: Vec<_> = dirs.filter_map(|d| Some((d.path.to_str()?, d))).collect();
-        dirs.sort_unstable_by_key(|d| d.0);
+        let parts: Vec<&View> = snapshot.views.iter().chain(&snapshot.parked).collect();
+        let cursors = &snapshot.cursors;
         // Naming the folders still to be read spares the next launch from
-        // following every listing to find them.
-        let held: std::collections::HashSet<&Path, Keyed> =
-            dirs.iter().map(|d| &*d.1.path).collect();
-        let unread = dirs.iter().flat_map(|d| d.1.folders());
-        let unread: Vec<_> = unread.filter(|p| !held.contains(p.as_path())).collect();
-        let mut scratch = vec![];
-        let sums: Vec<u64> = dirs
-            .iter()
-            .map(|(_, d)| {
-                scratch.clear();
-                body(d, &mut scratch);
-                sum(&scratch)
-            })
-            .collect();
-        let now: Vec<(Arc<Path>, u64)> = dirs
-            .iter()
-            .zip(&sums)
-            .map(|((_, d), &s)| (d.path.clone(), s))
-            .collect();
+        // following every listing to find them. Only a scan leaves any.
+        let unread = if snapshot.scanning {
+            unread(&snapshot.views)
+        } else {
+            vec![]
+        };
+        let seqs: Vec<u64> = parts.iter().map(|v| v.seq).collect();
         let same_settings = self.generation != 0
             && self.roots == settings.roots
             && self.excluded == settings.excluded
             && self.hidden == settings.hidden;
-        if same_settings {
-            // Walk both sorted lists together: what is new or different, and
-            // what is gone.
-            let (mut changed, mut gone) = (vec![], vec![]);
-            let (mut i, mut j) = (0, 0);
-            let key = |p: &Path| p.to_str().unwrap_or_default().to_owned();
-            while i < dirs.len() || j < self.held.len() {
-                let order = match (dirs.get(i), self.held.get(j)) {
-                    (Some(d), Some(h)) => d.0.cmp(h.0.to_str().unwrap_or_default()),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    _ => std::cmp::Ordering::Greater,
-                };
-                match order {
-                    std::cmp::Ordering::Less => {
-                        changed.push(dirs[i]);
-                        i += 1;
-                    }
-                    std::cmp::Ordering::Greater => {
-                        gone.push(key(&self.held[j].0));
-                        j += 1;
-                    }
-                    std::cmp::Ordering::Equal => {
-                        if sums[i] != self.held[j].1 {
-                            changed.push(dirs[i]);
-                        }
-                        (i, j) = (i + 1, j + 1);
-                    }
-                }
+        let since = if self.seqs.is_empty() {
+            vec![0; parts.len()]
+        } else {
+            self.seqs.clone()
+        };
+        // Every change since the last save is still named in a log.
+        let logged =
+            since.len() == parts.len() && parts.iter().zip(&since).all(|(v, &s)| v.lost <= s);
+        if same_settings && logged {
+            let mut paths = std::collections::BTreeSet::new();
+            for (view, &from) in parts.iter().zip(&since) {
+                paths.extend(
+                    view.log
+                        .iter()
+                        .filter(|(_, s)| *s > from)
+                        .map(|(p, _)| p.clone()),
+                );
             }
-            if changed.is_empty()
-                && gone.is_empty()
-                && self.cursors == cursors
-                && self.unread == unread
-            {
+            if paths.is_empty() && self.cursors == *cursors && self.unread == unread {
+                self.seqs = seqs;
                 return Ok(());
+            }
+            // Each changed path as it is now, wherever it is held, or gone.
+            let (mut gone, mut changed) = (vec![], vec![]);
+            for p in &paths {
+                // A path that is not Unicode cannot round-trip through this
+                // format on every platform. Its folder is read again instead.
+                let Some(text) = p.to_str() else {
+                    continue;
+                };
+                match parts.iter().find_map(|v| v.find(p)) {
+                    Some(f) => changed.push(f.block.directory(f.index)),
+                    None => gone.push(text),
+                }
             }
             let mut record = vec![];
             record.extend_from_slice(&self.generation.to_le_bytes());
@@ -570,7 +547,12 @@ impl Ledger {
                 put(&mut record, path.len() as u64);
                 record.extend_from_slice(path.as_bytes());
             }
-            run_of(changed.into_iter(), &mut record);
+            run_of(
+                changed
+                    .iter()
+                    .map(|d| (d.path.to_str().unwrap_or_default(), d)),
+                &mut record,
+            );
             let framed = 16 + record.len() as u64;
             // A log that is not as this ledger left it, cut short by a crash or
             // written by someone else, is not added to: the whole file is
@@ -595,14 +577,14 @@ impl Ledger {
                 file.write_all(&out)?;
                 file.sync_data()?;
                 self.log += framed;
-                self.held = now;
+                self.seqs = seqs;
                 self.cursors = cursors.to_vec();
                 self.unread = unread;
                 return Ok(());
             }
         }
-        // The whole file, under a new generation. It is written as it is
-        // encoded, a few runs at a time, so it is never held in memory whole.
+        // The whole file, under a new generation, written in path order as
+        // it is encoded, so it is never held in memory whole.
         let generation = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), path) | 1;
         let mut prefix = vec![];
         prefix.extend_from_slice(&generation.to_le_bytes());
@@ -613,47 +595,17 @@ impl Ledger {
             }
         }
         cursors_and_unread(&mut prefix, cursors, &unread);
-        // Runs of about RUN bytes, each decodable on its own.
-        let mut runs = vec![];
-        let mut from = 0;
-        let mut size = 0;
-        for (i, (_, dir)) in dirs.iter().enumerate() {
-            size += dir.names.len() + dir.entries.len() * 6 + 16;
-            if size >= RUN || i + 1 == dirs.len() {
-                runs.push(&dirs[from..=i]);
-                (from, size) = (i + 1, 0);
-            }
-        }
-        let threads = cores();
+        let runs: Vec<Run> = parts.iter().flat_map(|v| v.runs.iter().cloned()).collect();
         let total = replace(path, stop, |file| {
-            let mut body = Summed::new(io::BufWriter::with_capacity(1 << 20, file));
-            body.write_all(&prefix)?;
-            // Each run behind its length, and a length of nothing to end.
-            for batch in runs.chunks(threads * 4) {
-                let encoded = spread(batch, threads, |run| {
-                    let mut out = vec![];
-                    run_of(run.iter().copied(), &mut out);
-                    out
-                });
-                for run in encoded {
-                    let mut length = vec![];
-                    put(&mut length, run.len() as u64);
-                    body.write_all(&length)?;
-                    body.write_all(&run)?;
+            let mut out = Encoder::new(file, &prefix)?;
+            merged(&runs, |f, p| {
+                // A path that is not Unicode cannot round-trip through this
+                // format on every platform. Its folder is read again instead.
+                if let Ok(text) = std::str::from_utf8(p) {
+                    out.add(|run, previous| encode_folder(f, text, previous, run), text);
                 }
-            }
-            body.write_all(&[0])?;
-            let (len, check, out) = body.finish()?;
-            let file = out.into_inner().map_err(|e| e.into_error())?;
-            let mut head = [0_u8; HEADER];
-            head[..8].copy_from_slice(MAGIC);
-            head[8..12].copy_from_slice(&VERSION.to_le_bytes());
-            head[12..16].copy_from_slice(&u32::from(settings.hidden).to_le_bytes());
-            head[16..24].copy_from_slice(&len.to_le_bytes());
-            head[24..32].copy_from_slice(&check.to_le_bytes());
-            io::Seek::seek(&mut *file, io::SeekFrom::Start(0))?;
-            file.write_all(&head)?;
-            Ok(HEADER as u64 + len)
+            });
+            out.finish(settings.hidden)
         })?;
         // The old log belongs to the old generation and is never read again.
         let _ = fs::remove_file(log_path(path));
@@ -661,7 +613,7 @@ impl Ledger {
             generation,
             base: total,
             log: 0,
-            held: now,
+            seqs,
             cursors: cursors.to_vec(),
             unread,
             roots: settings.roots.clone(),
@@ -673,7 +625,154 @@ impl Ledger {
     }
 }
 
-/// Write the whole index at once.
+// Writes the whole file in path order as folders come: runs of about RUN
+// bytes, each decodable on its own and each behind its length, then a
+// length of nothing to end. The header is written last, over the start.
+struct Encoder<'a> {
+    body: Summed<io::BufWriter<&'a mut fs::File>>,
+    run: Vec<u8>,
+    count: u64,
+    previous: String,
+    failed: Option<io::Error>,
+}
+
+impl<'a> Encoder<'a> {
+    fn new(file: &'a mut fs::File, prefix: &[u8]) -> io::Result<Self> {
+        let mut body = Summed::new(io::BufWriter::with_capacity(1 << 20, file));
+        body.write_all(prefix)?;
+        Ok(Self {
+            body,
+            run: vec![],
+            count: 0,
+            previous: String::new(),
+            failed: None,
+        })
+    }
+
+    // Add a folder at `path`, encoded against the path before it.
+    fn add(&mut self, encode: impl FnOnce(&mut Vec<u8>, &str), path: &str) {
+        if self.failed.is_some() {
+            return;
+        }
+        encode(&mut self.run, &self.previous);
+        self.count += 1;
+        self.previous.clear();
+        self.previous.push_str(path);
+        if self.run.len() >= RUN
+            && let Err(e) = self.emit()
+        {
+            self.failed = Some(e);
+        }
+    }
+
+    fn emit(&mut self) -> io::Result<()> {
+        let mut head = vec![];
+        put(&mut head, self.count);
+        let mut length = vec![];
+        put(&mut length, (head.len() + self.run.len()) as u64);
+        self.body.write_all(&length)?;
+        self.body.write_all(&head)?;
+        self.body.write_all(&self.run)?;
+        self.run.clear();
+        self.count = 0;
+        // A run is read on its own, so it starts from no path.
+        self.previous.clear();
+        Ok(())
+    }
+
+    // The file's length.
+    fn finish(mut self, hidden: bool) -> io::Result<u64> {
+        if let Some(e) = self.failed.take() {
+            return Err(e);
+        }
+        if self.count > 0 {
+            self.emit()?;
+        }
+        self.body.write_all(&[0])?;
+        let (len, check, out) = self.body.finish()?;
+        let file = out.into_inner().map_err(|e| e.into_error())?;
+        let mut head = [0_u8; HEADER];
+        head[..8].copy_from_slice(MAGIC);
+        head[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        head[12..16].copy_from_slice(&u32::from(hidden).to_le_bytes());
+        head[16..24].copy_from_slice(&len.to_le_bytes());
+        head[24..32].copy_from_slice(&check.to_le_bytes());
+        io::Seek::seek(&mut *file, io::SeekFrom::Start(0))?;
+        file.write_all(&head)?;
+        Ok(HEADER as u64 + len)
+    }
+}
+
+/// Write a whole index from listings given one at a time in path order, as
+/// `fill` passes them to its argument, never holding them all.
+pub fn write_sorted(
+    path: &Path,
+    settings: &Settings,
+    fill: impl FnOnce(&mut dyn FnMut(&Directory)),
+) -> io::Result<()> {
+    let generation = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), path) | 1;
+    let mut prefix = vec![];
+    prefix.extend_from_slice(&generation.to_le_bytes());
+    for paths in [&settings.roots, &settings.excluded] {
+        put(&mut prefix, paths.len() as u64);
+        for path in paths {
+            text(&mut prefix, path);
+        }
+    }
+    cursors_and_unread(&mut prefix, &[], &[]);
+    replace(path, &AtomicBool::new(false), |file| {
+        let mut out = Encoder::new(file, &prefix)?;
+        fill(&mut |dir: &Directory| {
+            if let Some(text) = dir.path.to_str() {
+                out.add(|run, previous| encode(dir, text, previous, run), text);
+            }
+        });
+        out.finish(settings.hidden)
+    })?;
+    let _ = fs::remove_file(log_path(path));
+    Ok(())
+}
+
+// Folders a listing names that are not held: what a scan has still to read.
+// Walking in path order, each folder's subfolders follow it, so those not
+// seen by the time the walk leaves it were never read.
+fn unread(views: &[View]) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for view in views {
+        let mut stack: Vec<(PathBuf, std::collections::BTreeSet<String>)> = vec![];
+        let pop = |stack: &mut Vec<(PathBuf, std::collections::BTreeSet<String>)>,
+                   out: &mut Vec<PathBuf>| {
+            if let Some((path, left)) = stack.pop() {
+                out.extend(left.into_iter().map(|name| path.join(name)));
+            }
+        };
+        view.each(|f, p| {
+            let path = crate::folders::path_of(p);
+            while stack.last().is_some_and(|(top, _)| !path.starts_with(top)) {
+                pop(&mut stack, &mut out);
+            }
+            if let Some((top, names)) = stack.last_mut()
+                && path.parent() == Some(top.as_path())
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            {
+                names.remove(name);
+            }
+            let names = f
+                .entries()
+                .iter()
+                .filter(|e| e.kind() == Kind::Folder)
+                .map(|e| f.name(e).into_owned())
+                .collect();
+            stack.push((path, names));
+        });
+        while !stack.is_empty() {
+            pop(&mut stack, &mut out);
+        }
+    }
+    out
+}
+
+/// Write the whole index at once from these listings.
 pub fn save<'a>(
     path: &Path,
     settings: &Settings,
@@ -681,7 +780,12 @@ pub fn save<'a>(
     cursors: &[Cursor],
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    Ledger::default().save(path, settings, dirs, cursors, stop)
+    let copies: Vec<Directory> = dirs.map(Directory::copy).collect();
+    let mut snapshot = Snapshot::from_dirs(copies);
+    snapshot.cursors = cursors.to_vec();
+    // Whether a scan is still going is not known here: name what is unread.
+    snapshot.scanning = true;
+    Ledger::default().save(path, settings, &snapshot, stop)
 }
 
 /// The whole copy alone, without the log of changes after it.
@@ -797,6 +901,9 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
         None
     };
     let mut next = 0;
+    // Since 7 folders come in path order and go straight into blocks.
+    // Before, they came in the order of their text and are sorted first.
+    let (mut built, mut unsorted, mut last) = (RunBuilder::default(), vec![], vec![]);
     loop {
         // Every run whole in the buffer, decoded side by side.
         let mut runs = vec![];
@@ -824,9 +931,19 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
         let used = body.rest().len() - r.0.len();
         let decoded = spread(&runs, cores(), |run| read_run(run, version));
         for dirs in decoded {
-            for (dir, digest) in dirs? {
-                saved.ledger.held.push((dir.path.clone(), digest));
-                saved.dirs.push(dir);
+            for (dir, _) in dirs? {
+                if version < 7 {
+                    unsorted.push(dir);
+                    continue;
+                }
+                // In path order, or the file is not one this build wrote.
+                let key = dir.path.as_os_str().as_encoded_bytes();
+                if crate::folders::order(&last, key) == std::cmp::Ordering::Greater {
+                    return None;
+                }
+                last.clear();
+                last.extend_from_slice(key);
+                built.push(&dir);
             }
         }
         body.at += used;
@@ -844,6 +961,11 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
     if chain(len, &body.sums) != word(24) {
         return None;
     }
+    saved.run = if version < 7 {
+        crate::folders::build(unsorted)
+    } else {
+        built.finish()
+    };
     let ledger = &mut saved.ledger;
     ledger.base = total;
     ledger.version = version;
@@ -880,23 +1002,7 @@ fn replay(saved: &mut Saved, log: &[u8]) {
     if records.is_empty() {
         return;
     }
-    // The copy is in path order. A change lands in its place by binary
-    // search, and only folders the copy lacks go into a map of their own,
-    // so the copy is neither hashed nor sorted again.
-    let mut base: Vec<Option<(Directory, u64)>> = std::mem::take(&mut saved.dirs)
-        .into_iter()
-        .zip(std::mem::take(&mut saved.ledger.held))
-        .map(|(d, (_, s))| Some((d, s)))
-        .collect();
-    let keys: Vec<Arc<Path>> = base.iter().flatten().map(|(d, _)| d.path.clone()).collect();
-    // Every place the copy holds a path, as a range: two listings share one
-    // while a location is set aside.
-    let places = |p: &str| {
-        let from = keys.partition_point(|k| k.to_str().unwrap_or_default() < p);
-        let to = keys.partition_point(|k| k.to_str().unwrap_or_default() <= p);
-        from..to
-    };
-    let mut added: std::collections::BTreeMap<String, (Directory, u64)> = Default::default();
+    let mut folders = Folders::from_run(std::mem::take(&mut saved.run), false);
     let mut cursors = saved.cursors.clone();
     let mut unread = saved.unread.clone();
     let mut valid = 0;
@@ -916,37 +1022,17 @@ fn replay(saved: &mut Saved, log: &[u8]) {
             break;
         };
         for path in gone {
-            base[places(&path)].fill_with(|| None);
-            added.remove(&path);
+            folders.remove_one(Path::new(&path));
         }
-        for (dir, digest) in dirs {
-            let at = places(&dir.path.to_string_lossy());
-            if at.is_empty() {
-                added.insert(dir.path.to_string_lossy().into_owned(), (dir, digest));
-            } else {
-                base[at.clone()].fill_with(|| None);
-                base[at.start] = Some((dir, digest));
-            }
+        for (dir, _) in dirs {
+            folders.insert(Arc::new(dir));
         }
         (cursors, unread) = (c, u);
         valid = n + 1;
     }
     let length: usize = records[..valid].iter().map(|r| 24 + r.len()).sum();
-    let mut added = added.into_iter().peekable();
-    let mut push = |(dir, digest): (Directory, u64)| {
-        saved.ledger.held.push((dir.path.clone(), digest));
-        saved.dirs.push(dir);
-    };
-    for (at, slot) in keys.iter().zip(base) {
-        let at = at.to_str().unwrap_or_default();
-        while let Some((_, one)) = added.next_if(|(k, _)| k.as_str() < at) {
-            push(one);
-        }
-        if let Some(one) = slot {
-            push(one);
-        }
-    }
-    added.for_each(|(_, one)| push(one));
+    folders.compact();
+    saved.run = folders.into_run();
     saved.cursors = cursors.clone();
     saved.unread = unread.clone();
     saved.ledger.cursors = cursors;
@@ -1044,13 +1130,33 @@ mod tests {
         }
     }
 
+    type Listing = (PathBuf, Vec<(String, u64, i64, Kind)>);
+
+    // What each folder lists, folders by path and entries by name.
+    fn listing(d: &Directory) -> Listing {
+        let mut entries: Vec<_> = d
+            .entries
+            .iter()
+            .map(|e| (d.name(e).into_owned(), e.size(), e.modified(), e.kind()))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        (d.path.to_path_buf(), entries)
+    }
+
+    fn listed(run: &Run) -> Vec<Listing> {
+        let mut all = vec![];
+        run.each(|f, _| all.push(listing(&f.block.directory(f.index))));
+        all
+    }
+
+    fn of<'a>(dirs: impl IntoIterator<Item = &'a Directory>) -> Vec<Listing> {
+        let mut all: Vec<_> = dirs.into_iter().map(listing).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
     fn same(a: &Saved, b: &[Directory]) {
-        assert_eq!(a.dirs.len(), b.len());
-        for (x, y) in a.dirs.iter().zip(b) {
-            assert_eq!(x.path, y.path);
-            assert_eq!(x.names, y.names);
-            assert!(x.entries == y.entries);
-        }
+        assert_eq!(listed(&a.run), of(b));
     }
 
     #[test]
@@ -1165,13 +1271,7 @@ mod tests {
         file.extend_from_slice(&body);
         let back = parse(&file, false).unwrap();
         assert_eq!(back.ledger.generation, 7);
-        let want: Vec<_> = sorted.iter().map(|d| d.1).collect();
-        assert_eq!(back.dirs.len(), want.len());
-        for (x, y) in back.dirs.iter().zip(want) {
-            assert_eq!(x.path, y.path);
-            assert_eq!(x.names, y.names);
-            assert!(x.entries == y.entries);
-        }
+        assert_eq!(listed(&back.run), of(sorted.iter().map(|d| d.1)));
         assert!(parse(&file[..file.len() - 1], false).is_none());
     }
 
@@ -1228,8 +1328,7 @@ mod tests {
         )
         .unwrap();
         let back = load(&file, false).unwrap();
-        check(&back.dirs[0]);
-        assert!(back.dirs[0].entries == dir.entries);
+        assert_eq!(listed(&back.run), of([&dir]));
         let _ = fs::remove_dir_all(&place);
         assert_eq!(std::mem::size_of::<Entry>(), 16);
     }

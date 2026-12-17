@@ -191,11 +191,12 @@ impl App {
                     action = Some(Action::Open);
                 }
                 let (dir, e) = self.results.row(i);
-                let (name, path) = (dir.name(e), dir.path.to_string_lossy());
+                let folder = dir.path();
+                let (name, path) = (dir.name(e), folder.to_string_lossy());
                 let short = self
                     .home
                     .as_ref()
-                    .and_then(|home| dir.path.strip_prefix(home).ok())
+                    .and_then(|home| folder.strip_prefix(home).ok())
                     .map(|suffix| {
                         if suffix.as_os_str().is_empty() {
                             "~".to_owned()

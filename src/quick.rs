@@ -102,7 +102,7 @@ impl App {
                     p,
                     r.left_top() + vec2(47., 33.),
                     r.width() - 68.,
-                    &d.path.to_string_lossy(),
+                    &d.path().to_string_lossy(),
                     FontId::proportional(12.),
                     muted(),
                 );

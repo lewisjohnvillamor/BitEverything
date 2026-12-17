@@ -23,7 +23,7 @@ fn main() {
             break s;
         }
     };
-    println!("{} entries in {} folders", data.count, data.dirs.len());
+    println!("{} entries in {} folders", data.count, data.folders());
     for text in [
         "lib",
         "config",

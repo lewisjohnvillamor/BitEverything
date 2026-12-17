@@ -1,4 +1,5 @@
 pub mod filters;
+pub mod folders;
 pub mod index;
 pub mod mft;
 pub mod ntfs;

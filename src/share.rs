@@ -125,12 +125,7 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         count: if request.within.is_empty() {
             snapshot.count
         } else {
-            snapshot
-                .dirs
-                .iter()
-                .filter(|d| request.within.iter().any(|w| d.path.starts_with(w)))
-                .map(|d| d.entries.len())
-                .sum()
+            snapshot.count_within(&request.within)
         },
         scanning: snapshot.scanning,
         roots: roots.to_vec(),

@@ -1,9 +1,11 @@
 //! A synthetic Windows-like index of N entries, measured for memory, saving,
-//! loading and search. Generated folders are saved, dropped and loaded back,
-//! so what is measured is the index as a launch has it.
+//! loading and search. Folders are generated straight into an index file,
+//! then loaded in a process of their own, as a launch has them.
 //!
 //! `cargo run --release --no-default-features --example large -- 10000000 /tmp/large`
-//! `... -- 179000000 /tmp/large --folder-heavy` for 2.65 files per folder.
+//! `... -- 10000000 /tmp/large --load` to load and search it.
+//! `--folder-heavy` makes about 2.65 files per folder, as one real index of
+//! 130M files in 49M folders had.
 //!
 //! Memory figures come from /proc and are Linux only.
 use biteverything::{
@@ -11,11 +13,7 @@ use biteverything::{
     search::{Query, Sort},
     store,
 };
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-    time::Instant,
-};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 struct Rng(u64);
 impl Rng {
@@ -182,7 +180,7 @@ struct Gen {
     heavy: bool,
     ext_table: Vec<&'static str>,
     entries: usize,
-    dirs: Vec<Directory>,
+    folders: usize,
     rare: usize,
     biggest: usize,
 }
@@ -238,7 +236,21 @@ impl Gen {
         s
     }
 
-    fn dir(&mut self, path: PathBuf, depth: usize, budget: &mut i64) {
+    // A folder, then each of its subfolders in name order: path order, as
+    // the index file lists them, so nothing needs holding.
+    fn dir(
+        &mut self,
+        path: PathBuf,
+        depth: usize,
+        budget: &mut i64,
+        out: &mut dyn FnMut(&Directory),
+    ) {
+        let mut block = Directory::new(Arc::from(path.as_path()));
+        if *budget <= 0 {
+            self.folders += 1;
+            out(&block);
+            return;
+        }
         let r = &mut self.rng;
         let subs = match depth {
             0 => 60,
@@ -275,16 +287,13 @@ impl Gen {
         } else {
             ((1.6 + 1.3 * r.normal()).exp() as usize).min(20000)
         };
-        let mut block = Directory::new(Arc::from(path.as_path()));
+        let mut children = vec![];
         for i in 0..subs {
-            if *budget <= 0 {
-                break;
-            }
             let mut n = self.name(true);
             n.push_str(&i.to_string());
-            self.dir(path.join(&n), depth + 1, budget);
             let m = self.rng.next() as i64 % 400_000_000;
             block.push(&n, true, 0, 1_400_000_000 + m.abs());
+            children.push(n);
         }
         for _ in 0..files {
             let n = self.name(false);
@@ -292,11 +301,16 @@ impl Gen {
             let m = (self.rng.next() % 400_000_000) as i64;
             block.push(&n, false, size, 1_400_000_000 + m);
         }
-        block.entries.shrink_to_fit();
         *budget -= block.entries.len() as i64;
         self.entries += block.entries.len();
+        self.folders += 1;
         self.biggest = self.biggest.max(block.entries.len());
-        self.dirs.push(block);
+        out(&block);
+        drop(block);
+        children.sort();
+        for n in children {
+            self.dir(path.join(&n), depth + 1, budget, out);
+        }
     }
 }
 
@@ -339,99 +353,10 @@ fn time(data: &Arc<Snapshot>, q: &Query) -> (f64, usize) {
     (median(t), total)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let (Some(n), Some(work)) = (args.get(1).and_then(|a| a.parse::<i64>().ok()), args.get(2))
-    else {
-        eprintln!("usage: large <entries> <folder> [--folder-heavy] [--force]");
-        std::process::exit(2);
-    };
-    let heavy = args.iter().any(|a| a == "--folder-heavy");
-    let work = PathBuf::from(work);
-    std::fs::create_dir_all(&work).unwrap();
-    // Generation holds every folder at once before the first save. Refuse
-    // what cannot fit rather than push the machine out of memory.
-    let need = n as u64 * if heavy { 140 } else { 100 };
-    if let Some(free) = available()
-        && need > free
-        && !args.iter().any(|a| a == "--force")
-    {
-        eprintln!(
-            "about {:.1} GB needed to generate, {:.1} GB available; pass --force to try anyway",
-            need as f64 / 1e9,
-            free as f64 / 1e9
-        );
-        std::process::exit(3);
-    }
-    let mut ext_table = vec![];
-    for (e, w) in EXTS {
-        for _ in 0..*w {
-            ext_table.push(*e);
-        }
-    }
-    let mut g = Gen {
-        rng: Rng(0x5eed),
-        heavy,
-        ext_table,
-        entries: 0,
-        dirs: Vec::new(),
-        rare: 0,
-        biggest: 0,
-    };
-    let t = Instant::now();
-    let roots: Vec<PathBuf> = ["/c", "/d", "/e", "/f"].iter().map(PathBuf::from).collect();
-    for root in &roots {
-        let mut budget = n / 4;
-        g.dir(root.clone(), 0, &mut budget);
-    }
-    let folders = g.dirs.len();
-    let entries = g.entries;
-    println!(
-        "generated {entries} entries in {folders} folders ({:.2} per folder, biggest {}) in {:.1} s",
-        entries as f64 / folders as f64,
-        g.biggest,
-        t.elapsed().as_secs_f64()
-    );
-    let settings = Settings {
-        roots,
-        hidden: true,
-        excluded: vec![],
-    };
-    let file = work.join("index.bin");
-    let stop = AtomicBool::new(false);
-    let t = Instant::now();
-    store::save(&file, &settings, g.dirs.iter(), &[], &stop).unwrap();
-    let saved = t.elapsed().as_secs_f64();
-    drop(std::mem::take(&mut g.dirs));
-    let size = std::fs::metadata(&file).unwrap().len();
-    println!(
-        "save {saved:.2} s, file {:.0} MB ({:.1} B/entry)",
-        mb(size),
-        size as f64 / entries as f64
-    );
-    let before = status();
-    let t = Instant::now();
-    let loaded = store::load(&file, true).unwrap();
-    let load = t.elapsed().as_secs_f64();
-    let data = Arc::new(Snapshot {
-        count: loaded.dirs.iter().map(|d| d.entries.len()).sum(),
-        dirs: loaded.dirs.into_iter().map(Arc::new).collect(),
-        ..Default::default()
-    });
-    match (before, status()) {
-        (Some((rss0, _)), Some((rss, peak))) => println!(
-            "load {load:.2} s, index {:.0} MB ({:.1} B/entry), process peak {:.0} MB",
-            mb(rss - rss0),
-            (rss - rss0) as f64 / entries as f64,
-            mb(peak)
-        ),
-        _ => println!("load {load:.2} s"),
-    }
+fn searches(data: &Arc<Snapshot>) {
     println!("search, median of 5 runs:");
-    let scope = data.dirs[data.dirs.len() / 2]
-        .path
-        .parent()
-        .map(|p| p.to_path_buf());
+    // One of the four drives.
+    let scope = Some(PathBuf::from("/d"));
     for (text, sort, scoped) in [
         ("lib", Sort::Best, false),
         ("config", Sort::Best, false),
@@ -449,12 +374,113 @@ fn main() {
             scope: if scoped { scope.clone() } else { None },
             ..Default::default()
         };
-        let (ms, hits) = time(&data, &q);
+        let (ms, hits) = time(data, &q);
         let label = format!(
             "{text:?} {sort:?}{}",
-            if scoped { " in one folder" } else { "" }
+            if scoped { " in one drive" } else { "" }
         );
         println!("  {label:<28} {ms:>9.1} ms {hits:>12} hits");
     }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(n), Some(work)) = (args.get(1).and_then(|a| a.parse::<i64>().ok()), args.get(2))
+    else {
+        eprintln!(
+            "usage: large <entries> <folder> [--folder-heavy] | large <entries> <folder> --load [--trim]"
+        );
+        std::process::exit(2);
+    };
+    let heavy = args.iter().any(|a| a == "--folder-heavy");
+    let work = PathBuf::from(work);
+    std::fs::create_dir_all(&work).unwrap();
+    // Load what an earlier run saved, in a process of its own, so its memory
+    // is measured alone.
+    if args.iter().any(|a| a == "--load") {
+        let file = work.join("index.bin");
+        // Refuse what cannot fit rather than push the machine out of memory.
+        let need = n as u64 * if heavy { 80 } else { 60 };
+        if let Some(free) = available()
+            && need > free
+            && !args.iter().any(|a| a == "--force")
+        {
+            eprintln!(
+                "about {:.1} GB needed, {:.1} GB available; pass --force to try anyway",
+                need as f64 / 1e9,
+                free as f64 / 1e9
+            );
+            std::process::exit(3);
+        }
+        let before = status();
+        let t = Instant::now();
+        let loaded = store::load(&file, true).expect("an index saved by an earlier run");
+        let data = Arc::new(Snapshot::of_run(loaded.run));
+        let load = t.elapsed().as_secs_f64();
+        if args.iter().any(|a| a == "--trim") {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            {
+                unsafe extern "C" {
+                    fn malloc_trim(pad: usize) -> i32;
+                }
+                // Hand back what loading freed, to see what is held.
+                unsafe { malloc_trim(0) };
+            }
+        }
+        let entries = data.count;
+        if let (Some((rss0, _)), Some((rss, peak))) = (before, status()) {
+            println!(
+                "load {load:.2} s: {entries} entries in {} folders, index {:.0} MB ({:.1} B/entry), peak {:.0} MB",
+                data.folders(),
+                mb(rss - rss0),
+                (rss - rss0) as f64 / entries as f64,
+                mb(peak - rss0)
+            );
+        }
+        searches(&data);
+        return;
+    }
+    let mut ext_table = vec![];
+    for (e, w) in EXTS {
+        for _ in 0..*w {
+            ext_table.push(*e);
+        }
+    }
+    let mut g = Gen {
+        rng: Rng(0x5eed),
+        heavy,
+        ext_table,
+        entries: 0,
+        folders: 0,
+        rare: 0,
+        biggest: 0,
+    };
+    let roots: Vec<PathBuf> = ["/c", "/d", "/e", "/f"].iter().map(PathBuf::from).collect();
+    let settings = Settings {
+        roots: roots.clone(),
+        hidden: true,
+        excluded: vec![],
+    };
+    let file = work.join("index.bin");
+    // Folders are written as they are made, in path order, never all held.
+    let t = Instant::now();
+    store::write_sorted(&file, &settings, |out| {
+        for root in &roots {
+            let mut budget = n / 4;
+            g.dir(root.clone(), 0, &mut budget, out);
+        }
+    })
+    .unwrap();
+    let (entries, folders) = (g.entries, g.folders);
+    let size = std::fs::metadata(&file).unwrap().len();
+    println!(
+        "generated and saved {entries} entries in {folders} folders ({:.2} per folder, biggest {}) in {:.1} s, file {:.0} MB ({:.1} B/entry)",
+        entries as f64 / folders as f64,
+        g.biggest,
+        t.elapsed().as_secs_f64(),
+        mb(size),
+        size as f64 / entries as f64
+    );
     println!("rare name found {} times", g.rare);
+    println!("measure with: large {n} {} --load", work.display());
 }

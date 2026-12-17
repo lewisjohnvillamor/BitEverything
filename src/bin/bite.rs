@@ -5,7 +5,7 @@
 //! Asks the running BitEverything for its live index. When it is not
 //! running, searches the index it saved; with none saved, builds one first.
 use biteverything::{
-    index::{self, Directory, Settings, Snapshot},
+    index::{self, Settings, Snapshot},
     share::{self, Reply, Request},
     store,
 };
@@ -126,21 +126,8 @@ fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let when = time(&file).max(time(&store::log_path(&file)))?;
     let saved = store::load(&file, settings.hidden)?;
-    let dirs: Vec<Arc<Directory>> = saved
-        .dirs
-        .into_iter()
-        .filter(|d| settings.allows(&d.path))
-        .map(Arc::new)
-        .collect();
-    let count = dirs.iter().map(|d| d.entries.len()).sum();
-    Some((
-        Arc::new(Snapshot {
-            dirs,
-            count,
-            ..Snapshot::default()
-        }),
-        when,
-    ))
+    let run = saved.run.filter(|p| settings.allows(p));
+    Some((Arc::new(Snapshot::of_run(run)), when))
 }
 
 // Index the locations from nothing, and save the result for next time.

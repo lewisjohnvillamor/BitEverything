@@ -1,6 +1,7 @@
 //! A saved index must come back searchable at once, then converge on the
 //! disk exactly, whatever happened while nothing was watching.
 use biteverything::{
+    folders::Folders,
     index::{self, Directory, Settings, Snapshot},
     search::Query,
     store,
@@ -88,7 +89,7 @@ impl Engine {
 // Every indexed path beneath `root` with whether it is a folder and its size.
 fn listing(s: &Snapshot, root: &Path) -> BTreeMap<String, (bool, u64)> {
     let mut all = BTreeMap::new();
-    for dir in &s.dirs {
+    for dir in &s.listings() {
         for e in &dir.entries {
             let path = dir.path.join(&*dir.name(e));
             let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
@@ -327,7 +328,7 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
         let saved = store::load(cache, false).expect("a readable index");
         let names = |d: &Directory| d.entries.iter().map(|e| d.name(e).into_owned()).collect();
         let all: Vec<(PathBuf, Vec<String>)> = saved
-            .dirs
+            .listings()
             .iter()
             .map(|d| (d.path.to_path_buf(), names(d)))
             .collect();
@@ -357,7 +358,7 @@ fn kept(cache: &Path) -> Vec<String> {
             .map(|e| d.name(e).into_owned())
             .collect::<Vec<_>>()
     };
-    saved.dirs.iter().flat_map(names).collect()
+    saved.listings().iter().flat_map(names).collect()
 }
 
 #[test]
@@ -385,7 +386,7 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
         (first, s)
     };
     let has = |s: &Snapshot, name: &str| {
-        s.dirs
+        s.listings()
             .iter()
             .any(|d| d.entries.iter().any(|e| d.name(e) == name))
     };
@@ -503,17 +504,20 @@ fn every_saved_field_survives_and_no_input_can_panic() {
                             e.kind(),
                         )
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // A folder's entries are kept in name order.
+                let mut entries = entries;
+                entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
                 (d.path.clone(), entries)
             })
             .collect();
         all.sort_by(|a, b| a.0.cmp(&b.0));
         all
     };
-    assert_eq!(view(&back.dirs), view(&dirs));
+    assert_eq!(view(&back.listings()), view(&dirs));
     // The same state always produces the same bytes, after the header and
     // the generation that ties a log of changes to this copy.
-    store::save(&file, &config, back.dirs.iter(), &cursors, &stop).unwrap();
+    store::save(&file, &config, back.listings().iter(), &cursors, &stop).unwrap();
     assert_eq!(fs::read(&file).unwrap()[40..], bytes[40..]);
     let bytes = fs::read(&file).unwrap();
     // A stopped indexer leaves the file alone.
@@ -550,11 +554,7 @@ fn every_saved_field_survives_and_no_input_can_panic() {
         head[16..24].copy_from_slice(&(body.len() as u64).to_le_bytes());
         head[24..32].copy_from_slice(&store::checksum(body).to_le_bytes());
         if let Some(parsed) = store::parse(&bad, true) {
-            let snapshot = Arc::new(Snapshot {
-                count: parsed.dirs.iter().map(|d| d.entries.len()).sum(),
-                dirs: parsed.dirs.into_iter().map(Arc::new).collect(),
-                ..Default::default()
-            });
+            let snapshot = Arc::new(Snapshot::of_run(parsed.run));
             for text in ["", "report", "ång", "ext:pdf", "path:data"] {
                 let query = Query {
                     text: text.into(),
@@ -580,58 +580,71 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
         hidden: false,
         excluded: vec![],
     };
-    let folder = |n: usize, extra: usize| {
-        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/f{n:04}")).as_path()));
+    let folder = |name: String, extra: usize| {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/{name}")).as_path()));
         for i in 0..50 + extra {
             dir.push(&format!("file-{i}.txt"), false, i as u64, 1_700_000_000);
         }
         dir
     };
-    let mut dirs: Vec<Directory> = (0..400).map(|n| folder(n, 0)).collect();
+    let name = |n: usize| format!("f{n:04}");
+    // The folders as the app holds them, and what they should be.
+    let mut folders = Folders::with_ids(false);
+    let mut want = BTreeMap::new();
+    let put = |folders: &mut Folders, want: &mut BTreeMap<PathBuf, usize>, dir: Directory| {
+        want.insert(dir.path.to_path_buf(), dir.entries.len());
+        folders.insert(Arc::new(dir));
+    };
+    for n in 0..400 {
+        put(&mut folders, &mut want, folder(name(n), 0));
+    }
     let stop = AtomicBool::new(false);
     let mut ledger = store::Ledger::default();
-    ledger
-        .save(&file, &config, dirs.iter(), &[], &stop)
-        .unwrap();
+    // A save, as the app makes one: of a snapshot, after which what was
+    // written need not be logged.
+    let save = |ledger: &mut store::Ledger, folders: &mut Folders| {
+        let snapshot = Snapshot::of_view(folders.view());
+        ledger.save(&file, &config, &snapshot, &stop).unwrap();
+        folders.saved(snapshot.seqs()[0]);
+    };
+    save(&mut ledger, &mut folders);
     let base = fs::read(&file).unwrap();
     assert!(!log.exists());
     // Nothing changed: nothing written.
-    ledger
-        .save(&file, &config, dirs.iter(), &[], &stop)
-        .unwrap();
+    save(&mut ledger, &mut folders);
     assert!(!log.exists());
     let names = |saved: &store::Saved| {
-        saved
-            .dirs
+        let mut all: Vec<_> = saved
+            .listings()
             .iter()
             .map(|d| (d.path.to_path_buf(), d.entries.len()))
-            .collect::<Vec<_>>()
+            .collect();
+        all.sort();
+        all
     };
     // Three rounds of a few changed, added and removed folders.
     let mut sizes = vec![];
     for round in 1..=3 {
-        dirs[round * 10] = folder(round * 10, round);
-        dirs.push(folder(1000 + round, 0));
+        put(&mut folders, &mut want, folder(name(round * 10), round));
+        put(&mut folders, &mut want, folder(name(1000 + round), 0));
         // One that sorts between folders the copy holds.
-        let mut between = folder(round * 7, round);
-        between.path = Arc::from(PathBuf::from(format!("/data/f{:04}-new", round * 7)).as_path());
-        dirs.push(between);
-        dirs.remove(round * 50);
-        ledger
-            .save(&file, &config, dirs.iter(), &[], &stop)
-            .unwrap();
+        put(
+            &mut folders,
+            &mut want,
+            folder(format!("{}-new", name(round * 7)), round),
+        );
+        let gone = PathBuf::from(format!("/data/{}", name(round * 50)));
+        folders.remove(&gone, |_, _| {});
+        want.remove(&gone);
+        save(&mut ledger, &mut folders);
         assert_eq!(
             fs::read(&file).unwrap(),
             base,
             "the whole copy is left alone"
         );
         sizes.push(fs::metadata(&log).unwrap().len());
-        let mut want: Vec<_> = dirs
-            .iter()
-            .map(|d| (d.path.to_path_buf(), d.entries.len()))
-            .collect();
-        want.sort();
-        assert_eq!(names(&store::load(&file, false).unwrap()), want);
+        let expected: Vec<_> = want.iter().map(|(p, n)| (p.clone(), *n)).collect();
+        assert_eq!(names(&store::load(&file, false).unwrap()), expected);
     }
     #[cfg(unix)]
     {
@@ -651,22 +664,24 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     let whole = fs::read(&log).unwrap();
     fs::write(&log, &whole[..whole.len() - 7]).unwrap();
     let back = store::load(&file, false).unwrap();
-    assert!(back.dirs.iter().any(|d| d.path.ends_with("f1002")));
-    assert!(!back.dirs.iter().any(|d| d.path.ends_with("f1003")));
+    assert!(back.listings().iter().any(|d| d.path.ends_with("f1002")));
+    assert!(!back.listings().iter().any(|d| d.path.ends_with("f1003")));
     // The next save writes the whole file again rather than add to a log
     // that is not as it was left.
     let mut ledger = back.ledger;
-    ledger
-        .save(&file, &config, dirs.iter(), &[], &stop)
-        .unwrap();
-    assert_eq!(names(&store::load(&file, false).unwrap()).len(), dirs.len());
+    let mut folders = Folders::from_run(back.run, false);
+    put(&mut folders, &mut want, folder(name(1), 3));
+    save(&mut ledger, &mut folders);
+    assert!(!log.exists());
+    assert_eq!(
+        names(&store::load(&file, false).unwrap()).len(),
+        folders.len()
+    );
     // Changing most folders writes the whole copy again and drops the log.
-    for (n, dir) in dirs.iter_mut().enumerate() {
-        *dir = folder(n, 9);
+    for n in 0..400 {
+        put(&mut folders, &mut want, folder(name(n), 9));
     }
-    ledger
-        .save(&file, &config, dirs.iter(), &[], &stop)
-        .unwrap();
+    save(&mut ledger, &mut folders);
     assert!(!log.exists());
     assert_ne!(fs::read(&file).unwrap(), base);
     // One writer at a time: a second claim fails until the first is let go,
@@ -686,11 +701,19 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     // A log left from an older copy is ignored.
     fs::write(&log, &whole).unwrap();
     let back = store::load(&file, false).unwrap();
-    assert!(back.dirs.iter().all(|d| d.entries.len() == 59));
+    assert!(
+        back.listings()
+            .iter()
+            .filter(|d| {
+                let name = d.path.file_name().unwrap().to_str().unwrap();
+                name.len() == 5 && name[1..].parse::<usize>().unwrap() < 400
+            })
+            .all(|d| d.entries.len() == 59)
+    );
 }
 
 fn has(s: &Snapshot, name: &str) -> bool {
-    s.dirs
+    s.listings()
         .iter()
         .any(|d| d.entries.iter().any(|e| d.name(e) == name))
 }
@@ -751,14 +774,14 @@ fn a_location_set_aside_stays_aside_after_a_restart() {
     fs::remove_dir_all(&root).unwrap();
     std::thread::sleep(Duration::from_millis(1500));
     fs::create_dir(&root).unwrap();
-    e.until(|s| !s.scanning && !has(s, "old") && !s.dormant.is_empty());
+    e.until(|s| !s.scanning && !has(s, "old") && s.dormant() > 0);
     std::thread::sleep(Duration::from_secs(6));
     e.finish();
     for _ in 0..2 {
         let e = Engine::start(&config, &cache);
         let first = e.next();
         assert!(!has(&first, "old") && !has(&first, "ghost.txt"));
-        assert!(!first.dormant.is_empty());
+        assert!(first.dormant() > 0);
         let done = e.until(|s| !s.scanning);
         assert!(!has(&done, "old"));
         std::thread::sleep(Duration::from_millis(500));
@@ -791,14 +814,14 @@ fn folders_moved_out_are_no_longer_watched() {
     };
     make();
     let e = Engine::start(&settings(&root), &cache);
-    let folders = e.until(|s| !s.scanning).dirs.len();
+    let folders = e.until(|s| !s.scanning).folders();
     std::thread::sleep(Duration::from_millis(800));
     let first = watches();
     for round in 0..3 {
         fs::rename(root.join("big"), out.join(format!("big{round}"))).unwrap();
         assert!(within(&e, 10, |s| !has(s, "big")));
         make();
-        assert!(within(&e, 10, |s| s.dirs.len() == folders));
+        assert!(within(&e, 10, |s| s.folders() == folders));
     }
     std::thread::sleep(Duration::from_millis(800));
     // Other tests watch folders of their own meanwhile. Three leaked
