@@ -56,8 +56,9 @@ enum Field {
     Size(Ordering, u64),
     Date(i64, i64),
     Regex(crate::regex::Regex),
-    // Text inside the file, as folded, and as UTF-16 spells it.
-    Content(Vec<u8>, Vec<u8>),
+    // Text inside the file: its ASCII letters lowered, the same as UTF-16
+    // spells it, and, where it has other letters, folded as names are.
+    Content(Vec<u8>, Vec<u8>, Option<String>),
     // A pattern that does not compile matches nothing.
     Nothing,
 }
@@ -70,7 +71,11 @@ const CONTENT_LIMIT: u64 = 64 << 20;
 // device can block a read for ever, and a link can lead out of the folders
 // a search may see. Read a piece at a time, so a large file costs no more
 // memory than a small one, and given up as soon as `cancel` says.
-fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> bool {
+fn holds(
+    path: &Path,
+    (needle, wide, folded): (&[u8], &[u8], Option<&str>),
+    cancel: &dyn Fn() -> bool,
+) -> bool {
     use std::io::Read;
     let Ok(before) = std::fs::symlink_metadata(path) else {
         return false;
@@ -111,6 +116,9 @@ fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> 
     }
     if !now.is_file() || now.len() > CONTENT_LIMIT {
         return false;
+    }
+    if let Some(folded) = folded {
+        return holds_text(&mut file, folded, cancel);
     }
     let mut buffer = vec![0_u8; 1 << 16];
     let mut kept = 0;
@@ -167,6 +175,59 @@ fn holds(path: &Path, needle: &[u8], wide: &[u8], cancel: &dyn Fn() -> bool) -> 
     }
 }
 
+// The same for text with letters beyond ASCII: each piece of the file is
+// decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
+// and folded as names are, so é finds É. Slower, so used only for such text.
+fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool) -> bool {
+    use std::io::Read;
+    let mut raw = vec![0_u8; 1 << 16];
+    // Bytes of a character cut off at the end of the last piece.
+    let mut pending: Vec<u8> = vec![];
+    // The last few characters of text already searched: a match may
+    // straddle two pieces. A folded match never spans more characters
+    // than it has itself.
+    let mut carry = String::new();
+    let keep = folded.chars().count().saturating_sub(1);
+    let mut wide = None;
+    loop {
+        if cancel() {
+            return false;
+        }
+        let Ok(n) = file.read(&mut raw) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        pending.extend_from_slice(&raw[..n]);
+        let wide_text = *wide.get_or_insert_with(|| pending.starts_with(&[0xff, 0xfe]));
+        let mut text = std::mem::take(&mut carry);
+        if wide_text {
+            let whole = pending.len() / 2 * 2;
+            let units = pending[..whole]
+                .chunks_exact(2)
+                .map(|u| u16::from_le_bytes([u[0], u[1]]));
+            text.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')));
+            pending.drain(..whole);
+        } else {
+            // Up to the last whole character; what is not UTF-8 at all, as
+            // in a binary file, is passed over.
+            let whole = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                Err(_) => pending.len(),
+            };
+            text.push_str(&String::from_utf8_lossy(&pending[..whole]));
+            pending.drain(..whole);
+        }
+        if crate::index::fold(&text).contains(folded) {
+            return true;
+        }
+        let skip = text.chars().count().saturating_sub(keep);
+        carry = text.chars().skip(skip).collect();
+    }
+}
+
 struct Term {
     field: Field,
     negate: bool,
@@ -207,8 +268,9 @@ fn parse(text: &str) -> Vec<Term> {
             let lower = text.to_ascii_lowercase();
             let wide = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
             let needle = lower.into_bytes();
+            let folded = (!text.is_ascii()).then(|| crate::index::fold(text));
             return Some(Term {
-                field: Field::Content(needle, wide),
+                field: Field::Content(needle, wide, folded),
                 negate: negated,
             });
         }
@@ -632,11 +694,14 @@ impl Query {
                         if reads {
                             let here = folder.get_or_insert_with(|| block.path(fi));
                             let file = here.join(&*crate::index::spelled(&block.names, e));
-                            let inside = |needle: &[u8], wide: &[u8]| {
-                                e.kind() != Kind::Folder && holds(&file, needle, wide, &cancel)
+                            let inside = |needle: &[u8], wide: &[u8], folded: Option<&str>| {
+                                e.kind() != Kind::Folder
+                                    && holds(&file, (needle, wide, folded), &cancel)
                             };
                             if !terms.iter().all(|t| match &t.field {
-                                Field::Content(needle, wide) => inside(needle, wide) != t.negate,
+                                Field::Content(needle, wide, folded) => {
+                                    inside(needle, wide, folded.as_deref()) != t.negate
+                                }
                                 _ => true,
                             }) {
                                 continue;

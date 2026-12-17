@@ -255,9 +255,8 @@ impl Spill {
                 // Eight-byte words keep every array as aligned as written.
                 let mut held = vec![0_u64; len.div_ceil(8)];
                 file.rewind()?;
-                let bytes = unsafe {
-                    std::slice::from_raw_parts_mut(held.as_mut_ptr() as *mut u8, len)
-                };
+                let bytes =
+                    unsafe { std::slice::from_raw_parts_mut(held.as_mut_ptr() as *mut u8, len) };
                 file.read_exact(bytes)?;
                 Map {
                     at: held.as_ptr() as *const u8,

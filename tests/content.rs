@@ -271,3 +271,46 @@ fn exact_capital_text_beyond_ascii_is_found() {
     let d = snap(&r, &["e.txt"]);
     assert_eq!(total(&d, "content:ÉTÉ", 50), 1, "exact text ÉTÉ not found");
 }
+
+// Letters beyond ASCII are found in any case and in any encoding the
+// search reads, as names are.
+#[test]
+fn accented_and_other_letters_are_found_in_any_case() {
+    let r = root("accents");
+    fs::write(r.join("upper.txt"), "LE ÉTÉ EST CHAUD".as_bytes()).unwrap();
+    fs::write(r.join("greek.txt"), "ΟΔΥΣΣΕΥΣ ΚΑΙ ΛΟΓΟΣ".as_bytes()).unwrap();
+    let wide: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("Ünïcode Straße".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(r.join("wide.txt"), wide).unwrap();
+    // Not UTF-8 before the word: still found after it.
+    let mut binary = vec![0x00, 0x80, 0xc3, 0x28];
+    binary.extend_from_slice("x Été".as_bytes());
+    fs::write(r.join("binary.dat"), binary).unwrap();
+    // The word straddles two of the pieces a file is read in, mid-character.
+    let mut long = vec![b'x'; (1 << 16) - 3];
+    long.extend_from_slice("ÉTÉ".as_bytes());
+    fs::write(r.join("long.log"), long).unwrap();
+    fs::write(r.join("other.txt"), "ete without accents".as_bytes()).unwrap();
+    let d = snap(
+        &r,
+        &[
+            "upper.txt",
+            "greek.txt",
+            "wide.txt",
+            "binary.dat",
+            "long.log",
+            "other.txt",
+        ],
+    );
+    let mut want = ["binary.dat", "long.log", "upper.txt"];
+    want.sort();
+    assert_eq!(found(&d, "content:été"), want);
+    assert_eq!(found(&d, "content:ÉTÉ"), want);
+    assert_eq!(found(&d, "content:λογος"), ["greek.txt"]);
+    assert_eq!(found(&d, "content:λογοσ"), ["greek.txt"]);
+    assert_eq!(found(&d, "content:straße"), ["wide.txt"]);
+    assert_eq!(found(&d, "content:ÜNÏCODE"), ["wide.txt"]);
+    assert!(found(&d, "content:élan").is_empty());
+}
