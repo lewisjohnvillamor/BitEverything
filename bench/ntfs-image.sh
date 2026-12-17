@@ -48,6 +48,10 @@ for ((i = 5200; i < files; i++)); do
   [ -d "$dir" ] || mkdir -p "$dir"
   printf '%s' "$i" >"$dir/item-$i.log"
 done
+# Files made and deleted again leave records the table's bitmap marks free.
+mkdir gone
+for ((i = 0; i < 2000; i++)); do printf '%s' "$i" >"gone/deleted-$i.tmp"; done
+rm -rf gone
 cd /
 sync
 # Symbolic links are left out. Windows shows the kind this driver writes as

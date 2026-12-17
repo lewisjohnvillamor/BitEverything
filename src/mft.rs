@@ -53,6 +53,7 @@ const STANDARD: u32 = 0x10;
 const LIST: u32 = 0x20;
 const NAME: u32 = 0x30;
 const DATA: u32 = 0x80;
+const BITMAP: u32 = 0xb0;
 const LINK: u32 = 0xc0;
 // HIDDEN is the bit Windows reports as a file attribute.
 const USED: u16 = 1;
@@ -141,6 +142,32 @@ fn open(record: &mut [u8]) -> Option<&[u8]> {
         record.copy_within(at + 2 * sector..at + 2 * sector + 2, end - 2);
     }
     record.get(..le32(record, 24)? as usize)
+}
+
+/// Which records of the table are in use, a bit each, from the table's
+/// own bitmap in its first record. None when it cannot be read there, and
+/// then every record is read.
+fn in_use(source: &impl Source, map: &Map, size: usize, records: u64) -> Option<Vec<u8>> {
+    let first = map.fetch(source, size, 0).ok()?;
+    let unnamed = |&(kind, attr): &(u32, &[u8])| kind == BITMAP && attr.get(9) == Some(&0);
+    let (_, attr) = attributes(&first).find(unnamed)?;
+    if let Some(value) = value(attr) {
+        return Some(value.to_vec());
+    }
+    // A bit for each record there can be, and some slack the system keeps.
+    let len = le64(attr, 48)?.min(le64(attr, 56)?);
+    if len > records.div_ceil(8) + (1 << 20) {
+        return None;
+    }
+    let mut far = Map {
+        cluster: map.cluster,
+        runs: vec![],
+    };
+    far.extend(attr)?;
+    let mut buf = vec![0; (len as usize).next_multiple_of(map.cluster as usize)];
+    far.read(source, 0, &mut buf).ok()?;
+    buf.truncate(len as usize);
+    Some(buf)
 }
 
 /// A record's attributes in order, as far as its link.
@@ -542,29 +569,56 @@ pub fn survey(
             number = end;
         }
     }
-    let read = |&(mut number, end): &(u64, u64)| -> io::Result<Table> {
+    // Records the table's bitmap marks free are not read. On a volume that
+    // has seen many files come and go they can be most of the table.
+    let used = in_use(source, &map, size, limit / record);
+    let used = |n: u64| {
+        let byte = used
+            .as_ref()
+            .map_or(Some(&0xff), |u| u.get((n / 8) as usize));
+        byte.is_none_or(|b| b >> (n % 8) & 1 != 0)
+    };
+    // Reads start and end on whole clusters.
+    let step = (cluster / record).max(1);
+    let read = |&(mut number, end): &(u64, u64)| -> io::Result<(Table, u64)> {
         let mut table = Table::default();
         let mut buffer = vec![0; chunk];
+        let mut fetched = 0;
         while number < end {
             halt()?;
-            let count = (end - number).min(per) as usize;
-            let bytes = count * size;
-            let buf = &mut buffer[..bytes.next_multiple_of(cluster as usize)];
-            map.read(source, number * record / cluster, buf)?;
+            let count = (end - number).min(per);
             let slot = table.nodes.len();
-            table.nodes.try_reserve(count).map_err(short)?;
-            table.nodes.resize(slot + count, EMPTY);
-            for (i, raw) in buf[..bytes].chunks_exact_mut(size).enumerate() {
-                table.add(raw, number as u32 + i as u32, slot + i);
+            table.nodes.try_reserve(count as usize).map_err(short)?;
+            table.nodes.resize(slot + count as usize, EMPTY);
+            let first = (0..count).find(|&i| used(number + i));
+            if let Some(first) = first {
+                let last = (first..count)
+                    .rev()
+                    .find(|&i| used(number + i))
+                    .unwrap_or(first);
+                let from = first / step * step;
+                let to = (last + 1).next_multiple_of(step).min(count);
+                let bytes = ((to - from) * record) as usize;
+                let buf = &mut buffer[..bytes.next_multiple_of(cluster as usize)];
+                map.read(source, (number + from) * record / cluster, buf)?;
+                fetched += to - from;
+                for (i, raw) in buf[..bytes].chunks_exact_mut(size).enumerate() {
+                    let i = from as usize + i;
+                    if used(number + i as u64) {
+                        table.add(raw, number as u32 + i as u32, slot + i);
+                    }
+                }
             }
-            number += count as u64;
+            number += count;
         }
-        Ok(table)
+        Ok((table, fetched))
     };
     let parts = system::spread(&stretches, threads, read);
     let mut table = Table::default();
+    let mut fetched = 0;
     for part in parts {
-        let part = part?;
+        let (part, count) = part?;
+        fetched += count;
         // A folder's names are stored twice over in a block of at most 4 GiB.
         if table.text.len() + part.text.len() > 1 << 30
             || table.names.len() + part.names.len() >= NONE as usize
@@ -582,6 +636,7 @@ pub fn survey(
         table.sizes.extend(part.sizes);
     }
 
+    crate::index::trace(|| format!("{}: {fetched} of {slots} records read", root.display()));
     let Table {
         mut nodes,
         mut names,

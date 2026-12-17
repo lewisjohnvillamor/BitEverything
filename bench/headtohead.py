@@ -224,6 +224,13 @@ if __name__ == "__main__":
             compare.Everything.prepare(base)
             Everything.exe, Everything.sdk = compare.Everything.exe, compare.Everything.sdk
         fixture(folder)
+        if VOLUMES:
+            # A cloud machine's disk is fetched from storage the first time
+            # each part is read, so whoever reads the file tables first pays
+            # for both. One uncounted read leaves them alike for each.
+            started = time.perf_counter()
+            Bit(folder, "-").close()
+            print(f"Every volume's file table read once, uncounted: {time.perf_counter() - started:.2f} s")
         bit = results(Bit, folder, base / "bit.index")
         if WIN:
             other = results(Everything, folder, base / "Everything.db")

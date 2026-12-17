@@ -177,6 +177,12 @@ const NOW: i64 = 1_700_000_000;
 // `split` describes the table's second piece from another record, as a
 // table in many pieces does.
 fn volume(size: usize, split: bool) -> Vec<u8> {
+    marked(size, split, None)
+}
+
+// The same volume, with a bitmap in the table's first record that marks
+// the records listed in `free` as unused.
+fn marked(size: usize, split: bool, free: Option<&[usize]>) -> Vec<u8> {
     let per = CLUSTER / size;
     let (a, hole, b) = (8 / per, 8 / per, 32 / per);
     let mut bytes = vec![0; 96 * CLUSTER];
@@ -218,6 +224,14 @@ fn volume(size: usize, split: bool) -> Vec<u8> {
             &[&first[..], &second[..], &[back]].concat(),
         )]
     };
+    let mut table = table;
+    if let Some(free) = free {
+        let mut bits = vec![0xff; 8];
+        for &f in free {
+            bits[f / 8] &= !(1 << (f % 8));
+        }
+        table.push(held(0xb0, "", &bits));
+    }
     let mut records = vec![
         (0, record(size, 0, 1, USED, 0, &table)),
         (
@@ -589,6 +603,22 @@ fn a_crafted_volume_is_laid_out_as_the_walker_would() {
         let without = settings(false, &["/volume/Excluded"]);
         let (all, folders, _) = survey(volume(size, split), ROOT, &without).unwrap();
         assert_eq!((all, folders), expected(false, true));
+    }
+}
+
+#[test]
+fn records_the_bitmap_marks_free_are_not_read() {
+    for (size, split) in [(1024, false), (4096, false), (1024, true), (4096, true)] {
+        let all_used = survey(marked(size, split, Some(&[])), ROOT, &settings(true, &[]));
+        let (all, folders, _) = all_used.unwrap();
+        assert_eq!((all, folders), expected(true, false), "{size} {split}");
+        // The empty folder's record, and the one beside it that is free anyway.
+        let free = marked(size, split, Some(&[37, 38, 39]));
+        let (all, folders, _) = survey(free, ROOT, &settings(true, &[])).unwrap();
+        let (mut want, mut named) = expected(true, false);
+        want.remove("Empty");
+        named.retain(|f| f != "Empty");
+        assert_eq!((all, folders), (want, named), "{size} {split}");
     }
 }
 
