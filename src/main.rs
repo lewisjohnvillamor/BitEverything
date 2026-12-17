@@ -210,7 +210,11 @@ impl App {
             scroll: None,
             offset: 0.,
             toast: message.map(|s| (s, Instant::now())),
-            usage: (Instant::now(), Duration::ZERO, String::new()),
+            usage: (
+                Instant::now(),
+                biteverything::usage().map_or(Duration::ZERO, |u| u.1),
+                String::new(),
+            ),
         }
     }
     /// Start indexing again under the current settings. `fresh` discards
@@ -696,35 +700,41 @@ impl App {
             FontId::proportional(12.),
             muted(),
         );
-        // What the app itself takes, as Task Manager counts it.
+        // What the app itself takes, as Task Manager counts it. Processor
+        // use is measured over the last two seconds or so, never less than
+        // one, so that a moment's work does not read as all of it.
         let at = self.usage.0.elapsed();
         if (at >= Duration::from_secs(2) || self.usage.2.is_empty())
             && let Some((memory, cpu)) = biteverything::usage()
         {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
-                / (at.as_secs_f64() * cores as f64).max(1e-3);
-            self.usage = (
-                Instant::now(),
-                cpu,
-                format!(
-                    "Memory {}   ·   CPU {:.0}%",
-                    platform::bytes(memory),
-                    (busy * 100.).min(100.)
-                ),
-            );
+            let memory = format!("Memory {}", platform::bytes(memory));
+            if at >= Duration::from_secs(1) {
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
+                    / (at.as_secs_f64() * cores as f64);
+                let busy = (busy * 100.).clamp(0., 100.);
+                self.usage = (Instant::now(), cpu, format!("{memory}  ·  CPU {busy:.0}%"));
+            } else {
+                self.usage.2 = memory;
+            }
         }
         if ui.ctx().input(|i| i.focused) {
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
-        let hint_room = if w - side > 840. {
-            330.
-        } else if w - side > 640. {
-            210.
-        } else {
-            70.
-        };
-        if shown.right() + 24. + 150. < w - 24. - hint_room {
+        // Keys drawn as keys, as many as there is room for.
+        let mut keys = vec![("Enter", "Open")];
+        if w - side > 640. {
+            keys.push(("Shift Enter", "Show in folder"));
+        }
+        let copy = format!("{MOD} Shift C");
+        if w - side > 840. {
+            keys.push((&copy, "Copy path"));
+        }
+        let mut right = w - 24.;
+        for (key, does) in keys.iter().rev() {
+            right -= keycap(p, right, y, key, does) + 16.;
+        }
+        if shown.right() + 24. + 150. < right {
             let usage = p.text(
                 pos2(shown.right() + 24., y),
                 Align2::LEFT_CENTER,
@@ -733,26 +743,8 @@ impl App {
                 muted(),
             );
             ui.interact(usage, Id::new("usage"), Sense::hover())
-                .on_hover_text(
-                    "Memory of the app's own and processor time, as Task Manager counts them",
-                );
+                .on_hover_text("Memory the app holds of its own, and its share of the processor, as Task Manager counts them");
         }
-        let hint = if w - side > 840. {
-            format!(
-                "Enter   Open       Shift Enter   Show in folder       {MOD} Shift C   Copy path"
-            )
-        } else if w - side > 640. {
-            "Enter   Open       Shift Enter   Show in folder".to_owned()
-        } else {
-            "Enter   Open".to_owned()
-        };
-        p.text(
-            pos2(w - 24., y),
-            Align2::RIGHT_CENTER,
-            hint,
-            FontId::proportional(12.),
-            muted(),
-        );
     }
 }
 

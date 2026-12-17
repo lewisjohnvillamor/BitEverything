@@ -74,7 +74,7 @@ fn fluent_tone(c: u32, dark: bool) -> u32 {
         (0x364052, false) => 0x262626,
         (0x364052, true) => 0xe4e4e4,
         (0x687385 | 0x617087 | 0x7b889d, false) => 0x616161,
-        (0x687385 | 0x617087 | 0x7b889d, true) => 0xababab,
+        (0x687385 | 0x617087 | 0x7b889d, true) => 0xc0c0c0,
         (0xe4e8ef, false) => 0xe5e5e5,
         (0xe4e8ef, true) => 0x383838,
         (0xf2f5fa | 0xecf0f5, false) => 0xf3f3f3,
@@ -639,6 +639,56 @@ pub fn round() -> u8 {
     if fluent() { 4 } else { 6 }
 }
 
+/// Height of a row in a group of folders.
+pub const LIST_ROW: f32 = 52.;
+/// Width of a menu or a text box on the right of a setting.
+pub const CONTROL: f32 = 160.;
+
+// The face of a button or box: a step lighter than the card it sits on.
+fn control(hovered: bool, pressed: bool) -> Color32 {
+    let dark = DARK.get();
+    let c = match (dark, pressed, hovered) {
+        (false, true, _) => 0xf5f5f5,
+        (false, false, true) => 0xf9f9f9,
+        (false, false, false) => 0xffffff,
+        (true, true, _) => 0x323232,
+        (true, false, true) => 0x3c3c3c,
+        (true, false, false) => 0x373737,
+    };
+    let c = if fluent() || !dark { c } else { c + 0x020306 };
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+// A control's frame: a hairline, and a darker edge along the bottom as
+// Windows draws to lift it off the card.
+fn raised(p: &Painter, r: Rect, fill: Color32, bottom: Color32) {
+    let radius = f32::from(round());
+    p.rect(
+        r,
+        radius,
+        fill,
+        Stroke::new(1_f32, line()),
+        StrokeKind::Inside,
+    );
+    p.hline(
+        r.left() + radius..=r.right() - radius,
+        r.bottom() - 0.5,
+        Stroke::new(1_f32, bottom),
+    );
+}
+
+fn edge() -> Color32 {
+    if DARK.get() {
+        rgb_raw(0x303030)
+    } else {
+        rgb_raw(0xd1d1d1)
+    }
+}
+
+fn rgb_raw(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
 fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
@@ -654,34 +704,37 @@ fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
 /// side by side match. A primary one is filled with the accent colour.
 pub fn action_sized(ui: &mut Ui, text: &str, primary: bool, min: f32) -> Response {
     let font = FontId::proportional(14.);
-    let color = if primary { on_accent() } else { ink() };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let size = vec2((galley.size().x + 24.).max(min), 32.);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let radius = f32::from(round());
+    let pressed = resp.is_pointer_button_down_on();
     let p = ui.painter();
-    if primary {
-        let fill = if resp.is_pointer_button_down_on() {
-            blue().gamma_multiply(0.8)
-        } else if resp.hovered() {
-            blue().gamma_multiply(0.9)
+    let color = if primary {
+        // Toward the window's colour as the pointer rests on it, and
+        // further while pressed.
+        let base = if DARK.get() {
+            Color32::BLACK
         } else {
-            blue()
+            Color32::WHITE
         };
-        p.rect_filled(r, radius, fill);
+        let t = if pressed {
+            0.2
+        } else if resp.hovered() {
+            0.1
+        } else {
+            0.
+        };
+        p.rect_filled(r, radius, blue().lerp_to_gamma(base, t));
+        on_accent()
     } else {
-        let fill = if resp.hovered() { hover() } else { card() };
-        p.rect(
-            r,
-            radius,
-            fill,
-            Stroke::new(1_f32, line()),
-            StrokeKind::Inside,
-        );
-    }
-    let at = r.center() - galley.size() / 2.;
-    p.galley(at, galley, color);
+        raised(p, r, control(resp.hovered(), pressed), edge());
+        if pressed { muted() } else { ink() }
+    };
+    p.galley(r.center() - galley.size() / 2., galley, color);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, resp.enabled(), text));
     focus_ring(ui, &resp, r, radius);
     resp
@@ -692,10 +745,12 @@ pub fn action(ui: &mut Ui, text: &str, primary: bool) -> Response {
     action_sized(ui, text, primary, 96.)
 }
 
-/// An on/off switch.
+/// An on/off switch. In the Windows look it says which, as Windows does.
 pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
-    let (r, mut resp) = ui.allocate_exact_size(vec2(40., 20.), Sense::click());
-    let resp_hover = resp.hovered();
+    let said = if fluent() { 40. } else { 0. };
+    let (whole, mut resp) = ui.allocate_exact_size(vec2(40. + said, 20.), Sense::click());
+    let r = Rect::from_min_size(pos2(whole.right() - 40., whole.top()), vec2(40., 20.));
+    let hovered = resp.hovered();
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -707,7 +762,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     if *on {
         p.rect_filled(r, radius, blue());
     } else {
-        let fill = if resp_hover {
+        let fill = if hovered {
             hover()
         } else {
             Color32::TRANSPARENT
@@ -720,31 +775,44 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
             StrokeKind::Inside,
         );
     }
+    if fluent() {
+        let word = if *on { "On" } else { "Off" };
+        p.text(
+            pos2(r.left() - 12., r.center().y),
+            Align2::RIGHT_CENTER,
+            word,
+            FontId::proportional(14.),
+            ink(),
+        );
+    }
     let x = r.left() + radius + (r.width() - 2. * radius) * t;
-    let knob = if resp_hover { 6. } else { 5. };
+    let knob = if hovered { 7. } else { 6. };
     let color = if *on { on_accent() } else { muted() };
     p.circle_filled(pos2(x, r.center().y), knob, color);
     focus_ring(ui, &resp, r, radius);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Room a switch takes beside a setting.
+pub fn toggle_width() -> f32 {
+    if fluent() { 80. } else { 40. }
+}
+
 /// One of a few named choices, picked from a menu below the button.
 pub fn choice(ui: &mut Ui, value: &mut String, options: &[&str], name: &str) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(140., 32.), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(CONTROL, 32.), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let radius = f32::from(round());
-    let fill = if resp.hovered() { hover() } else { card() };
     let p = ui.painter();
-    p.rect(
+    raised(
+        p,
         r,
-        radius,
-        fill,
-        Stroke::new(1_f32, line()),
-        StrokeKind::Inside,
+        control(resp.hovered(), resp.is_pointer_button_down_on()),
+        edge(),
     );
     label(
         p,
-        pos2(r.left() + 12., r.center().y),
+        pos2(r.left() + 11., r.center().y),
         value.as_str(),
         FontId::proportional(14.),
         ink(),
@@ -770,29 +838,40 @@ pub fn choice(ui: &mut Ui, value: &mut String, options: &[&str], name: &str) -> 
     resp
 }
 
-/// A single-line field 32 points high and `width` wide, framed as Windows
-/// frames its text boxes: an accent line beneath while typing.
+/// A single-line box exactly 32 points high and `width` wide, framed as
+/// Windows frames its text boxes: a darker line beneath at rest, and the
+/// accent colour there while typing.
 pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    let fill = if DARK.get() { hover() } else { Color32::WHITE };
-    let framed = Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1_f32, line()))
-        .corner_radius(round())
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.add(
-                TextEdit::singleline(text)
-                    .frame(false)
-                    .hint_text(hint)
-                    .desired_width(width - 20.)
-                    .font(FontId::proportional(14.)),
-            )
-        });
-    let resp = framed.inner;
+    let (r, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
+    let id = ui.id().with(("field", hint));
+    let typing = ui.memory(|m| m.has_focus(id));
+    let hovered = ui.rect_contains_pointer(r);
+    let dark = DARK.get();
+    let fill = match (typing, dark) {
+        (true, true) => rgb_raw(0x1f1f1f),
+        (true, false) => Color32::WHITE,
+        _ => control(hovered, false),
+    };
+    let under = if dark {
+        rgb_raw(0x9a9a9a)
+    } else {
+        rgb_raw(0x868686)
+    };
+    let p = ui.painter().clone();
+    raised(&p, r, fill, under);
+    let resp = ui.put(
+        r.shrink2(vec2(11., 0.)),
+        TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .margin(Margin::ZERO)
+            .vertical_align(Align::Center)
+            .hint_text(hint)
+            .font(FontId::proportional(14.)),
+    );
     if resp.has_focus() {
-        let r = framed.response.rect;
         let radius = f32::from(round());
-        ui.painter().hline(
+        p.hline(
             r.left() + radius..=r.right() - radius,
             r.bottom() - 1.,
             Stroke::new(2_f32, blue()),
@@ -802,12 +881,13 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response
 }
 
 /// A heading over a group of settings, with what the group is for.
-pub fn group_heading(ui: &mut Ui, title: &str, about: &str) {
-    ui.add_space(8.);
+pub fn group_heading(ui: &mut Ui, title: &str, about: &str, first: bool) {
+    ui.add_space(if first { 4. } else { 18. });
     ui.label(RichText::new(title).font(bold(14.)).color(ink()));
     if !about.is_empty() {
         ui.label(RichText::new(about).size(12.).color(muted()));
     }
+    ui.add_space(2.);
 }
 
 /// A group of settings on a card, rows separated by hairlines.
@@ -816,7 +896,7 @@ pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .fill(card())
         .stroke(Stroke::new(1_f32, line()))
         .corner_radius(if fluent() { 6 } else { 10 })
-        .inner_margin(Margin::symmetric(16, 2))
+        .inner_margin(Margin::symmetric(16, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.;
@@ -856,7 +936,7 @@ pub fn setting(ui: &mut Ui, title: &str, about: &str, width: f32, control: impl 
         )
     });
     let text = title.size().y + about.as_ref().map_or(0., |g| 2. + g.size().y);
-    let h = (text + 24.).max(56.);
+    let h = (text + 32.).max(64.);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let top = r.center().y - text / 2.;
     let below = top + title.size().y + 2.;
@@ -872,4 +952,27 @@ pub fn setting(ui: &mut Ui, title: &str, about: &str, width: f32, control: impl 
     );
     child.spacing_mut().item_spacing.x = 8.;
     control(&mut child);
+}
+
+/// A key as printed on a keyboard, then what it does; returns the width.
+pub fn keycap(p: &Painter, right: f32, y: f32, key: &str, does: &str) -> f32 {
+    let does = p.layout_no_wrap(does.to_owned(), FontId::proportional(12.), muted());
+    let mut x = right - does.size().x;
+    p.galley(pos2(x, y - does.size().y / 2.), does, muted());
+    x -= 6.;
+    for part in key.split(' ').rev() {
+        let g = p.layout_no_wrap(part.to_owned(), FontId::proportional(11.), ink());
+        let w = (g.size().x + 10.).max(20.);
+        let r = Rect::from_min_size(pos2(x - w, y - 9.), vec2(w, 18.));
+        p.rect(
+            r,
+            4.,
+            hover(),
+            Stroke::new(1_f32, line()),
+            StrokeKind::Inside,
+        );
+        p.galley(r.center() - g.size() / 2., g, ink());
+        x -= w + 3.;
+    }
+    right - x - 3.
 }

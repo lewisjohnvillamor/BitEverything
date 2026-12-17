@@ -284,5 +284,8 @@ pub fn system_font(file: &str) -> Option<&'static [u8]> {
     let map = biteverything::map::Map::open(&folder.join("Fonts").join(file)).ok()?;
     // Fonts stay for the life of the program.
     let map: &'static std::sync::Arc<biteverything::map::Map> = Box::leak(Box::new(map));
-    Some(map.bytes()).filter(|b| !b.is_empty())
+    // A file that does not begin as a font or a collection of them would
+    // stop the app at start, so it is passed over.
+    let tags: [&[u8]; 4] = [&[0, 1, 0, 0], b"OTTO", b"true", b"ttcf"];
+    Some(map.bytes()).filter(|b| tags.iter().any(|t| b.starts_with(t)))
 }
