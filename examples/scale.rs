@@ -46,7 +46,7 @@ fn main() {
             for i in 0..page.hits.len() {
                 let step = if text == "invoice" { 8 } else { 1 };
                 assert_eq!(
-                    page.row(i).1.modified,
+                    page.row(i).1.modified(),
                     1_701_000_000 - step * (i as i64 + 1)
                 );
             }

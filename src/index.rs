@@ -41,6 +41,7 @@ impl Settings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Kind {
     #[default]
     Other,
@@ -54,6 +55,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    const ALL: [Kind; 8] = [
+        Kind::Other,
+        Kind::Folder,
+        Kind::Document,
+        Kind::Image,
+        Kind::Video,
+        Kind::Audio,
+        Kind::Archive,
+        Kind::Code,
+    ];
+
     pub fn of(name: &str) -> Self {
         match name.rsplit_once('.').map(|p| p.1).unwrap_or("") {
             "txt" | "pdf" | "md" | "rtf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx"
@@ -71,16 +83,75 @@ impl Kind {
     }
 }
 
-// 24 bytes on the supported 64-bit targets. A name lives in the parent
-// block, so the index never needs an allocation or a full path per result.
-#[derive(Clone, Copy, PartialEq)]
+// 16 bytes. A name lives in the parent block, so the index never needs an
+// allocation or a full path per result. Sizes up to 256 TiB and times in
+// whole seconds from 1970 to 2106 are kept exactly; beyond, they saturate.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
-    pub size: u64,
-    pub modified: i64,
     pub(crate) start: u32,
-    pub(crate) folded_len: u16,
-    pub(crate) has_original: bool,
-    pub kind: Kind,
+    time: u32,
+    low: u32,
+    high: u16,
+    // The folded name's length, the kind, and how its own spelling is kept.
+    bits: u16,
+}
+
+// How a name's spelling differs from its folded form, kept after it.
+// Lower case as folded: nothing.
+pub(crate) const PLAIN: u8 = 0;
+// Plain letters in other cases: one bit per byte, seven to a byte.
+pub(crate) const MASK: u8 = 1;
+// Anything else: the name as given, then a NUL.
+pub(crate) const ORIGINAL: u8 = 2;
+// Plain letters with only the first one capital: nothing.
+pub(crate) const TITLE: u8 = 3;
+
+const LEN: u16 = 0x7ff;
+
+impl Entry {
+    pub(crate) fn new(
+        start: usize,
+        len: usize,
+        kind: Kind,
+        case: u8,
+        size: u64,
+        modified: i64,
+    ) -> Self {
+        let size = size.min((1 << 48) - 1);
+        Self {
+            start: u32::try_from(start).expect("directory name block exceeds 4 GiB"),
+            time: modified.clamp(0, i64::from(u32::MAX)) as u32,
+            low: size as u32,
+            high: (size >> 32) as u16,
+            bits: u16::try_from(len)
+                .ok()
+                .filter(|&l| l <= LEN)
+                .expect("oversize filename")
+                | (kind as u16) << 11
+                | u16::from(case) << 14,
+        }
+    }
+    pub fn size(&self) -> u64 {
+        u64::from(self.low) | u64::from(self.high) << 32
+    }
+    /// Seconds since 1970.
+    pub fn modified(&self) -> i64 {
+        i64::from(self.time)
+    }
+    pub fn kind(&self) -> Kind {
+        Kind::ALL[usize::from(self.bits >> 11 & 7)]
+    }
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.bits & LEN)
+    }
+    pub(crate) fn case(&self) -> u8 {
+        (self.bits >> 14) as u8
+    }
+}
+
+// Bytes of case mask after a plain name of `len` bytes.
+pub(crate) fn mask_len(len: usize) -> usize {
+    len.div_ceil(7)
 }
 
 pub struct Directory {
@@ -140,54 +211,85 @@ impl Directory {
 
     pub fn folded(&self, e: &Entry) -> &str {
         let start = e.start as usize;
-        &self.names[start..start + usize::from(e.folded_len)]
+        &self.names[start..start + e.len()]
     }
 
-    pub fn name(&self, e: &Entry) -> &str {
-        if !e.has_original {
-            return self.folded(e);
+    /// The name as the filesystem spells it.
+    pub fn name(&self, e: &Entry) -> std::borrow::Cow<'_, str> {
+        let folded = self.folded(e);
+        let after = &self.names.as_bytes()[e.start as usize + e.len()..];
+        match e.case() {
+            PLAIN => folded.into(),
+            TITLE => {
+                let mut name = folded.to_owned();
+                name[..1].make_ascii_uppercase();
+                name.into()
+            }
+            MASK => {
+                let mut name = folded.as_bytes().to_vec();
+                for (i, byte) in name.iter_mut().enumerate() {
+                    if after[i / 7] >> (i % 7) & 1 != 0 {
+                        byte.make_ascii_uppercase();
+                    }
+                }
+                // Only ASCII letters changed case.
+                String::from_utf8(name).unwrap().into()
+            }
+            _ => {
+                // File names cannot contain NUL.
+                let end = memchr::memchr(0, after).unwrap();
+                std::str::from_utf8(&after[..end]).unwrap().into()
+            }
         }
-        let original = &self.names[e.start as usize + usize::from(e.folded_len)..];
-        // File names cannot contain NUL. Only mixed-case names carry a
-        // second spelling, and only display / path operations decode it.
-        &original[..memchr::memchr(0, original.as_bytes()).unwrap()]
     }
 
+    /// Add a name. Only its folded form is searched; its own spelling,
+    /// where different, is kept after it as compactly as it allows.
     pub fn push(&mut self, name: &str, folder: bool, size: u64, modified: i64) {
         let start = self.names.len();
-        let has_original = if name.is_ascii() {
+        let case = if name.is_ascii() {
             self.names.push_str(name);
-            let mixed = name.as_bytes().iter().any(u8::is_ascii_uppercase);
-            if mixed {
-                self.names[start..].make_ascii_lowercase();
+            self.names[start..].make_ascii_lowercase();
+            let bytes = name.as_bytes();
+            let upper = bytes.iter().filter(|b| b.is_ascii_uppercase()).count();
+            match upper {
+                0 => PLAIN,
+                1 if bytes[0].is_ascii_uppercase() => TITLE,
+                _ => MASK,
             }
-            mixed
         } else {
             let folded = fold(name);
             self.names.push_str(&folded);
-            folded != name
+            if folded == name { PLAIN } else { ORIGINAL }
         };
+        let len = self.names.len() - start;
         let folded = &self.names[start..];
         let [a, b] = pairs(folded.as_bytes());
         self.pairs[0] |= a;
         self.pairs[1] |= b;
-        let entry = Entry {
-            start: u32::try_from(start).expect("directory name block exceeds 4 GiB"),
-            folded_len: u16::try_from(folded.len()).expect("oversize filename"),
-            has_original,
-            size,
-            modified,
-            kind: if folder {
-                Kind::Folder
-            } else {
-                Kind::of(folded)
-            },
+        let kind = if folder {
+            Kind::Folder
+        } else {
+            Kind::of(folded)
         };
-        if has_original {
-            self.names.push_str(name);
-            self.names.push('\0');
+        self.entries
+            .push(Entry::new(start, len, kind, case, size, modified));
+        match case {
+            MASK => {
+                for chunk in name.as_bytes().chunks(7) {
+                    let bits = chunk
+                        .iter()
+                        .enumerate()
+                        .fold(0_u8, |m, (i, b)| m | u8::from(b.is_ascii_uppercase()) << i);
+                    self.names.push(char::from(bits));
+                }
+            }
+            ORIGINAL => {
+                self.names.push_str(name);
+                self.names.push('\0');
+            }
+            _ => {}
         }
-        self.entries.push(entry);
     }
 
     // Resolve a batch of file events from their final state. A rename can
@@ -250,8 +352,8 @@ impl Directory {
         };
         for (i, e) in self.entries.iter().enumerate() {
             let name = self.name(e);
-            if single.map_or_else(|| changes.contains(name), |s| s == name) {
-                if e.kind == Kind::Folder {
+            if single.map_or_else(|| changes.contains(&*name), |s| *s == name) {
+                if e.kind() == Kind::Folder {
                     return None;
                 }
                 continue;
@@ -260,10 +362,9 @@ impl Directory {
                 .entries
                 .get(i + 1)
                 .map_or(self.names.len(), |n| n.start as usize);
-            next.entries.push(Entry {
-                start: next.names.len() as u32,
-                ..*e
-            });
+            let mut kept = *e;
+            kept.start = next.names.len() as u32;
+            next.entries.push(kept);
             next.names.push_str(&self.names[e.start as usize..end]);
         }
         for (name, size, time) in updates {
@@ -277,8 +378,8 @@ impl Directory {
     pub(crate) fn folders(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.entries
             .iter()
-            .filter(|e| e.kind == Kind::Folder)
-            .map(|e| self.path.join(self.name(e)))
+            .filter(|e| e.kind() == Kind::Folder)
+            .map(|e| self.path.join(&*self.name(e)))
     }
 }
 

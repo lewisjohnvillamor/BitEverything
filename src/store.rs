@@ -2,7 +2,7 @@
 //! read instead of a seek per folder. The layout is explicit little-endian
 //! and versioned. A file this build cannot prove sound is ignored and rebuilt.
 use crate::{
-    index::{Directory, Entry, Kind, Settings},
+    index::{Directory, Entry, Kind, MASK, ORIGINAL, PLAIN, Settings, TITLE, mask_len},
     system::{cores, spread},
 };
 use std::{
@@ -18,8 +18,9 @@ use std::{
 const MAGIC: &[u8; 8] = b"BitEvIdx";
 // Goes up with every change to the layout, so no build misreads another's file.
 // 5 writes each run behind its own length, so a file can be written and
-// read without holding it whole. 4 is still read.
-const VERSION: u32 = 5;
+// read without holding it whole. 6 keeps a name's own spelling as a case
+// mask where it can. 4 and 5 are still read.
+const VERSION: u32 = 6;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -189,21 +190,26 @@ fn body(dir: &Directory, out: &mut Vec<u8>) {
     put(out, dir.names.len() as u64);
     let mut last = 0_i64;
     for e in &dir.entries {
-        out.push(u8::from(e.kind == Kind::Folder) | u8::from(e.has_original) << 1);
-        put(out, u64::from(e.folded_len));
-        put(out, e.size);
+        out.push(u8::from(e.kind() == Kind::Folder) | e.case() << 1);
+        put(out, e.len() as u64);
+        put(out, e.size());
         // Neighbours in a folder tend to share a date. Zigzag the difference
         // so a small step in either direction stays one or two bytes.
-        let delta = e.modified.wrapping_sub(last);
+        let delta = e.modified().wrapping_sub(last);
         put(out, (delta << 1 ^ delta >> 63) as u64);
-        last = e.modified;
+        last = e.modified();
     }
     out.extend_from_slice(dir.names.as_bytes());
 }
 
 // `budget` is how many more bytes of paths a run may unfold to. A crafted
 // run could otherwise repeat one long path for a few bytes each time.
-fn decode(r: &mut Reader, previous: &mut String, budget: &mut usize) -> Option<(Directory, u64)> {
+fn decode(
+    r: &mut Reader,
+    previous: &mut String,
+    budget: &mut usize,
+    version: u32,
+) -> Option<(Directory, u64)> {
     let shared = r.size()?;
     let suffix = r.text()?;
     if !previous.is_char_boundary(shared) {
@@ -224,52 +230,78 @@ fn decode(r: &mut Reader, previous: &mut String, budget: &mut usize) -> Option<(
     if count > r.0.len() / 4 || len > u32::MAX as usize {
         return None;
     }
-    dir.entries.reserve_exact(count);
+    let mut listed = Vec::with_capacity(count);
     let mut modified = 0_i64;
     for _ in 0..count {
         let flags = r.byte()?;
-        let folded_len = u16::try_from(r.number()?).ok()?;
+        let folded = r.size()?;
         let size = r.number()?;
         let delta = r.number()?;
         modified = modified.wrapping_add((delta >> 1) as i64 ^ -((delta & 1) as i64));
-        if flags > 3 {
+        if flags > if version < 6 { 3 } else { 7 } || folded > 0x7ff {
             return None;
         }
-        dir.entries.push(Entry {
-            size,
-            modified,
-            start: 0,
-            folded_len,
-            has_original: flags & 2 != 0,
-            kind: if flags & 1 != 0 {
-                Kind::Folder
-            } else {
-                Kind::Other
-            },
-        });
+        listed.push((flags, folded, size, modified));
     }
-    dir.names = String::from_utf8(r.bytes(len)?.to_vec()).ok()?;
+    let names = std::str::from_utf8(r.bytes(len)?).ok()?;
     let digest = sum(&whole[..whole.len() - r.0.len()]);
-    // Rebuild offsets from the lengths and prove every slice the search
-    // will take, so a damaged file can never index out of bounds. Types are
-    // derived again, so a later build may classify more extensions.
+    // Prove every slice the search will take, so a damaged file can never
+    // index out of bounds. Types are derived again, so a later build may
+    // classify more extensions.
     let mut start = 0;
-    for e in &mut dir.entries {
-        let end = start + usize::from(e.folded_len);
-        let name = dir.names.get(start..end)?;
-        if e.kind != Kind::Folder {
-            e.kind = Kind::of(name);
+    if version < 6 {
+        // Each name folded, then its own spelling and a NUL where that
+        // differs. Taken in as this build keeps names.
+        for &(flags, folded, size, modified) in &listed {
+            let end = start + folded;
+            names.get(start..end)?;
+            start = end;
+            let own = if flags & 2 != 0 {
+                let rest = names.get(start..)?;
+                let cut = memchr::memchr(0, rest.as_bytes())?;
+                start += cut + 1;
+                &rest[..cut]
+            } else {
+                &names[end - folded..end]
+            };
+            dir.push(own, flags & 1 != 0, size, modified);
         }
+        dir.entries.shrink_to_fit();
+        dir.names.shrink_to_fit();
+        return (start == names.len()).then_some((dir, digest));
+    }
+    dir.entries.reserve_exact(count);
+    for &(flags, folded, size, modified) in &listed {
+        let end = start + folded;
+        let name = names.get(start..end)?;
+        let case = flags >> 1;
+        let kind = if flags & 1 != 0 {
+            Kind::Folder
+        } else {
+            Kind::of(name)
+        };
+        let plain = name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase());
+        let after = match case {
+            PLAIN => 0,
+            TITLE if plain && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase) => 0,
+            MASK if plain => {
+                let mask = names.as_bytes().get(end..end + mask_len(folded))?;
+                if mask.iter().any(|&b| b >= 0x80) {
+                    return None;
+                }
+                mask.len()
+            }
+            ORIGINAL => memchr::memchr(0, names.as_bytes().get(end..)?)? + 1,
+            _ => return None,
+        };
         let [a, b] = crate::index::pairs(name.as_bytes());
         dir.pairs[0] |= a;
         dir.pairs[1] |= b;
-        e.start = start as u32;
-        start = end;
-        if e.has_original {
-            let original = dir.names.as_bytes().get(start..)?;
-            start += memchr::memchr(0, original)? + 1;
-        }
+        dir.entries
+            .push(Entry::new(start, folded, kind, case, size, modified));
+        start = end + after;
     }
+    dir.names = names.to_owned();
     (start == dir.names.len()).then_some((dir, digest))
 }
 
@@ -291,6 +323,8 @@ pub struct Ledger {
     roots: Vec<PathBuf>,
     excluded: Vec<PathBuf>,
     hidden: bool,
+    // The layout the copy and its log were written in.
+    version: u32,
 }
 
 /// The log of changes beside an index file.
@@ -351,14 +385,14 @@ fn run_of<'a>(dirs: impl Iterator<Item = (&'a str, &'a Directory)>, out: &mut Ve
 }
 
 // The folders of one run, with the sum of each.
-fn read_run(run: &[u8]) -> Option<Vec<(Directory, u64)>> {
+fn read_run(run: &[u8], version: u32) -> Option<Vec<(Directory, u64)>> {
     let mut r = Reader(run);
     let count = r.size()?;
     let (mut previous, mut budget) = (String::new(), (run.len() << 8) + (1 << 16));
     // A folder takes more than a byte, which bounds the allocation.
     let mut dirs = Vec::with_capacity(count.min(run.len()));
     for _ in 0..count {
-        dirs.push(decode(&mut r, &mut previous, &mut budget)?);
+        dirs.push(decode(&mut r, &mut previous, &mut budget, version)?);
     }
     r.0.is_empty().then_some(dirs)
 }
@@ -633,6 +667,7 @@ impl Ledger {
             roots: settings.roots.clone(),
             excluded: settings.excluded.clone(),
             hidden: settings.hidden,
+            version: VERSION,
         };
         Ok(())
     }
@@ -787,7 +822,7 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
             runs.push(run);
         };
         let used = body.rest().len() - r.0.len();
-        let decoded = spread(&runs, cores(), |run| read_run(run));
+        let decoded = spread(&runs, cores(), |run| read_run(run, version));
         for dirs in decoded {
             for (dir, digest) in dirs? {
                 saved.ledger.held.push((dir.path.clone(), digest));
@@ -811,6 +846,7 @@ fn read(mut from: impl Read, total: u64, hidden: bool) -> Option<Saved> {
     }
     let ledger = &mut saved.ledger;
     ledger.base = total;
+    ledger.version = version;
     ledger.cursors = saved.cursors.clone();
     ledger.unread = saved.unread.clone();
     ledger.roots = saved.roots.clone();
@@ -873,7 +909,7 @@ fn replay(saved: &mut Saved, log: &[u8]) {
             for _ in 0..r.size()? {
                 gone.push(r.text()?.to_owned());
             }
-            let dirs = read_run(r.0)?;
+            let dirs = read_run(r.0, saved.ledger.version)?;
             Some((c, u, gone, dirs))
         })();
         let Some((c, u, gone, dirs)) = applied else {
@@ -925,6 +961,11 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     let mut saved = read(io::BufReader::with_capacity(1 << 16, file), total, hidden)?;
     if let Ok(log) = fs::read(log_path(path)) {
         replay(&mut saved, &log);
+    }
+    // A copy in an earlier layout is written whole in this one next time,
+    // rather than logging this layout's changes after it.
+    if saved.ledger.version < VERSION {
+        saved.ledger.generation = 0;
     }
     Some(saved)
 }
@@ -1055,11 +1096,59 @@ mod tests {
             }
         }
         cursors_and_unread(&mut body, &[], &[]);
+        // Folders as that layout kept them: each name folded, then its own
+        // spelling and a NUL where that differs.
+        let old = |dir: &Directory, path: &str, previous: &str, out: &mut Vec<u8>| {
+            let shared = path
+                .bytes()
+                .zip(previous.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            put(out, shared as u64);
+            put(out, (path.len() - shared) as u64);
+            out.extend_from_slice(&path.as_bytes()[shared..]);
+            put(out, dir.id);
+            out.extend_from_slice(&dir.stamp.to_le_bytes());
+            let mut names = String::new();
+            let mut entries = vec![];
+            for e in &dir.entries {
+                let (own, folded) = (dir.name(e), dir.folded(e));
+                names.push_str(folded);
+                let differs = *own != *folded;
+                if differs {
+                    names.push_str(&own);
+                    names.push('\0');
+                }
+                entries.push((
+                    u8::from(e.kind() == Kind::Folder) | u8::from(differs) << 1,
+                    folded.len(),
+                    e.size(),
+                    e.modified(),
+                ));
+            }
+            put(out, entries.len() as u64);
+            put(out, names.len() as u64);
+            let mut last = 0_i64;
+            for (flags, len, size, modified) in entries {
+                out.push(flags);
+                put(out, len as u64);
+                put(out, size);
+                let delta = modified.wrapping_sub(last);
+                put(out, (delta << 1 ^ delta >> 63) as u64);
+                last = modified;
+            }
+            out.extend_from_slice(names.as_bytes());
+        };
         let runs: Vec<Vec<u8>> = sorted
             .chunks(97)
             .map(|chunk| {
                 let mut run = vec![];
-                run_of(chunk.iter().copied(), &mut run);
+                put(&mut run, chunk.len() as u64);
+                let mut previous = "";
+                for (path, dir) in chunk {
+                    old(dir, path, previous, &mut run);
+                    previous = path;
+                }
                 run
             })
             .collect();
@@ -1080,8 +1169,68 @@ mod tests {
         assert_eq!(back.dirs.len(), want.len());
         for (x, y) in back.dirs.iter().zip(want) {
             assert_eq!(x.path, y.path);
+            assert_eq!(x.names, y.names);
             assert!(x.entries == y.entries);
         }
         assert!(parse(&file[..file.len() - 1], false).is_none());
+    }
+
+    // Every spelling comes back as given, from memory and from the file.
+    #[test]
+    fn every_spelling_survives() {
+        let long: String = (0..700)
+            .map(|i| if i % 3 == 0 { 'Q' } else { 'q' })
+            .collect();
+        let names = [
+            "readme",
+            "Readme",
+            "ReadMe.TXT",
+            "a",
+            "A",
+            "AB",
+            "Ab1",
+            "x-Y_z",
+            "ÄBC",
+            "café",
+            "Café",
+            "İstanbul",
+            "ẞdata",
+            "ΣΊΣΥΦΟΣ",
+            "日本語.txt",
+            "1234567",
+            "ABCDEFGH",
+            &long,
+        ];
+        let mut dir = Directory::new(Arc::from(Path::new("/s")));
+        for (i, name) in names.iter().enumerate() {
+            dir.push(
+                name,
+                i % 4 == 0,
+                i as u64 * 1_000_000_007,
+                i as i64 * 86_400,
+            );
+        }
+        let check = |dir: &Directory| {
+            for (e, name) in dir.entries.iter().zip(names) {
+                assert_eq!(dir.name(e), name);
+                assert_eq!(dir.folded(e), crate::index::fold(name));
+            }
+        };
+        check(&dir);
+        let place = std::env::temp_dir().join(format!("bit-spell-{}", std::process::id()));
+        let file = place.join("index.bin");
+        save(
+            &file,
+            &settings(),
+            [&dir].into_iter(),
+            &[],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let back = load(&file, false).unwrap();
+        check(&back.dirs[0]);
+        assert!(back.dirs[0].entries == dir.entries);
+        let _ = fs::remove_dir_all(&place);
+        assert_eq!(std::mem::size_of::<Entry>(), 16);
     }
 }

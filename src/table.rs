@@ -209,12 +209,12 @@ impl App {
                 if selected || resp.contains_pointer() {
                     p.rect_filled(r, 8, if selected { select() } else { hover() });
                 }
-                file_icon(p, pos2(left + 21., y), e.kind, dir.folded(e));
+                file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
                 clipped(
                     p,
                     pos2(left + 46., y),
                     location - left - 52.,
-                    name,
+                    &name,
                     if selected {
                         bold(14.)
                     } else {
@@ -233,11 +233,11 @@ impl App {
                 label(
                     p,
                     pos2(modified + 8., y),
-                    platform::modified(e.modified, now),
+                    platform::modified(e.modified(), now),
                     FontId::proportional(13.),
                     text_color(),
                 );
-                accessible(ui, &resp, name, Some(selected));
+                accessible(ui, &resp, &name, Some(selected));
                 ui.ctx()
                     .accesskit_node_builder(resp.id, |n| n.set_description(path.to_string()));
                 if resp.contains_pointer() {
@@ -267,10 +267,10 @@ impl App {
                     p.text(
                         pos2(w - 32., y),
                         Align2::RIGHT_CENTER,
-                        if e.kind == Kind::Folder {
+                        if e.kind() == Kind::Folder {
                             "—".into()
                         } else {
-                            platform::bytes(e.size)
+                            platform::bytes(e.size())
                         },
                         FontId::proportional(13.),
                         text_color(),

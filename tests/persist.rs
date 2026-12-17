@@ -90,10 +90,10 @@ fn listing(s: &Snapshot, root: &Path) -> BTreeMap<String, (bool, u64)> {
     let mut all = BTreeMap::new();
     for dir in &s.dirs {
         for e in &dir.entries {
-            let path = dir.path.join(dir.name(e));
+            let path = dir.path.join(&*dir.name(e));
             let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
-            let folder = e.kind == index::Kind::Folder;
-            let size = if folder { 0 } else { e.size };
+            let folder = e.kind() == index::Kind::Folder;
+            let size = if folder { 0 } else { e.size() };
             assert!(
                 all.insert(relative.replace('\\', "/"), (folder, size))
                     .is_none()
@@ -325,7 +325,7 @@ fn changed_settings_and_damaged_files_never_show_stale_results() {
     let good = fs::read(&cache).unwrap();
     let held = |cache: &Path| {
         let saved = store::load(cache, false).expect("a readable index");
-        let names = |d: &Directory| d.entries.iter().map(|e| d.name(e).to_owned()).collect();
+        let names = |d: &Directory| d.entries.iter().map(|e| d.name(e).into_owned()).collect();
         let all: Vec<(PathBuf, Vec<String>)> = saved
             .dirs
             .iter()
@@ -354,7 +354,7 @@ fn kept(cache: &Path) -> Vec<String> {
     let names = |d: &Directory| {
         d.entries
             .iter()
-            .map(|e| d.name(e).to_owned())
+            .map(|e| d.name(e).into_owned())
             .collect::<Vec<_>>()
     };
     saved.dirs.iter().flat_map(names).collect()
@@ -496,11 +496,11 @@ fn every_saved_field_survives_and_no_input_can_panic() {
                     .iter()
                     .map(|e| {
                         (
-                            d.name(e).to_owned(),
+                            d.name(e).into_owned(),
                             d.folded(e).to_owned(),
-                            e.size,
-                            e.modified,
-                            e.kind,
+                            e.size(),
+                            e.modified(),
+                            e.kind(),
                         )
                     })
                     .collect();

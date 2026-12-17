@@ -132,7 +132,7 @@ impl Results {
     }
     pub fn path(&self, index: usize) -> PathBuf {
         let (d, e) = self.row(index);
-        d.path.join(d.name(e))
+        d.path.join(&*d.name(e))
     }
     pub fn position(&self, path: &Path) -> Option<usize> {
         let parent = path.parent()?;
@@ -231,9 +231,11 @@ impl Query {
         let key_of = |e: &Entry| -> u64 {
             let time = |t: i64| (t as u64) ^ (1 << 63);
             match self.sort {
-                Sort::Best => !time(e.modified),
-                Sort::Modified => time(e.modified),
-                Sort::Size => u64::from(e.kind != Kind::Folder) << 63 | e.size.min((1 << 63) - 1),
+                Sort::Best => !time(e.modified()),
+                Sort::Modified => time(e.modified()),
+                Sort::Size => {
+                    u64::from(e.kind() != Kind::Folder) << 63 | e.size().min((1 << 63) - 1)
+                }
                 Sort::Name | Sort::Location => 0,
             }
         };
@@ -253,13 +255,12 @@ impl Query {
                 Sort::Best => a
                     .rank
                     .cmp(&b.rank)
-                    .then_with(|| be.modified.cmp(&ae.modified)),
+                    .then_with(|| be.modified().cmp(&ae.modified())),
                 Sort::Name => ad.folded(ae).cmp(bd.folded(be)),
                 Sort::Location => ad.path.cmp(&bd.path),
-                Sort::Modified => ae.modified.cmp(&be.modified),
-                Sort::Size => {
-                    (ae.kind != Kind::Folder, ae.size).cmp(&(be.kind != Kind::Folder, be.size))
-                }
+                Sort::Modified => ae.modified().cmp(&be.modified()),
+                Sort::Size => (ae.kind() != Kind::Folder, ae.size())
+                    .cmp(&(be.kind() != Kind::Folder, be.size())),
             };
             let order = if self.descending {
                 order.reverse()
@@ -269,7 +270,7 @@ impl Query {
             order
                 .then_with(|| ad.folded(ae).cmp(bd.folded(be)))
                 .then_with(|| ad.path.as_os_str().cmp(bd.path.as_os_str()))
-                .then_with(|| ad.name(ae).cmp(bd.name(be)))
+                .then_with(|| ad.name(ae).cmp(&bd.name(be)))
         };
         // Every pair of adjacent bytes in a required name term must occur in
         // a folder for it to hold a match. Its fingerprint rules folders out.
@@ -347,7 +348,7 @@ impl Query {
                     if ei % 4096 == 0 && cancel() {
                         return None;
                     }
-                    if self.kind.is_some_and(|k| k != e.kind) {
+                    if self.kind.is_some_and(|k| k != e.kind()) {
                         continue;
                     }
                     let name = dir.folded(e);
@@ -379,10 +380,12 @@ impl Query {
                                 }
                                 pos.is_some()
                             }
-                            Field::Size(op, n) => e.kind != Kind::Folder && e.size.cmp(n) == *op,
-                            Field::Date(a, b) => (*a..=*b).contains(&e.modified),
+                            Field::Size(op, n) => {
+                                e.kind() != Kind::Folder && e.size().cmp(n) == *op
+                            }
+                            Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
                             Field::Extension(ext) => {
-                                e.kind != Kind::Folder
+                                e.kind() != Kind::Folder
                                     && name
                                         .rsplit_once('.')
                                         .is_some_and(|(_, suffix)| ext.iter().any(|s| s == suffix))

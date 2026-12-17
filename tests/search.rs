@@ -188,7 +188,7 @@ fn real_files_are_updated_without_explicit_reindex() {
             .unwrap();
         let r = Query::default().search(updated, || false).unwrap();
         if let Some(i) = r.position(&root.join("Keep.PDF"))
-            && r.row(i).1.size == 12
+            && r.row(i).1.size() == 12
         {
             break;
         }
@@ -197,7 +197,7 @@ fn real_files_are_updated_without_explicit_reindex() {
         before
             .row(before.position(&root.join("Keep.PDF")).unwrap())
             .1
-            .size,
+            .size(),
         8
     );
     fs::write(root.join("B.txt"), b"second").unwrap();
@@ -266,7 +266,7 @@ fn block_matches_obey_boundaries_case_and_filters() {
         let mut actual: Vec<_> = (0..r.total)
             .map(|i| {
                 let (dir, e) = r.row(i);
-                dir.name(e).to_owned()
+                dir.name(e).into_owned()
             })
             .collect();
         actual.sort();
@@ -531,7 +531,7 @@ fn greek_names_match_however_their_sigma_is_typed() {
         .search(data.clone(), || false)
         .unwrap();
         (0..r.hits.len())
-            .map(|i| r.row(i).0.name(r.row(i).1).to_owned())
+            .map(|i| r.row(i).0.name(r.row(i).1).into_owned())
             .collect::<Vec<_>>()
     };
     for text in ["ΟΔΥΣΣΕΥΣ", "οδυσσευς", "οδυσσευσ", "ΟΔΥΣΣΕΥΣ.TXT"]

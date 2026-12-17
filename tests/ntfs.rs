@@ -501,9 +501,9 @@ fn flatten(dirs: &[Directory], root: &Path) -> (Listing, Vec<String>) {
     let mut all = Listing::new();
     for dir in dirs {
         for e in &dir.entries {
-            let path = relative(&dir.path.join(dir.name(e)));
-            let folder = e.kind == Kind::Folder;
-            assert!(all.insert(path, (folder, e.size, e.modified)).is_none());
+            let path = relative(&dir.path.join(&*dir.name(e)));
+            let folder = e.kind() == Kind::Folder;
+            assert!(all.insert(path, (folder, e.size(), e.modified())).is_none());
         }
     }
     let mut folders: Vec<_> = dirs.iter().map(|d| relative(&d.path)).collect();

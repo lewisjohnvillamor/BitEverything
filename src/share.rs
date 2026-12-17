@@ -164,9 +164,9 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
             let (_, e) = found.row(i);
             reply.hits.push(Hit {
                 path: found.path(i),
-                folder: e.kind == Kind::Folder,
-                size: e.size,
-                modified: e.modified,
+                folder: e.kind() == Kind::Folder,
+                size: e.size(),
+                modified: e.modified(),
             });
         }
     }

@@ -84,7 +84,7 @@ impl App {
                     r.left_center() + vec2(24., 0.),
                     20.,
                     blue(),
-                    if e.kind == Kind::Folder {
+                    if e.kind() == Kind::Folder {
                         Icon::Folder
                     } else {
                         Icon::Doc
@@ -94,7 +94,7 @@ impl App {
                     p,
                     r.left_top() + vec2(47., 15.),
                     r.width() - 68.,
-                    d.name(e),
+                    &d.name(e),
                     bold(14.),
                     ink(),
                 );
@@ -106,7 +106,7 @@ impl App {
                     FontId::proportional(12.),
                     muted(),
                 );
-                accessible(ui, &resp, d.name(e), Some(i == self.selected));
+                accessible(ui, &resp, &d.name(e), Some(i == self.selected));
                 if resp.clicked() {
                     self.row_focus = true;
                     self.selected = i;

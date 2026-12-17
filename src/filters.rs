@@ -76,7 +76,7 @@ pub fn suggest(data: &Snapshot, q: &Query, cancel: impl Fn() -> bool + Sync) -> 
                 if i % 1024 == 0 && (cancel() || found.load(Ordering::Relaxed) < *at) {
                     return None;
                 }
-                if q.kind.is_some_and(|k| k != e.kind) {
+                if q.kind.is_some_and(|k| k != e.kind()) {
                     continue;
                 }
                 for token in d.folded(e).split(|c: char| !c.is_ascii_alphanumeric()) {
