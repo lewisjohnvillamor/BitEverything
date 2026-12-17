@@ -863,7 +863,7 @@ fn a_set_aside_location_survives_a_logged_save() {
     e.until(|s| !s.scanning && !has(s, "old") && s.dormant() > 0);
     std::thread::sleep(Duration::from_secs(6));
     e.finish();
-    for round in 0..2 {
+    for _ in 0..2 {
         let e = Engine::start(&config, &cache);
         let first = e.next();
         assert!(!has(&first, "old") && !has(&first, "ghost.txt"));
