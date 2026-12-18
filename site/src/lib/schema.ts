@@ -112,12 +112,12 @@ export function breadcrumbs(items: { name: string; path: string }[]): JsonLd {
 export function tourVideo(): JsonLd {
   return {
     "@type": "VideoObject",
-    name: "BitEverything in 40 seconds",
+    name: "BitEverything in under a minute",
     description:
-      "BitEverything on Windows: results for each keystroke, filters such as ext:pdf, search inside files with content:, regex: patterns, browsing a location from the sidebar, and Settings.",
+      "BitEverything on Windows: results for each keystroke, filters such as ext:pdf, search inside files with content:, regex: patterns, browsing a location from the sidebar, Settings, and measured speed figures, with an original music track.",
     thumbnailUrl: abs("/video/tour-poster.jpg"),
     uploadDate: "2026-12-18",
-    duration: "PT40S",
+    duration: "PT47S",
     contentUrl: abs("/video/tour-720.mp4"),
     width: 1280,
     height: 720,

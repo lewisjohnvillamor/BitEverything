@@ -9,3 +9,6 @@ __pycache__/
 /site/.env
 /site/.env.*
 !/site/.env.example
+
+# Store package downloaded for verification (marketing/store-submission)
+/marketing/store-submission/package/

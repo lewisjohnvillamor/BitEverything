@@ -18,7 +18,7 @@ Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files a
 - [Download](${u("/download/")}): Windows installer and portable ZIP, macOS, Linux, system requirements
 - [Search syntax](${u("/docs/search/")}): ext: size: date: path: -word "phrase" regex: content: and keyboard shortcuts
 - [Compared with Everything](${u("/compare/everything/")}): Measured head to head with voidtools Everything, method and caveats
-- [Tour video](${u("/video/tour-720.mp4")}): 40 seconds, no sound, recorded from the app on Windows 11: typing, ext:pdf, content:, regex:, a location and Settings
+- [Tour video](${u("/video/tour-720.mp4")}): 47 seconds with music, recorded from the app on Windows 11: typing, ext:pdf, content:, regex:, a location, Settings and measured speed figures
 
 ## BitEverything Pro
 

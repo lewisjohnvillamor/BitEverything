@@ -12,7 +12,7 @@ It keeps that index, your locations, exclusions, saved searches and preferences 
 
 ## What it sends
 
-Nothing. BitEverything has no accounts, analytics, telemetry, advertising or crash reporting, and it makes no network connections. Opening a result hands it to the application your system uses for that kind of file.
+Nothing. BitEverything has no accounts, analytics, telemetry, advertising or crash reporting, and it makes no connections to the internet or to other computers. It listens only on this computer's own loopback address (127.0.0.1), so that the `bite` command-line tool and BitEverything Pro on the same computer can search its index; nothing outside the computer can reach it. Opening a result hands it to the application your system uses for that kind of file.
 
 ## BitEverything Pro
 

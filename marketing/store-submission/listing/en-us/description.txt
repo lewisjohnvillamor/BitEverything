@@ -1,0 +1,22 @@
+BitEverything finds files and folders on your PC by the part of the name you remember. Results appear with every keystroke, across every drive and folder you choose.
+
+Add whole drives with one click, or just the folders you want. BitEverything keeps its index on your computer between launches and, on NTFS drives, brings it up to date from the change journal, so it is ready to search again soon after it starts.
+
+Search the way you think:
+• Type any words of a name, in any order. Use "quotes" for an exact phrase and -word to leave a word out.
+• Filter by extension, size, date and path: ext:pdf, size:>10mb, date:7d, path:projects.
+• Match name patterns with regex:, for example regex:^img_\d{4}\.jpg$.
+• Find the text inside files with content:. Files are read only when a search asks for it, and nothing that is read is kept.
+
+Made for Windows:
+• Light and dark themes in the Windows 11 style, with Segoe UI and your accent colour.
+• Quick search from any app with Ctrl + Shift + Space (change or clear the shortcut in Settings).
+• Keyboard first: Enter opens, Shift + Enter shows the file in its folder, Space previews, Ctrl + Shift + C copies the full path.
+• Save the searches you repeat.
+• A low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
+• The app shows its own memory and processor use as it runs.
+• Includes bite, a command-line tool that searches the same index from any terminal.
+
+Private by design: no account, no telemetry, no advertising and no network connections. File names, sizes and dates stay on your computer.
+
+BitEverything is free and open source under the MIT license. There are no purchases inside the app.

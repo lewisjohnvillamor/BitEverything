@@ -1,0 +1,114 @@
+name: Store certification check
+# Builds the Microsoft Store package exactly as Desktop builds does, then runs
+# the Windows App Certification Kit on it, as Partner Center recommends before
+# every submission. The job fails when the kit's overall result is FAIL, or
+# when the report has no readable overall result.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  appcert:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the app
+        run: ./packaging/windows.ps1
+      # Makes dist/*.msix and dist/*.msixupload, and with -Test also a copy
+      # signed with a throwaway certificate for the publisher name, trusted on
+      # this machine, installed, started and removed again.
+      - name: Build the Microsoft Store package and install it here
+        run: ./packaging/msix.ps1 -Test
+      - name: Run the Windows App Certification Kit
+        id: kit
+        run: |
+          $kit = 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe'
+          if (-not (Test-Path $kit)) {
+            $kit = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\*\App Certification Kit\appcert.exe' -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $kit) { throw 'The Windows App Certification Kit (appcert.exe) is not on this runner' }
+          # The kit tests packages the way a developer machine installs them.
+          $unlock = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          New-Item -Force $unlock | Out-Null
+          Set-ItemProperty $unlock AllowDevelopmentWithoutDevLicense 1 -Type DWord
+          Set-ItemProperty $unlock AllowAllTrustedApps 1 -Type DWord
+          # The upload itself is unsigned (the Store signs it); the kit installs
+          # what it tests, so it gets the test-signed copy of the same package.
+          $package = (Resolve-Path target/BitEverything-test.msix).Path
+          New-Item -ItemType Directory -Force appcert | Out-Null
+          $report = Join-Path (Resolve-Path appcert) 'appcert-report.xml'
+          & $kit reset
+          if ($LASTEXITCODE) { Write-Host "appcert reset exited with $LASTEXITCODE" }
+          & $kit test -appxpackagepath $package -reportoutputpath $report
+          Write-Host "appcert test exited with $LASTEXITCODE"
+          if (-not (Test-Path $report)) { throw 'The kit wrote no report' }
+          "report=$report" >> $env:GITHUB_OUTPUT
+          # The verdict comes from the report, read in the next steps. Without
+          # this, a non-zero exit from appcert would fail this step (GitHub's
+          # pwsh wrapper exits with $LASTEXITCODE) whatever the report says.
+          exit 0
+      - name: Summarize the report
+        id: summary
+        if: always() && steps.kit.outputs.report
+        run: |
+          [xml]$xml = Get-Content -Raw '${{ steps.kit.outputs.report }}'
+          $root = $xml.DocumentElement
+          $overall = "$($root.GetAttribute('OVERALL_RESULT'))".Trim()
+          if (-not $overall) { $overall = 'UNKNOWN' }
+          function Word([string]$r) {
+            switch -regex ($r.Trim()) {
+              '^PASS' { 'PASSED' } '^FAIL' { 'FAILED' } '^WARN' { 'WARNING' }
+              '^$' { 'NOT RUN' } default { $_.ToUpperInvariant() }
+            }
+          }
+          $rows = foreach ($test in $xml.SelectNodes('//TEST')) {
+            $requirement = $test.ParentNode
+            $messages = @($test.SelectNodes('.//MESSAGE') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ })
+            [pscustomobject]@{
+              Group   = if ($requirement.Name -eq 'REQUIREMENT') { $requirement.GetAttribute('TITLE') } else { '' }
+              Test    = $test.GetAttribute('NAME')
+              Result  = Word ($test.SelectSingleNode('RESULT').InnerText)
+              Details = ($messages -join ' ').Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
+            }
+          }
+          $esc = { param($s) [System.Net.WebUtility]::HtmlEncode($s) }
+          $md = @("## Windows App Certification Kit: $(Word $overall)", '',
+                  "Package: ``$(Split-Path -Leaf (Get-Item dist/*.msixupload).FullName)``, commit ``$env:GITHUB_SHA``", '',
+                  '| Requirement | Test | Result | Messages |', '| --- | --- | --- | --- |')
+          $md += $rows | ForEach-Object { "| $($_.Group) | $($_.Test) | **$($_.Result)** | $($_.Details) |" }
+          $md += '', "Passed $(@($rows | ? Result -eq 'PASSED').Count), warnings $(@($rows | ? Result -eq 'WARNING').Count), failed $(@($rows | ? Result -eq 'FAILED').Count), of $(@($rows).Count) tests."
+          if (-not $rows) { $md += '', 'No TEST elements were found in the report; read appcert-report.xml in the artifact.' }
+          $md -join "`n" | Set-Content -Encoding utf8 appcert/appcert-summary.md
+          $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $html = @('<!doctype html><meta charset="utf-8"><title>Windows App Certification Kit</title>',
+                    '<style>body{font:14px Segoe UI,sans-serif;margin:2em}td,th{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}table{border-collapse:collapse}.PASSED{color:#107c10}.FAILED{color:#c50f1f}.WARNING{color:#9d5d00}</style>',
+                    "<h1>Windows App Certification Kit: <span class=`"$(Word $overall)`">$(Word $overall)</span></h1>",
+                    '<table><tr><th>Requirement</th><th>Test</th><th>Result</th><th>Messages</th></tr>')
+          $html += $rows | ForEach-Object { "<tr><td>$(& $esc $_.Group)</td><td>$(& $esc $_.Test)</td><td class=`"$($_.Result)`"><b>$($_.Result)</b></td><td>$(& $esc $_.Details)</td></tr>" }
+          $html += '</table>'
+          $html -join "`n" | Set-Content -Encoding utf8 appcert/appcert-summary.html
+          "overall=$(Word $overall)" >> $env:GITHUB_OUTPUT
+          Write-Host "Overall result: $(Word $overall)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: appcert-report
+          path: appcert/*
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BitEverything-Store-upload
+          path: dist/*.msixupload
+          if-no-files-found: warn
+      - name: Fail when the kit fails the package
+        if: always() && steps.kit.outputs.report
+        run: |
+          $overall = '${{ steps.summary.outputs.overall }}'
+          if ($overall -eq 'FAILED') { throw 'The Windows App Certification Kit failed the package; see the summary and appcert-report.xml' }
+          if ($overall -notin 'PASSED', 'WARNING') { throw "The report gave no clear result ('$overall'); read appcert-report.xml in the artifact" }

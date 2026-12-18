@@ -27,9 +27,9 @@ The unedited window captures the promotional images are built from. They can als
 
 ## Tour video (`video/`)
 
-40 seconds, no sound, recorded from the app on Windows 11: typing, `ext:pdf`, `content:`, `regex:`, a location from the sidebar, and Settings, with a caption for each step and a closing card.
+47 seconds, recorded from the app on Windows 11: typing, `ext:pdf`, `content:`, `regex:`, a location from the sidebar and Settings, with a caption for each step, then a scene of measured speed figures and a closing card. The music is an original track made by `packaging/promo/music.py`, so there is nothing to license; `tour.py --music <file>` swaps in a track you hold a licence for.
 
-- `tour-1080.mp4`: 1920 × 1080 H.264, 1.7 MB. Upload as the Microsoft Store trailer (Partner Center, Store listing, Trailers), with `tour-poster-1080.jpg` as its thumbnail, or to YouTube.
+- `tour-1080.mp4`: 1920 × 1080 H.264 with AAC stereo, 3.3 MB. Upload as the Microsoft Store trailer (Partner Center, Store listing, Trailers), with `tour-poster-1080.jpg` as its thumbnail, or to YouTube.
 - `tour-720.mp4` and `tour-720.webm`: 1280 × 720, for the website, which plays them from `site/public/video/`.
 - `tour-poster.jpg`: the frame shown before it plays.
 
