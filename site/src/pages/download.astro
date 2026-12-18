@@ -93,7 +93,7 @@ const platforms = [
           <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">macOS</dt><dd class="text-muted-foreground">Intel or Apple silicon. Allow access only to the folders you want to search.</dd></div>
           <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Linux</dt><dd class="text-muted-foreground">x64 desktop with X11 or Wayland and working OpenGL. The .deb installs on Ubuntu 24.04 or Debian 13.</dd></div>
           <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Memory</dt><dd class="text-muted-foreground">Depends on how many files you index. For very large collections, low-memory mode keeps the index in a mapped file.</dd></div>
-          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Network</dt><dd class="text-muted-foreground">None. The app makes no network connections.</dd></div>
+          <div class="grid gap-1 p-4 sm:grid-cols-[9rem_1fr] sm:gap-4"><dt class="font-medium">Network</dt><dd class="text-muted-foreground">No internet access. The app only listens on this computer (127.0.0.1) so the bite tool and Pro can search its index.</dd></div>
         </dl>
         <p class="mt-5 text-sm text-muted-foreground">
           Prefer to build it yourself? <a class="font-medium text-brand underline underline-offset-4" href={`${GITHUB_URL}#build-from-source`}><Code2 className="mr-1 inline size-4 align-[-2px]" aria-hidden="true" />Build from source</a> with Rust.

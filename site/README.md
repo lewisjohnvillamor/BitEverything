@@ -42,6 +42,17 @@ Screenshots are optimised at build time into AVIF and WebP (with a PNG fallback)
 
 All variables are read at build time, so redeploy after changing one. They are public values and end up in the HTML: never put secrets in them. `.env.example` lists them for local builds (copy it to `.env`).
 
+## Publishing without Pages' asset upload
+
+`scripts/publish-kv.mjs` publishes `dist/` to the same Pages project another way: it stores every file in a Workers KV namespace (`biteverything-site`) and deploys a small `_worker.js` that serves them, with the rules of `public/_headers`, clean URLs, `404.html` and byte ranges for the video. It needs a token with **Cloudflare Pages: Edit** and **Workers KV Storage: Edit**:
+
+```
+npm run build
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/publish-kv.mjs
+```
+
+The site was first published this way. The Website workflow (`wrangler pages deploy`) is the usual route and replaces it on its next run; once it does, the KV namespace can be deleted.
+
 ## Configuration
 
 Everything configurable lives in [`src/config.ts`](src/config.ts): site URL, licensing URL, GitHub links, app version, the Pro tiers (prices, users, devices) and the Polar checkout links. Each value with a `PUBLIC_` variable can be overridden from Cloudflare Pages without editing code.

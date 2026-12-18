@@ -135,7 +135,7 @@ export const FREE_INCLUDES: string[] = [
   "Filters, regex: patterns and content: search",
   "Quick search window, tray icon on Windows, light and dark",
   "bite command-line tool",
-  "No account, no telemetry, no network connections",
+  "No account, no telemetry, no internet connections",
   "MIT licensed, source on GitHub",
 ];
 

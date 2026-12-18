@@ -24,7 +24,7 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Does BitEverything send any data?",
-    a: "No. It has no account, analytics or telemetry and makes no network connections. The index stays on your computer.",
+    a: "No. It has no account, analytics or telemetry and makes no internet connections. The index stays on your computer.",
   },
   {
     q: "Can it search inside files?",

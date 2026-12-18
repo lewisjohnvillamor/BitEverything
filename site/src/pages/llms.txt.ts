@@ -8,7 +8,7 @@ export const GET: APIRoute = () => {
   const pro = TIERS.map((t) => `${t.name} $${t.price}`).join(", ");
   const body = `# BitEverything
 
-> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui and runs on Windows 10/11, macOS (Intel and Apple silicon) and Linux. It reads the NTFS file table to index whole drives, follows the NTFS change journal for instant restarts, has no account or telemetry and makes no network connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that lets AI assistants search files by name through the Model Context Protocol, limited to folders the user allows.
+> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui and runs on Windows 10/11, macOS (Intel and Apple silicon) and Linux. It reads the NTFS file table to index whole drives, follows the NTFS change journal for instant restarts, has no account or telemetry and makes no internet connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that lets AI assistants search files by name through the Model Context Protocol, limited to folders the user allows.
 
 Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files and folders, BitEverything's first full index took 7.1 s versus 17.2 s for Everything 1.4.1.1032, used 128 MiB versus 201 MiB of private memory, and answered searches in ${SEARCH_RANGE.be.lo}-${SEARCH_RANGE.be.hi} ms versus ${SEARCH_RANGE.ev.lo}-${SEARCH_RANGE.ev.hi} ms.
 

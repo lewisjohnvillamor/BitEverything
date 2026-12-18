@@ -29,7 +29,7 @@ const features = [
   { icon: MemoryStick, title: "Low-memory mode", text: "Keeps the index in a mapped file instead of memory: 179 million entries in 45 MB of the app's own memory." },
   { icon: Keyboard, title: "Quick search anywhere", text: "Ctrl+Shift+Space opens a small search window over any app (Windows, macOS and X11; on Wayland, bind biteverything --quick in your compositor). A tray icon on Windows keeps it ready." },
   { icon: MonitorSmartphone, title: "Looks at home on Windows 11", text: "Segoe UI, your accent colour, light and dark. The footer shows the app's own memory and CPU use." },
-  { icon: ShieldCheck, title: "Private by design", text: "No account, no telemetry, no network connections. Your index never leaves your computer." },
+  { icon: ShieldCheck, title: "Private by design", text: "No account, no telemetry, no internet connections. Your index never leaves your computer." },
   { icon: Terminal, title: "bite on the command line", text: "Search the same index from a terminal or a script: bite invoice ext:pdf." },
   { icon: Cpu, title: "Rust, open source", text: "MIT licensed, built with Rust and egui. Read the code or build it yourself." },
 ];
@@ -58,7 +58,7 @@ const steps = [
           Find any file. <span class="text-gradient">As you type.</span>
         </h1>
         <p class="mt-5 max-w-xl text-lg text-muted-foreground text-pretty">
-          BitEverything searches every drive on your computer by the part of a name you remember. It indexes whole drives from the NTFS file table, answers in milliseconds and never connects to the network.
+          BitEverything searches every drive on your computer by the part of a name you remember. It indexes whole drives from the NTFS file table, answers in milliseconds and never connects to the internet.
         </p>
         <div class="mt-8 flex flex-col gap-3 sm:flex-row">
           <a href="/download/" class="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-primary px-6 font-semibold text-primary-foreground shadow-sm transition hover:bg-primary/90">
@@ -95,7 +95,7 @@ const steps = [
           <dd class="mt-1 text-2xl font-semibold tabular-nums">128 MiB<span class="mt-0.5 block text-sm font-normal text-muted-foreground">vs 201 MiB for Everything</span></dd>
         </div>
         <div class="bg-card p-5">
-          <dt class="text-sm text-muted-foreground">Network connections</dt>
+          <dt class="text-sm text-muted-foreground">Internet connections</dt>
           <dd class="mt-1 text-2xl font-semibold tabular-nums">None</dd>
         </div>
       </dl>

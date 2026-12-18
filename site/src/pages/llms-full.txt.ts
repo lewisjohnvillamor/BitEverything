@@ -51,7 +51,7 @@ export const GET: APIRoute = () => {
       "Low-memory mode: the index lives in a mapped file",
       "Quick search window with the global shortcut Ctrl+Shift+Space on Windows, macOS and X11 (on Wayland, bind biteverything --quick), and a tray icon on Windows",
       "Light and dark themes; Windows 11 look with Segoe UI and the accent colour; the footer shows the app's own memory and CPU use",
-      "No account, no telemetry, no network connections",
+      "No account, no telemetry, no internet connections",
       "bite command-line tool",
     ]),
     "## Measured performance",
