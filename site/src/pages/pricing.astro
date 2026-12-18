@@ -3,7 +3,7 @@ import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import PricingPlans from "@/components/PricingPlans.tsx";
 import Faq from "@/components/Faq.astro";
-import { TIERS, PRO_INCLUDES, FREE_INCLUDES, checkoutReady } from "@/config";
+import { TIERS, checkoutReady } from "@/config";
 import { faqPage, proApp } from "@/lib/schema";
 import type { Faq as FaqItem } from "@/data/faq";
 
@@ -20,10 +20,10 @@ const rows: [string, boolean, boolean][] = [
 ];
 
 const faq: FaqItem[] = [
-  { q: "Is BitEverything Pro a subscription?", a: "No. Each Pro tier is a one-time payment in US dollars: Personal $29, Professional $59, Team $119." },
+  { q: "Is BitEverything Pro a subscription?", a: "No. Each Pro tier is a one-time payment in US dollars: Personal $29, Professional $59, Team $119. Pro works offline after activation." },
   { q: "What is the difference between the tiers?", a: "How many people and devices can use the license: Personal covers 1 user on 3 devices, Professional 1 user on 10 devices, and Team 5 users on 20 devices. Every tier includes the same features." },
   { q: "Who processes the payment?", a: "Polar, as merchant of record, handles checkout, payment and tax. After paying you are sent back to this site, which shows your license key." },
-  { q: "Do I need Pro to use BitEverything?", a: "No. The search app, quick search and the bite command-line tool are free and open source. Pro is only for connecting AI assistants." },
+  { q: "Do I need Pro to use BitEverything?", a: "No. The search app, quick search and the bite command-line tool are free and open source. Pro is only for connecting AI assistants. It is a separate program: the free app stays free, with no license, and Pro uses its live index when it runs." },
   { q: "What if I lose my license key?", a: "Use the recover page with the email address you bought with; if a purchase matches, the key is sent to that address." },
 ];
 ---
@@ -35,11 +35,11 @@ const faq: FaqItem[] = [
   jsonLd={[proApp(), faqPage(faq)]}
 >
   <PageHeader title="Pricing">
-    The search app is free. Pro, which lets AI assistants search your files, is one payment with no subscription.
+    The search app is free. Pro, for AI assistants, is one payment, no subscription.
   </PageHeader>
 
   <div class="wrap">
-    <PricingPlans client:load tiers={tiers} proIncludes={PRO_INCLUDES} freeIncludes={FREE_INCLUDES} downloadHref="/download/" />
+    <PricingPlans client:load tiers={tiers} freeIncludes={["Every feature in the Free column below", "No account, no telemetry, no internet connections", "Source on GitHub"]} downloadHref="/download/" />
 
     <section aria-labelledby="compare-plans" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
@@ -69,7 +69,7 @@ const faq: FaqItem[] = [
             </tbody>
           </table>
           <p class="mt-5 text-muted-foreground">
-            Read <a class="link" href="/pro/">how Pro works</a>, the <a class="link" href="/terms/">license terms</a> and the <a class="link" href="/privacy/">privacy policy</a>. Lost your key? <a class="link" href="/recover/">Recover it by email</a>.
+            Read <a class="link" href="/pro/">how Pro works</a>, the <a class="link" href="/terms/">terms</a> and the <a class="link" href="/privacy/">privacy policy</a>. Lost your key? <a class="link" href="/recover/">Recover it</a>.
           </p>
         </div>
       </div>

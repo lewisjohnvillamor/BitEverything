@@ -2,6 +2,7 @@
 import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import Shot from "@/components/Shot.astro";
+import Rich from "@/components/Rich.astro";
 import { APP_VERSION, BUILDS_URL, DOWNLOAD_URL, DOWNLOADS_FROM_RELEASE, GITHUB_URL, SITE_URL } from "@/config";
 import { freeApp } from "@/lib/schema";
 import { SHOTS, screenshotUrls } from "@/data/shots";
@@ -12,15 +13,15 @@ const screenshots = await screenshotUrls(SITE_URL);
 // DOWNLOAD_URL is a page (the builds workflow, or the latest release), not a file, so there is
 // one button that names that page instead of two download buttons with the same destination.
 const windows = [
-  { name: "Installer", file: ".exe", text: "Per-user setup that also installs the bite command." },
-  { name: "Portable", file: ".zip", text: "Extract anywhere and run BitEverything.exe. Nothing to install." },
+  { name: "Installer", file: ".exe", text: "Per-user setup, with the `bite` command." },
+  { name: "Portable", file: ".zip", text: "Extract and run BitEverything.exe." },
 ];
 const windowsCta = DOWNLOADS_FROM_RELEASE ? "Open the latest release on GitHub" : "Open the Windows builds on GitHub";
 
 const requirements = [
-  { k: "Windows", v: "Windows 10 or Windows 11, x64. Administrator rights are optional: with them the first index of a whole NTFS drive reads the file table directly; without them it walks the folders." },
-  { k: "Memory", v: "Depends on how many files you index. For very large collections, low-memory mode (Use less memory in Settings) keeps the index in a mapped file." },
-  { k: "Network", v: "No internet access. The app only listens on this computer (127.0.0.1) so the bite tool and Pro can search its index." },
+  { k: "Windows", v: "Windows 10 or 11, x64. Administrator rights optional, for reading the NTFS file table." },
+  { k: "Memory", v: "Grows with your file count." },
+  { k: "Network", v: "No internet access. Listens only on `127.0.0.1`, for `bite` and Pro." },
   { k: "macOS (testing)", v: "Intel or Apple silicon. Allow access only to the folders you want to search." },
   { k: "Linux (testing)", v: "x64 desktop with X11 or Wayland and working OpenGL. The .deb installs on Ubuntu 24.04 or Debian 13." },
 ];
@@ -33,7 +34,7 @@ const requirements = [
   jsonLd={[freeApp(screenshots)]}
 >
   <PageHeader title="Download BitEverything">
-    Version {APP_VERSION}, free and MIT licensed. Every build includes the <code class="q">bite</code> command-line tool.
+    Version {APP_VERSION}, free and MIT licensed, with the <code class="q">bite</code> command-line tool.
     <Fragment slot="actions">
       <a href={DOWNLOAD_URL} class="btn-primary">{windowsCta}</a>
     </Fragment>
@@ -45,13 +46,13 @@ const requirements = [
         <div class="max-w-[40rem]">
           <h2 id="windows-title" class="h2">Windows 10 and 11</h2>
           {DOWNLOADS_FROM_RELEASE ? (
-            <p class="mt-3">Both files are on the project's latest release on GitHub, listed under <strong class="font-semibold">Assets</strong>.</p>
+            <p class="mt-3">Both files are under <strong class="font-semibold">Assets</strong> on the latest GitHub release.</p>
           ) : (
             <>
-              <p class="mt-3">No release has been published on GitHub yet, so the button above opens the project's Desktop builds. There:</p>
+              <p class="mt-3">No release yet, so the button opens the Desktop builds:</p>
               <ol class="mt-3 list-decimal space-y-2 pl-6 marker:font-semibold">
                 <li>Open the latest successful run.</li>
-                <li>Download the Windows build under <strong class="font-semibold">Artifacts</strong>. GitHub asks you to sign in.</li>
+                <li>Download the Windows build under <strong class="font-semibold">Artifacts</strong> (GitHub sign-in).</li>
                 <li>Extract the outer archive first.</li>
               </ol>
             </>
@@ -59,22 +60,19 @@ const requirements = [
           <p class="mt-5 text-sm text-muted-foreground">A Microsoft Store package is coming soon.</p>
         </div>
         <div>
-          <h3 class="font-semibold">Installer or portable</h3>
+          <h3 class="font-semibold">Two files</h3>
           <dl class="mt-3 border-t">
             {windows.map((w) => (
               <div class="grid gap-1 border-b py-4 sm:grid-cols-[9rem_1fr] sm:gap-4">
                 <dt class="font-semibold">{w.name} <span class="q font-normal text-muted-foreground">{w.file}</span></dt>
-                <dd class="text-muted-foreground">{w.text}</dd>
+                <dd class="text-muted-foreground"><Rich text={w.text} /></dd>
               </div>
             ))}
           </dl>
           <section aria-labelledby="smartscreen-title" class="note mt-6">
-            <h3 id="smartscreen-title" class="font-semibold">If Windows says it protected your PC</h3>
+            <h3 id="smartscreen-title" class="font-semibold">If SmartScreen says “Windows protected your PC”</h3>
             <p class="mt-2 text-muted-foreground">
-              The Windows builds are not yet signed with a publisher certificate, so Microsoft Defender SmartScreen may say “Windows protected your PC”.
-            </p>
-            <p class="mt-2 text-muted-foreground">
-              Choose <strong class="font-semibold text-foreground">More info</strong>, check the name, then <strong class="font-semibold text-foreground">Run anyway</strong>. You can always read the source or build it yourself from <a class="link" href={GITHUB_URL}>GitHub</a>.
+              The builds are not signed yet. Choose <strong class="font-semibold text-foreground">More info</strong>, check the name, then <strong class="font-semibold text-foreground">Run anyway</strong>.
             </p>
           </section>
         </div>
@@ -88,9 +86,11 @@ const requirements = [
           <p>
             There are builds for macOS (Intel and Apple silicon) and Linux (x64, as a .deb or a tarball), and the project's tests run on both. They are not supported yet. For now they exist only as test builds, the artifacts of the Desktop builds workflow on GitHub; support will come later.
           </p>
-          <p class="mt-4 text-muted-foreground">
-            To try one, open the latest successful run and download your platform under <strong class="font-semibold text-foreground">Artifacts</strong> (GitHub asks you to sign in). The Mac app is not notarized by Apple: Control-click it in Applications and choose <strong class="font-semibold text-foreground">Open</strong> the first time. If something does not work, <a class="link" href={`${GITHUB_URL}/issues`}>report it on GitHub</a>.
-          </p>
+          <ul class="mt-4 list-disc space-y-1.5 pl-5 text-muted-foreground">
+            <li>Open the latest successful run and download your platform under <strong class="font-semibold text-foreground">Artifacts</strong> (GitHub sign-in).</li>
+            <li>The Mac app is not notarized: Control-click it in Applications and choose <strong class="font-semibold text-foreground">Open</strong> the first time.</li>
+            <li>Problems? <a class="link" href={`${GITHUB_URL}/issues`}>Report them on GitHub</a>.</li>
+          </ul>
           <a href={BUILDS_URL} class="btn-quiet mt-6">Open the test builds on GitHub</a>
         </div>
       </div>
@@ -104,12 +104,12 @@ const requirements = [
             {requirements.map((r) => (
               <div class="grid gap-1 border-b py-4 sm:grid-cols-[9rem_1fr] sm:gap-4 sm:py-3">
                 <dt class="font-semibold">{r.k}</dt>
-                <dd class="text-muted-foreground">{r.v}</dd>
+                <dd class="text-muted-foreground"><Rich text={r.v} /></dd>
               </div>
             ))}
           </dl>
           <p class="mt-5 text-muted-foreground">
-            Prefer to build it yourself? <a class="link" href={`${GITHUB_URL}#build-from-source`}>Build from source</a> with Rust.
+            <a class="link" href={`${GITHUB_URL}#build-from-source`}>Build from source</a> with Rust.
           </p>
         </div>
         <figure>
@@ -117,7 +117,7 @@ const requirements = [
             <Shot src={SHOTS.settings.src} alt={SHOTS.settings.alt} sizes="(min-width: 1024px) 540px, (min-width: 640px) 100vw, 276vw" widths={[480, 800, 1200, 1600]} />
           </div>
           <figcaption class="mt-3 text-sm text-muted-foreground">
-            Settings: turn on Use less memory for very large collections.
+            For very large collections, turn on Use less memory in Settings.
             <a href={SHOTS.settings.src.src} class="link mt-1 flex min-h-11 items-center sm:hidden">Open the full screenshot</a>
           </figcaption>
         </figure>

@@ -27,7 +27,7 @@ const { label, title, rows, caption, scrollLabel } = Astro.props;
       {rows.map((r) => (
         <tr class="border-b align-top">
           <th scope="row" class="py-3 pr-4 font-normal">
-            {r.query ? <code class="q break-all">{r.metric}</code> : r.metric}
+            {r.query ? <code class="q [overflow-wrap:anywhere]">{r.metric}</code> : r.metric}
             {r.note && <span class="block text-sm text-muted-foreground">{r.note}</span>}
           </th>
           <td class="py-3 pr-4 text-right font-semibold whitespace-nowrap tabular-nums">{r.be}</td>

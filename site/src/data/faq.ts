@@ -1,5 +1,3 @@
-import { SEARCH_RANGE, searchWords } from "@/data/facts";
-
 export interface Faq {
   q: string;
   a: string;
@@ -24,15 +22,11 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Does BitEverything send any data?",
-    a: "No. It has no account, analytics or telemetry and makes no internet connections. The index stays on your computer.",
+    a: "No. It has no account, analytics or telemetry and makes no internet connections. The index stays on your computer. The app listens only on 127.0.0.1, so the bite tool and Pro can search its index.",
   },
   {
     q: "Can it search inside files?",
-    a: "Yes, when you ask. A content: term reads regular files under 64 MiB that match the rest of the search, in UTF-8 or UTF-16, matching accented letters in any case. Otherwise it reads only names, sizes and dates.",
-  },
-  {
-    q: "How is it different from voidtools Everything?",
-    a: `Both search file names from an index built from the NTFS file table. On one measured Windows runner with 2.46 million files and folders, BitEverything finished its first full index in 7.1 s against 17.2 s for Everything 1.4.1.1032, used 128 MiB of private memory against 201 MiB, and answered searches in ${searchWords(SEARCH_RANGE.be)} against ${searchWords(SEARCH_RANGE.ev)}. BitEverything also has macOS and Linux builds in testing.`,
+    a: "Yes, when you ask. A content: term reads regular files under 64 MiB that match the rest of the search, in UTF-8 or UTF-16, matching accented letters in any case. Otherwise it reads only names, sizes and dates. Narrowing with ext: or path: keeps it fast.",
   },
   {
     q: "What does it need from my PC?",
@@ -55,7 +49,7 @@ export const PRO_FAQ: Faq[] = [
   },
   {
     q: "Does Pro send my files anywhere?",
-    a: "Pro itself sends no file names or contents to the publisher. It logs every call locally, without file contents. Online activation sends only the license and a random device identifier to the licensing service. What an assistant does with results is governed by that assistant's own policy.",
+    a: "Pro itself sends no file names or contents to the publisher. It logs every call locally, without file contents. Online activation sends only the license and a random device identifier to the licensing service, to count devices. What an assistant does with results is governed by that assistant's own policy.",
   },
   {
     q: "Is it a subscription?",

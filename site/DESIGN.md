@@ -59,7 +59,7 @@ Design Read: a product and download site for a free desktop file-search utility,
 - Commands and code never run off the edge: command blocks use `code-lines`, which wraps a long command with a hanging indent so it still reads as one command; copying gives one line. Comments sit on their own line above a command, never in an aligned column.
 - Query syntax inside a sentence (`ext:`, `size:>1mb`, `content:`) is set in monospace like the query motif (`Rich.astro` renders text in backticks as code).
 - Tables with more than two columns change shape on phones instead of squeezing: Pro tiers become one bordered block per tier (name and price on one line, users and devices in an aligned row, the action full width); the Free and Pro table becomes the feature with one short line under it.
-- The footer groups its links in three labelled lists: two columns on phones, three columns from tablet width, and one row per list from desktop width (1024px). Link labels stay short (Compare, as in the header) so no item wraps.
+- The footer groups its links in three labelled lists: two columns on phones, three columns from tablet width, and one row per list from desktop width (1024px). Link labels stay short (Benchmarks) so no item wraps. The comparison page is linked only from the footer and from the home page method link.
 
 ## Motion (MOTION 1)
 

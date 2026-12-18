@@ -14,7 +14,6 @@ export interface PlanTier {
 
 interface Props {
   tiers: PlanTier[];
-  proIncludes: string[];
   freeIncludes: string[];
   downloadHref: string;
 }
@@ -39,7 +38,7 @@ function BuyAction({ tier, className = "" }: { tier: PlanTier; className?: strin
   );
 }
 
-export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloadHref }: Props) {
+export default function PricingPlans({ tiers, freeIncludes, downloadHref }: Props) {
   const [plan, setPlan] = useState<Plan>("pro");
   // False in the server HTML and the first client render, so both panels stay visible
   // without JavaScript; only after hydration is the inactive panel hidden.
@@ -87,7 +86,7 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
           </h2>
           <p className="mt-2 flex flex-col items-start gap-1 sm:flex-row sm:items-baseline sm:gap-2">
             <span className="text-4xl font-semibold tracking-tight">$0</span>
-            <span className="text-muted-foreground">free under the MIT license, no account</span>
+            <span className="text-muted-foreground">MIT license, no account</span>
           </p>
           <ul className="mt-6 grid list-disc gap-x-8 gap-y-1.5 pl-5 sm:grid-cols-2">
             {freeIncludes.map((f) => (
@@ -102,10 +101,10 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
 
       <section id="plan-pro" aria-labelledby="plan-pro-title" hidden={mounted && plan !== "pro"} className="mt-10">
         <h2 id="plan-pro-title" className="text-xl font-semibold">
-          BitEverything Pro: three tiers, the same program
+          BitEverything Pro
         </h2>
         <p className="mt-2 max-w-[40rem] text-muted-foreground">
-          The tiers differ only in how many people and devices may use the license. Each is a one-time payment in US dollars.
+          Same program in every tier; only users and devices differ. One-time payment, US dollars.
         </p>
 
         {/* Phones: each tier is its own block, price beside the name, counts in one aligned row. */}
@@ -163,19 +162,10 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
           </tbody>
         </table>
         <p className="mt-3 text-sm text-muted-foreground">
-          Checkout by Polar, the merchant of record, which handles payment and tax.
-          {tiers.some((t) => !t.ready) && " Buying opens as soon as checkout is set up."}
+          Checkout by Polar, merchant of record for payment and tax.
+          {tiers.some((t) => !t.ready) && " Buying opens once checkout is set up."}
         </p>
 
-        <h3 className="mt-10 text-lg font-semibold">Every tier includes</h3>
-        <ul className="mt-3 max-w-[40rem] list-disc space-y-1.5 pl-5">
-          {proIncludes.map((f) => (
-            <li key={f}>{f}</li>
-          ))}
-        </ul>
-        <p className="mt-5 max-w-[40rem] text-muted-foreground">
-          Pro is a separate program. The free app stays free, with no license, and Pro uses its live index when it runs.
-        </p>
       </section>
     </div>
   );

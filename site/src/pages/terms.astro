@@ -11,21 +11,21 @@ import { ISSUES_URL, LICENSE_URL, PUBLISHER, TIERS } from "@/config";
 >
   <article class="prose-doc wrap pt-8 sm:pt-10 [&>*]:max-w-[42rem]">
     <h1>Terms and license</h1>
-    <p class="mt-6">These terms cover the free BitEverything app and the paid BitEverything Pro program, both published by {PUBLISHER}.</p>
+    <p class="mt-6">These terms cover the free BitEverything app and the paid BitEverything Pro program, both by {PUBLISHER}.</p>
 
     <h2>BitEverything (free)</h2>
-    <p>The BitEverything app and the <code>bite</code> command-line tool are open source under the <a href={LICENSE_URL}>MIT license</a>. You may use, copy, modify and distribute them under that license. No account or payment is needed.</p>
+    <p>The app and the <code>bite</code> command-line tool are open source under the <a href={LICENSE_URL}>MIT license</a>: you may use, copy, modify and distribute them under it. No account or payment is needed.</p>
 
     <h2>BitEverything Pro license</h2>
-    <p>BitEverything Pro (<code>biteverything-mcp</code>) is separate, closed-source software. Buying a Pro license gives you a non-exclusive, non-transferable right to use it within the limits of your tier, for a one-time payment:</p>
+    <p>BitEverything Pro (<code>biteverything-mcp</code>) is separate, closed-source software. A Pro license gives you a non-exclusive, non-transferable right to use it within your tier's limits, for a one-time payment:</p>
     <ul>
       {TIERS.map((t) => <li><strong>{t.name}</strong>: {t.users} {t.users === 1 ? "user" : "users"}, up to {t.devices} devices, ${t.price} USD.</li>)}
     </ul>
-    <p>A device is one computer on which Pro is activated. Your license key starts with <code>BEPRO-</code>, is signed with Ed25519 and is verified on your computer. Online activation sends the license and a random device identifier to the licensing service to count devices; after activation Pro works offline.</p>
+    <p>A device is one computer where Pro is activated. Your key starts with <code>BEPRO-</code>, is signed with Ed25519 and is verified on your computer. Online activation sends the license and a random device identifier to the licensing service to count devices; after that Pro works offline.</p>
     <p>You may not share your key beyond your tier's users and devices, resell it, or remove or work around the license check. You may not reverse engineer Pro except where the law allows it regardless of this restriction.</p>
 
     <h2>Purchases</h2>
-    <p>Pro is sold through Polar, which acts as merchant of record and handles payment, tax and invoices under its own terms. It may later also be sold through AppSumo, under that store's terms. A license refunded or charged back may be revoked, after which it stops activating.</p>
+    <p>Polar sells Pro as merchant of record and handles payment, tax and invoices under its own terms. Pro may later also be sold through AppSumo, under that store's terms. A refunded or charged-back license may be revoked, after which it stops activating.</p>
 
     <h2>Refunds</h2>
     <div class="rounded-md border border-dashed border-input px-4 py-3">
@@ -36,7 +36,7 @@ import { ISSUES_URL, LICENSE_URL, PUBLISHER, TIERS } from "@/config";
     <p>BitEverything and BitEverything Pro are provided “as is”, without warranty of any kind, to the extent permitted by law. {PUBLISHER} is not liable for damages arising from their use, to the extent permitted by law. Nothing in these terms limits rights you have under consumer law that cannot be waived.</p>
 
     <h2>AI assistants</h2>
-    <p>Pro gives the assistants you connect access to file names in the folders you allow and, only if you enable it, to text file contents. What an assistant does with that information is governed by the assistant provider's own terms and policy.</p>
+    <p>Pro gives the assistants you connect access to file names in the folders you allow and, only if you enable it, to text file contents. What an assistant does with them is governed by its provider's own terms and policy.</p>
 
     <h2>Changes and contact</h2>
     <p>Changes to these terms are published on this page. Questions: <a href={ISSUES_URL}>open an issue on GitHub</a>. See also the <a href="/privacy/">privacy policy</a>.</p>

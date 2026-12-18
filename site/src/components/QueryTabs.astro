@@ -5,16 +5,16 @@ import Shot from "./Shot.astro";
 import { SHOTS } from "@/data/shots";
 
 const queries = [
-  { id: "invoice", q: "invoice", finds: "50 PDF files with “invoice” in the name, with their folders, dates and sizes.", shot: SHOTS.search },
+  { id: "invoice", q: "invoice", finds: "50 PDF files with “invoice” in the name.", shot: SHOTS.search },
   { id: "filters", q: "report ext:pdf", finds: "Only PDFs: four quarterly reports.", shot: SHOTS.filtersDark },
-  { id: "content", q: "content:revenue ext:txt", finds: "Four text summaries that contain the word revenue.", shot: SHOTS.inside },
+  { id: "content", q: "content:revenue ext:txt", finds: "Four text summaries that contain “revenue”.", shot: SHOTS.inside },
   { id: "regex", q: "regex:^IMG_41[0-4]\\d\\.jpg$", finds: "Photos IMG_4100 to IMG_4149: 100 results.", shot: SHOTS.patternDark },
 ];
 ---
 <div data-query-tabs class="grid gap-6 lg:grid-cols-[17rem_1fr] lg:gap-10">
   <div>
     <h2 id="queries-title" class="text-lg font-semibold">Type what you remember</h2>
-    <p class="mt-1 text-sm text-muted-foreground">Four real searches from the app. Pick one to see its results.</p>
+    <p class="mt-1 text-sm text-muted-foreground">Four real searches. Pick one.</p>
     <div role="tablist" aria-labelledby="queries-title" aria-orientation="vertical" class="mt-4 flex flex-col border-t">
       {queries.map((item, i) => (
         <button
@@ -26,7 +26,7 @@ const queries = [
           tabindex={i === 0 ? 0 : -1}
           class="group flex min-h-14 flex-col items-start gap-0.5 border-b px-3 py-2.5 text-left transition-colors hover:bg-accent aria-selected:bg-muted aria-selected:shadow-[inset_2px_0_0_var(--brand)]"
         >
-          <code class="q break-all group-aria-selected:font-semibold group-aria-selected:q-caret">{item.q}</code>
+          <code class="q [overflow-wrap:anywhere] group-aria-selected:font-semibold group-aria-selected:q-caret">{item.q}</code>
           <span class="text-sm text-muted-foreground">{item.finds}</span>
         </button>
       ))}

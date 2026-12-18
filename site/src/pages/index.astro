@@ -1,13 +1,12 @@
 ---
 import Base from "@/layouts/Base.astro";
 import Faq from "@/components/Faq.astro";
-import BenchTable from "@/components/BenchTable.astro";
 import QueryTabs from "@/components/QueryTabs.astro";
 import Rich from "@/components/Rich.astro";
 import { HOME_FAQ } from "@/data/faq";
 import { screenshotUrls } from "@/data/shots";
-import { VOLUMES, BENCH_RUNNER, BENCH_VERSION } from "@/data/facts";
-import { APP_VERSION, BUILDS_URL, HEADTOHEAD_URL, SITE_URL, TIERS } from "@/config";
+import { VOLUMES, SEARCH_RANGE, searchDash } from "@/data/facts";
+import { APP_VERSION, BUILDS_URL, SITE_URL, TIERS } from "@/config";
 import { faqPage, freeApp, tourVideo } from "@/lib/schema";
 
 const screenshots = await screenshotUrls(SITE_URL);
@@ -18,35 +17,42 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
   {
     title: "Indexing",
     items: [
-      { term: "Reads the NTFS file table", text: "Started as administrator, the first index of a whole drive reads the file table directly. Without those rights it walks the folders instead." },
-      { term: "Starts where it left off", text: "The index is saved. On NTFS the change journal tells it what changed while the app was closed, so the next launch is searchable at once." },
-      { term: "Low-memory mode", text: "Use less memory in Settings keeps the index in a mapped file instead of the app's memory: 179 million entries with 45 MB of the app's own memory." },
+      { term: "Reads the NTFS file table", text: "When run as administrator." },
+      { term: "Starts where it left off", text: "The change journal catches up at launch." },
+      { term: "Low-memory mode", text: "179 million entries in 45 MB of its own memory." },
     ],
   },
   {
     title: "Searching",
     items: [
-      { term: "Results with every keystroke", text: "Each key searches every indexed drive. Exact and prefix matches come first, then recently modified files." },
-      { term: "Filters that read like words", text: "`ext:` `size:` `date:` `path:`, `-word` to leave a word out and `\"exact phrase\"` to match one. Combine them in any order." },
-      { term: "`regex:` patterns", text: "Match names with regular expressions, run by BitEverything's own engine." },
-      { term: "Search inside files", text: "`content:` reads UTF-8 and UTF-16 text in regular files under 64 MiB, matching accented letters in any case, and only when your search includes it." },
+      { term: "Filters", text: "`ext:` `size:` `date:` `path:` `-word` `\"phrase\"`" },
+      { term: "`regex:` patterns", text: "With its own engine." },
+      { term: "`content:` search", text: "Inside text files, only when you ask." },
     ],
   },
   {
     title: "Every day",
     items: [
-      { term: "Quick search window", text: "On Windows, Ctrl+Shift+Space opens a small search window over any app, and a tray icon keeps it ready." },
-      { term: "`bite` on the command line", text: "Search the same index from a terminal or a script:", code: "bite invoice ext:pdf" },
-      { term: "Fits Windows 11", text: "Segoe UI, your accent colour, light and dark. The footer shows the app's own memory and CPU use." },
+      { term: "Quick search", text: "Ctrl+Shift+Space over any app on Windows." },
+      { term: "`bite` on the command line", text: "", code: "bite invoice ext:pdf" },
+      { term: "Fits Windows 11", text: "Segoe UI, your accent colour, light and dark." },
     ],
   },
   {
     title: "Privacy and source",
     items: [
-      { term: "Nothing leaves your computer", text: "No account, no telemetry, no internet connections. It listens only on 127.0.0.1, so the bite tool and Pro can search its index." },
-      { term: "Open source", text: "MIT licensed, written in Rust with egui. Read the code or build it yourself." },
+      { term: "Nothing leaves your computer", text: "No account, no telemetry, no internet." },
+      { term: "Open source", text: "MIT licensed, written in Rust." },
     ],
   },
+];
+
+// BitEverything's own measured numbers (docs/headtohead.md, whole volumes). No other engine here.
+const perf = [
+  { value: VOLUMES.rows[0].be, label: "First full index", cond: "warmed disk, administrator" },
+  { value: searchDash(SEARCH_RANGE.be), label: "Searches" },
+  { value: VOLUMES.rows[1].be, label: "Private memory once indexed" },
+  { value: VOLUMES.rows[3].be, label: "Relaunch to a complete index" },
 ];
 ---
 
@@ -61,7 +67,7 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
       Find a file by the part of its name you remember
     </h1>
     <p class="mt-5 max-w-[38rem] text-lg text-muted-foreground sm:text-xl">
-      BitEverything searches every drive on your computer as you type. It indexes whole drives from the NTFS file table, answers in milliseconds and makes no internet connections.
+      Results as you type, across every drive. No account, no internet connection.
     </p>
     <div class="mt-8 flex flex-col gap-3 sm:flex-row">
       <a href="/download/" class="btn-primary">Download for Windows</a>
@@ -77,28 +83,28 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
     <QueryTabs />
   </section>
 
-  <section aria-labelledby="measured-title" class="wrap section">
-    <div class="grid gap-8 lg:grid-cols-[1fr_1.35fr] lg:gap-14">
-      <div>
-        <h2 id="measured-title" class="h2">Measured against Everything</h2>
-        <p class="mt-4">
-          Both engines indexed the same 2.46 million files and folders on {BENCH_RUNNER}, as administrator, on a warmed disk. They returned identical result sets before anything was timed. The other engine was {BENCH_VERSION} by voidtools.
-        </p>
-        <p class="mt-3 text-muted-foreground">One runner, one run. Your computer will give different numbers.</p>
-        <p class="mt-4 flex flex-col">
-          <a href="/compare/everything/" class="link inline-flex min-h-11 items-center self-start">Per-query times, method and caveats</a>
-          <a href={HEADTOHEAD_URL} class="link inline-flex min-h-11 items-center self-start">Raw results on GitHub</a>
-        </p>
-      </div>
-      <BenchTable title={VOLUMES.label} label="Measure" rows={VOLUMES.rows} scrollLabel="Measured results, scrolls sideways" />
-    </div>
+  <section aria-labelledby="perf-title" class="wrap section">
+    <h2 id="perf-title" class="h2">Performance first</h2>
+    <p class="mt-2">On 2.46 million files and folders.</p>
+    <dl class="mt-6 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4 lg:gap-x-10">
+      {perf.map((m) => (
+        <div class="flex flex-col border-t-2 border-foreground/80 pt-4">
+          <dt class="mt-2">
+            {m.label}
+            {m.cond && <span class="block text-sm text-muted-foreground">{m.cond}</span>}
+          </dt>
+          {/* The figure reads first on screen; in the markup the label stays first, as a dl needs. */}
+          <dd class="order-first text-3xl font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-4xl xl:text-5xl">{m.value}</dd>
+        </div>
+      ))}
+    </dl>
+    <p class="mt-8 flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
+      <span>Measured on a 4 vCPU GitHub Windows runner, one run.</span> <a href="/compare/everything/#method" class="link inline-flex min-h-11 items-center">How it was measured</a>
+    </p>
   </section>
 
   <section aria-labelledby="tour-title" class="wrap section">
-    <h2 id="tour-title" class="h2">Watch the tour, under a minute long</h2>
-    <p class="mt-3 max-w-[40rem]">
-      Recorded from the app on Windows 11: typing a name, <code class="q">ext:pdf</code>, <code class="q">content:</code>, <code class="q">regex:</code>, one location, Settings and the measured speed.
-    </p>
+    <h2 id="tour-title" class="h2">The tour, under a minute</h2>
     <figure class="mt-6 max-w-4xl">
       <div class="shot bleed">
         <video
@@ -118,7 +124,7 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
         </video>
       </div>
       <figcaption id="tour-caption" class="mt-3 text-sm text-muted-foreground">
-        It plays when you press play. It has a music track and starts muted; use the volume control to hear it.
+        Recorded on Windows 11. It has a music track and starts muted.
       </figcaption>
     </figure>
   </section>
@@ -135,7 +141,7 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
                 <div>
                   <dt class="font-semibold"><Rich text={it.term} /></dt>
                   <dd class="mt-1 text-muted-foreground">
-                    <Rich text={it.text} />{it.code && <> <code class="q">{it.code}</code></>}
+                    <Rich text={it.text} />{it.code && <code class="q">{it.code}</code>}
                   </dd>
                 </div>
               ))}
@@ -151,11 +157,9 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
       <div>
         <h2 id="pro-title" class="h2">Pro lets an AI assistant use the same search</h2>
         <p class="mt-4">
-          BitEverything Pro is a separate paid program, <code class="q">biteverything-mcp</code>. It connects Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients to your files by name, only in the folders you allow. It is a one-time payment, from ${TIERS[0].price}.
+          A separate paid program, <code class="q">biteverything-mcp</code>, for Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients.
         </p>
-        <p class="mt-4 text-muted-foreground">
-          Ask your assistant <code class="q">find last month's invoices</code> and it gets the matching paths from your computer.
-        </p>
+        <p class="mt-3 text-muted-foreground">Only the folders you allow. One-time payment, from ${TIERS[0].price}.</p>
         <div class="mt-7 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-6">
           <a href="/pro/" class="btn-quiet">See how Pro works</a>
           <a href="/pricing/?plan=pro" class="link inline-flex min-h-11 items-center self-start sm:self-auto">Compare Pro tiers</a>
@@ -163,7 +167,7 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
       </div>
       <figure>
         <pre class="code-block code-lines" tabindex="0" role="region" aria-label="Pro setup commands"><code><span class="ln text-muted-foreground"># after buying, in a terminal</span><span class="ln">biteverything-mcp activate BEPRO-…</span><span class="ln">biteverything-mcp setup --install claude-desktop</span></code></pre>
-        <figcaption class="mt-2 text-sm text-muted-foreground">The two commands that activate Pro and connect Claude Desktop.</figcaption>
+        <figcaption class="mt-2 text-sm text-muted-foreground">Activate Pro and connect Claude Desktop.</figcaption>
       </figure>
     </div>
   </section>

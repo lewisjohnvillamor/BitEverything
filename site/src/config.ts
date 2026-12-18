@@ -119,10 +119,10 @@ export const TIERS: Tier[] = [
 /** What every Pro tier includes. */
 export const PRO_INCLUDES: string[] = [
   "biteverything-mcp, the Pro program for AI assistants",
-  "Search files by name from Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients",
-  "Access limited to the folders you allow",
-  "Optional reading of text files, only when you allow it",
-  "A local log of every call (never file contents)",
+  "File-name search from Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients",
+  "Only the folders you allow",
+  "Text file reading, only if you turn it on",
+  "A local log of every call, without file contents",
   "Works offline after activation",
   "One-time payment, no subscription",
 ];
@@ -141,7 +141,6 @@ export const NAV = [
   { href: "/download/", label: "Download" },
   { href: "/pro/", label: "Pro" },
   { href: "/pricing/", label: "Pricing" },
-  { href: "/compare/everything/", label: "Compare" },
   { href: "/docs/search/", label: "Search syntax" },
 ];
 
