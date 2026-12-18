@@ -2,7 +2,6 @@
 import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import Faq from "@/components/Faq.astro";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { faqPage } from "@/lib/schema";
 import type { Faq as FaqItem } from "@/data/faq";
 
@@ -31,7 +30,7 @@ const filters = [
 ];
 
 const keys = [
-  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app (customisable in Settings; Windows, macOS and X11. On Wayland, bind biteverything --quick in your compositor)" },
+  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app. Change it in Settings. It works on Windows, and in the test builds on macOS and X11; on Wayland, bind biteverything --quick in your compositor." },
   { k: ["↑", "↓"], sep: "/", a: "Move through results" },
   { k: ["Enter"], a: "Open the selected file" },
   { k: ["Shift", "Enter"], a: "Show it in its folder" },
@@ -59,71 +58,82 @@ const faq: FaqItem[] = [
   jsonLd={[faqPage(faq)]}
   ogType="article"
 >
-  <PageHeader title="Search syntax reference" eyebrow="Docs">
+  <PageHeader title="Search syntax">
     Type any part of a name. Add words to narrow the results, and combine the filters below in any order. Search ignores case.
   </PageHeader>
 
-  <div class="mx-auto max-w-6xl space-y-14 px-4 sm:px-6 [&>section]:max-w-4xl">
+  <div class="wrap">
     <section aria-labelledby="examples">
       <h2 id="examples" class="text-2xl font-semibold tracking-tight">Examples</h2>
-      <div class="mt-5 overflow-hidden rounded-xl border bg-card">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-muted/50 hover:bg-muted/50">
-              <TableHead scope="col" className="h-11 px-4 text-foreground">Type</TableHead>
-              <TableHead scope="col" className="h-11 px-4 text-foreground">Finds</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {syntax.map((s) => (
-              <TableRow>
-                <TableCell className="px-4 py-3 align-top"><code class="rounded bg-muted px-1.5 py-0.5 text-[0.85rem] whitespace-pre-wrap break-all">{s.q}</code></TableCell>
-                <TableCell className="px-4 py-3 whitespace-normal text-muted-foreground">{s.m}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+      <p class="mt-2 text-muted-foreground">Type the left column into the search box exactly as written.</p>
+      <table class="mt-6 w-full max-w-4xl border-collapse text-left max-sm:block">
+        <thead class="max-sm:sr-only">
+          <tr class="border-b-2 border-foreground/80">
+            <th scope="col" class="py-2.5 pr-6 font-semibold">You type</th>
+            <th scope="col" class="py-2.5 font-semibold">It finds</th>
+          </tr>
+        </thead>
+        <tbody class="max-sm:block max-sm:border-t">
+          {syntax.map((s, i) => (
+            <tr class="border-b align-top max-sm:flex max-sm:flex-col max-sm:py-3">
+              <td class="py-3 pr-6 max-sm:py-0 sm:w-[45%]"><code class:list={["q break-all", i === 0 && "q-caret"]}>{s.q}</code></td>
+              <td class="py-3 text-muted-foreground max-sm:py-0 max-sm:pt-1">{s.m}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="filters" class="mt-20 border-t pt-10">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="filters" class="text-2xl font-semibold tracking-tight">Filters</h2>
+        <dl class="max-w-3xl border-t">
+          {filters.map((f) => (
+            <div class="grid gap-1 border-b py-3 sm:grid-cols-[8rem_1fr] sm:gap-6">
+              <dt><code class="q font-semibold">{f.f}</code></dt>
+              <dd class="text-muted-foreground">{f.d}</dd>
+            </div>
+          ))}
+        </dl>
       </div>
     </section>
 
-    <section aria-labelledby="filters">
-      <h2 id="filters" class="text-2xl font-semibold tracking-tight">Filters</h2>
-      <dl class="mt-5 divide-y rounded-xl border bg-card">
-        {filters.map((f) => (
-          <div class="grid gap-2 p-4 sm:grid-cols-[9rem_1fr] sm:gap-6">
-            <dt><code class="rounded bg-muted px-1.5 py-0.5 text-sm font-semibold">{f.f}</code></dt>
-            <dd class="text-sm leading-6 text-muted-foreground">{f.d}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-
-    <section aria-labelledby="ordering" class="prose-doc">
-      <h2 id="ordering">How results are ordered</h2>
-      <p>Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location in the sidebar together to narrow the results further.</p>
-      <h2>Command line</h2>
-      <p>The <code>bite</code> tool takes the same syntax from a terminal or a script. While the app runs it asks the live index; otherwise it searches the saved one.</p>
-      <pre><code>bite invoice ext:pdf            # paths, best matches first
+    <section aria-labelledby="ordering" class="mt-20 border-t pt-10">
+      <div class="grid gap-x-14 gap-y-10 lg:grid-cols-2">
+        <div>
+          <h2 id="ordering" class="text-2xl font-semibold tracking-tight">How results are ordered</h2>
+          <p class="mt-3 text-muted-foreground">Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location in the sidebar together to narrow the results further.</p>
+        </div>
+        <div>
+          <h2 id="cli" class="text-2xl font-semibold tracking-tight">Command line</h2>
+          <p class="mt-3 text-muted-foreground">The <code class="q">bite</code> tool takes the same syntax from a terminal or a script. While the app runs it asks the live index; otherwise it searches the saved one.</p>
+          <pre class="code-block mt-4" tabindex="0" role="region" aria-label="bite command examples"><code>bite invoice ext:pdf            # paths, best matches first
 bite -l -n 20 report date:7d    # with size and date
 bite -d . config                # only inside the current folder
 bite --json budget              # for scripts</code></pre>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="keys">
-      <h2 id="keys" class="text-2xl font-semibold tracking-tight">Keyboard shortcuts</h2>
-      <p class="mt-2 text-sm text-muted-foreground">On a Mac, use Cmd where Windows and Linux use Ctrl.</p>
-      <dl class="mt-5 divide-y rounded-xl border bg-card">
-        {keys.map((k) => (
-          <div class="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <dt class="flex flex-wrap items-center gap-1">
-              {k.k.map((key, i) => <>{i > 0 && <span class="text-xs text-muted-foreground" aria-hidden="true">{(k as { sep?: string }).sep ?? "+"}</span>}<kbd class="kbd">{key}</kbd></>)}
-            </dt>
-            <dd class="text-sm text-muted-foreground">{k.a}</dd>
-          </div>
-        ))}
-      </dl>
+    <section aria-labelledby="keys" class="mt-20 border-t pt-10">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <div>
+          <h2 id="keys" class="text-2xl font-semibold tracking-tight">Keyboard shortcuts</h2>
+          <p class="mt-2 text-muted-foreground">In the macOS test builds, use Cmd where Windows and Linux use Ctrl.</p>
+        </div>
+        <dl class="max-w-3xl border-t">
+          {keys.map((k) => (
+            <div class="flex flex-col gap-2 border-b py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+              <dt class="flex shrink-0 flex-wrap items-center gap-1">
+                {k.k.map((key, i) => <>{i > 0 && <span class="text-sm text-muted-foreground" aria-hidden="true">{(k as { sep?: string }).sep ?? "+"}</span>}<kbd class="kbd">{key}</kbd></>)}
+              </dt>
+              <dd class="text-muted-foreground sm:text-right">{k.a}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </section>
   </div>
 
-  <div class="mt-20"><Faq items={faq} heading="Search questions" /></div>
+  <div class="mt-24"><Faq items={faq} heading="Search questions" /></div>
 </Base>

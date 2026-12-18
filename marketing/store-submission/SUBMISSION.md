@@ -117,17 +117,17 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Field | File | Count | Limit |
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
-| Description | `listing/en-us/description.txt` | 1,693 | 10,000, plain text, no URLs |
+| Description | `listing/en-us/description.txt` | 1,688 | 10,000, plain text, no URLs |
 | What's new in this version | `listing/en-us/whats-new.txt` | 37 | 1,500. **Leave blank on this first submission**, as Microsoft advises; use the file's text, or real release notes, from the first update. |
 | Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 16 features, longest 74 | 20 features, 200 each |
-| Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 93 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
+| Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
 | Copyright and trademark info | `listing/en-us/copyright.txt` | 31 | 200 |
 | Additional license terms | `listing/en-us/additional-license-terms.txt` (a single URL, shown as a link to the MIT license) | 68 | 10,000, or one URL |
 | Developed by | `listing/en-us/developed-by.txt` | 24 | 255 |
 | Short title, Sort title, Voice title, Additional system requirements | Leave empty | | 50 / 255 / 255 / 11 items |
 
-Feature lengths: 58, 31, 74, 42, 51, 25, 42, 51, 61, 14, 38, 45, 38, 48, 48, 42.
+Feature lengths: 58, 31, 74, 42, 51, 25, 42, 51, 61, 14, 38, 45, 38, 48, 49, 42.
 
 The listing text does not claim the fast first index from reading the NTFS file table: that needs administrator rights, which the Store copy never has. It also does not mention BitEverything Pro.
 
@@ -170,8 +170,8 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | Field | Enter |
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
-| Notes for certification | `certification-notes.txt` (1,831 characters). If the site is still down, change the privacy URL in its last line. |
-| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,166 characters). |
+| Notes for certification | `certification-notes.txt` (1,864 characters). If the site is still down, change the privacy URL in its last line. |
+| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,180 characters). |
 | Submission notification audience | Optional. |
 
 Then, on the app overview page, **Submit for certification**.

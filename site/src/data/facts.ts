@@ -41,3 +41,17 @@ export const SCALE = [
   { metric: "Low-memory relaunch from the kept map", value: "1.8 s (8.3 s with a cold cache)" },
   { metric: "Relaunch loading into memory", value: "78 s" },
 ];
+
+/** Per-query search times on whole volumes, from the "Whole volumes" table in docs/headtohead.md. */
+export const VOLUME_QUERIES = {
+  label: "Query, whole volumes",
+  rows: [
+    { metric: "atlas", note: "142,873 hits, first result", be: "7.31 ms", ev: "54.55 ms", query: true },
+    { metric: "invoice", note: "142,862 hits", be: "7.09 ms", ev: "50.67 ms", query: true },
+    { metric: "04291", note: "122 hits", be: "1.95 ms", ev: "54.28 ms", query: true },
+    { metric: ".pdf", note: "200,128 hits", be: "8.24 ms", ev: "56.43 ms", query: true },
+    { metric: "not-present", note: "no hits", be: "1.92 ms", ev: "40.45 ms", query: true },
+    { metric: "regex:^scan-\\d+1\\.png$", note: "14,286 hits", be: "26.09 ms", ev: "107.05 ms", query: true },
+    { metric: "atlas", note: "2,000 paths", be: "9.67 ms", ev: "56.00 ms", query: true },
+  ],
+};

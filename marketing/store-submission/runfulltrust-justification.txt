@@ -4,4 +4,4 @@ BitEverything is a Win32 desktop file search app built with Rust, packaged as MS
 - read the text of files only when the user's search includes a content: term or the user asks for a preview;
 - register the user's global keyboard shortcut for the quick search window and show an icon in the notification area;
 - provide the bite command-line tool through an app execution alias; bite asks the running app's index over a loopback (127.0.0.1) port guarded by a per-user secret.
-It runs as the signed-in user and never requests administrator rights. It does not install drivers or services, does not change system settings, and makes no network connections beyond that loopback port. Launch at sign-in is declared as a StartupTask that is disabled by default; the user turns it on in Windows Settings > Apps > Startup.
+It runs as the signed-in user and never requests administrator rights. It does not install drivers or services, does not change system settings, and makes no internet connections; that loopback port is its only socket. Launch at sign-in is declared as a StartupTask that is disabled by default; the user turns it on in Windows Settings > Apps > Startup.

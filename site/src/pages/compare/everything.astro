@@ -3,10 +3,7 @@ import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import BenchTable from "@/components/BenchTable.astro";
 import Faq from "@/components/Faq.astro";
-import CtaBand from "@/components/CtaBand.astro";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Info } from "lucide-react";
-import { FOLDER, SCALE, SEARCH_RANGE, VOLUMES, searchWords } from "@/data/facts";
+import { FOLDER, SCALE, SEARCH_RANGE, VOLUMES, VOLUME_QUERIES, searchWords } from "@/data/facts";
 import { HEADTOHEAD_URL } from "@/config";
 import { faqPage } from "@/lib/schema";
 import type { Faq as FaqItem } from "@/data/faq";
@@ -26,68 +23,84 @@ const faq: FaqItem[] = [
   jsonLd={[faqPage(faq)]}
   ogType="article"
 >
-  <PageHeader title="BitEverything vs Everything, measured" eyebrow="Head to head">
+  <PageHeader title="BitEverything vs Everything, measured">
     Everything by voidtools is the well-known file-name search tool for Windows. We ran both on the same machine, on the same files, and checked that they returned the same results before timing anything.
   </PageHeader>
 
-  <div class="mx-auto max-w-6xl space-y-14 px-4 sm:px-6">
+  <div class="wrap">
     <section aria-labelledby="volumes-title">
-      <h2 id="volumes-title" class="text-2xl font-semibold tracking-tight">Whole volumes: 2.46 million files and folders</h2>
-      <p class="mt-3 max-w-3xl leading-7 text-muted-foreground">Each engine indexed every fixed volume of the runner (C:, D: and a 16 GB NTFS test volume) from the NTFS file table, as administrator, on a warmed disk.</p>
-      <div class="mt-6 max-w-3xl"><BenchTable label="Measure" rows={VOLUMES.rows} /></div>
+      <div class="grid gap-x-14 gap-y-8 lg:grid-cols-2">
+        <div>
+          <h2 id="volumes-title" class="text-2xl font-semibold tracking-tight">Whole volumes: 2.46 million files and folders</h2>
+          <p class="mt-3 text-muted-foreground">Each engine indexed every fixed volume of the runner (C:, D: and a 16 GB NTFS test volume) from the NTFS file table, as administrator, on a warmed disk.</p>
+          <div class="mt-6"><BenchTable label="Measure" rows={VOLUMES.rows} scrollLabel="Whole-volume results, scrolls sideways" /></div>
+        </div>
+        <div>
+          <h3 class="text-lg font-semibold">The same run, query by query</h3>
+          <p class="mt-3 text-muted-foreground">Each query exactly as typed, with its number of hits. Medians of ten rounds after a warm-up.</p>
+          <div class="mt-6"><BenchTable label="Query" rows={VOLUME_QUERIES.rows} scrollLabel="Per-query times, scrolls sideways" /></div>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="folder-title">
-      <h2 id="folder-title" class="text-2xl font-semibold tracking-tight">One folder of 1,000,000 files</h2>
-      <p class="mt-3 max-w-3xl leading-7 text-muted-foreground">Both engines indexed a single folder tree of a million empty files in 4,000 folders, so neither read the file table.</p>
-      <div class="mt-6 max-w-3xl"><BenchTable label="Measure" rows={FOLDER.rows} /></div>
+    <section aria-labelledby="folder-title" class="mt-20 border-t pt-10">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <div>
+          <h2 id="folder-title" class="text-2xl font-semibold tracking-tight">One folder of 1,000,000 files</h2>
+        </div>
+        <div class="max-w-3xl">
+          <p class="text-muted-foreground">Both engines indexed a single folder tree of a million empty files in 4,000 folders, so neither read the file table.</p>
+          <div class="mt-6"><BenchTable label="Measure" rows={FOLDER.rows} scrollLabel="One-folder results, scrolls sideways" /></div>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="scale-title">
-      <h2 id="scale-title" class="text-2xl font-semibold tracking-tight">At very large scale: 179 million entries</h2>
-      <p class="mt-3 max-w-3xl leading-7 text-muted-foreground">BitEverything alone, to show what low-memory mode does. The index lives in a mapped file the system can page in and out.</p>
-      <dl class="mt-6 max-w-3xl divide-y rounded-xl border bg-card text-sm">
-        {SCALE.map((s) => (
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <dt class="text-muted-foreground">{s.metric}</dt>
-            <dd class="text-right font-semibold tabular-nums">{s.value}</dd>
-          </div>
-        ))}
-      </dl>
+    <section aria-labelledby="scale-title" class="mt-20 border-t pt-10">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="scale-title" class="text-2xl font-semibold tracking-tight">At 179 million entries</h2>
+        <div class="max-w-3xl">
+          <p class="text-muted-foreground">BitEverything alone, to show what low-memory mode (Use less memory in Settings) does. The index lives in a mapped file the system can page in and out.</p>
+          <dl class="mt-6 border-t">
+            {SCALE.map((s) => (
+              <div class="flex items-baseline justify-between gap-4 border-b py-2.5">
+                <dt>{s.metric}</dt>
+                <dd class="text-right font-semibold tabular-nums">{s.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="method-title" class="max-w-3xl">
-      <h2 id="method-title" class="text-2xl font-semibold tracking-tight">How was this measured?</h2>
-      <ul class="mt-4 list-disc space-y-2 pl-6 leading-7 text-muted-foreground">
-        <li>One fresh GitHub-hosted Windows runner with 4 vCPUs, run by a GitHub Actions workflow in the BitEverything repository.</li>
-        <li>Everything 1.4.1.1032 was downloaded from voidtools, its hash checked, and driven through its SDK. BitEverything ran as its headless probe, answering over a pipe.</li>
-        <li>Both returned the same result set for every query before any time was taken. Search times are medians of ten rounds after a warm-up.</li>
-        <li>For whole volumes, every volume was read once, uncounted, before either engine was timed, so both started from a warmed disk.</li>
-      </ul>
+    <section aria-labelledby="method-title" class="mt-20 border-t pt-10">
+      <div class="grid gap-x-14 gap-y-10 lg:grid-cols-2">
+        <div>
+          <h2 id="method-title" class="text-2xl font-semibold tracking-tight">How it was measured</h2>
+          <ul class="mt-4 list-disc space-y-2 pl-5 text-muted-foreground">
+            <li>One fresh GitHub-hosted Windows runner with 4 vCPUs, run by a GitHub Actions workflow in the BitEverything repository.</li>
+            <li>Everything 1.4.1.1032 was downloaded from voidtools, its hash checked, and driven through its SDK. BitEverything ran as its headless probe, answering over a pipe.</li>
+            <li>Both returned the same result set for every query before any time was taken. Search times are medians of ten rounds after a warm-up.</li>
+            <li>For whole volumes, every volume was read once, uncounted, before either engine was timed, so both started from a warmed disk.</li>
+          </ul>
+        </div>
+        <div>
+          <h2 id="caveats-title" class="text-2xl font-semibold tracking-tight">What it does not show</h2>
+          <ul class="mt-4 list-disc space-y-2 pl-5 text-muted-foreground">
+            <li>One runner, one run. Another machine or another day will give different numbers.</li>
+            <li>Everything ran with its window and tray icon; the BitEverything probe has no window, and the desktop app adds its interface on top.</li>
+            <li>The two answer through different interfaces: Everything's SDK and BitEverything's pipe.</li>
+            <li>This compares indexing speed, search speed and memory only, not features.</li>
+          </ul>
+        </div>
+      </div>
+      <p class="mt-8 max-w-3xl">
+        Full tables, every query and links to the workflow runs: <a href={HEADTOHEAD_URL} class="link">docs/headtohead.md on GitHub</a>.
+      </p>
+      <p class="mt-4 max-w-3xl text-sm text-muted-foreground">
+        Everything is a product of voidtools, and its name belongs to its owner. BitEverything is an independent project by Lewis Software Solutions and is not affiliated with or endorsed by voidtools. Everything's executable and SDK are fetched only by the isolated comparison job and are never distributed with BitEverything.
+      </p>
     </section>
-
-    <Alert className="max-w-3xl">
-      <Info className="size-4" aria-hidden="true" />
-      <AlertTitle><h2 class="font-semibold">Caveats</h2></AlertTitle>
-      <AlertDescription>
-        <ul class="mt-1 list-disc space-y-1.5 pl-5">
-          <li>One runner, one run. Another machine or another day will give different numbers.</li>
-          <li>Everything ran with its window and tray icon; the BitEverything probe has no window, and the desktop app adds its interface on top.</li>
-          <li>The two answer through different interfaces: Everything's SDK and BitEverything's pipe.</li>
-          <li>This compares indexing speed, search speed and memory only, not features.</li>
-        </ul>
-      </AlertDescription>
-    </Alert>
-
-    <p class="max-w-3xl leading-7">
-      Full tables, every query and links to the workflow runs: <a href={HEADTOHEAD_URL} class="font-medium text-brand underline underline-offset-4">docs/headtohead.md on GitHub</a>.
-    </p>
-
-    <p class="max-w-3xl text-sm text-muted-foreground">
-      Everything is a product of voidtools, and its name belongs to its owner. BitEverything is an independent project by Lewis Software Solutions and is not affiliated with or endorsed by voidtools. Everything's executable and SDK are fetched only by the isolated comparison job and are never distributed with BitEverything.
-    </p>
   </div>
 
-  <div class="mt-20"><Faq items={faq} heading="Comparison questions" /></div>
-  <CtaBand />
+  <div class="mt-24"><Faq items={faq} heading="Comparison questions" /></div>
 </Base>

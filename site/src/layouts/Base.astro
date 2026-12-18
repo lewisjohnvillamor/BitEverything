@@ -6,7 +6,7 @@ import Footer from "@/components/Footer.astro";
 import Breadcrumbs from "@/components/Breadcrumbs.astro";
 import { SITE_NAME, SITE_URL } from "@/config";
 import { breadcrumbs as breadcrumbLd, graph, organization, website, type JsonLd } from "@/lib/schema";
-import defaultOg from "@/assets/promo/store-1-hero.png";
+import defaultOg from "@/assets/screens/1-search-light.png";
 
 interface Props {
   title: string;
@@ -31,7 +31,7 @@ const {
   crumbs = [],
   jsonLd = [],
   ogImage = defaultOg,
-  ogImageAlt = "BitEverything on Windows: results for “invoice” appear as you type, with the headline “Find any file. As you type.”",
+  ogImageAlt = "BitEverything on Windows 11: typing “invoice” lists 50 matching PDF files with their folders, dates and sizes.",
   noindex = false,
   noCanonical = false,
   ogType = "website",
@@ -62,8 +62,8 @@ const ld = JSON.stringify(graph(nodes)).replace(/</g, "\\u003c");
     <meta name="generator" content={Astro.generator} />
     <meta name="author" content="Lewis Software Solutions" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f7f9fc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#121826" media="(prefers-color-scheme: dark)" />
+    <!-- One theme-color, set from the site's resolved theme by the script below and by ThemeToggle. -->
+    <meta name="theme-color" content="#ffffff" />
 
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
@@ -71,7 +71,6 @@ const ld = JSON.stringify(graph(nodes)).replace(/</g, "\\u003c");
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="sitemap" type="application/xml" href="/sitemap-index.xml" />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM summary" />
-    <link rel="preload" href="/fonts/Inter-420.ttf" as="font" type="font/ttf" crossorigin />
 
     <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content={SITE_NAME} />
@@ -96,18 +95,20 @@ const ld = JSON.stringify(graph(nodes)).replace(/</g, "\\u003c");
         try { saved = localStorage.getItem("theme"); } catch (e) {}
         var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
         document.documentElement.classList.toggle("dark", dark);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", dark ? "#121417" : "#ffffff");
       })();
     </script>
     <script type="application/ld+json" set:html={ld} />
   </head>
-  <body class="flex min-h-dvh flex-col font-sans">
+  <body class="flex min-h-dvh flex-col">
     <a
       href="#main"
-      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-4 focus:py-3 focus:font-semibold focus:text-primary-foreground"
       >Skip to content</a
     >
     <Header path={path} />
-    <main id="main" tabindex="-1" class="flex-1 outline-none">
+    <main id="main" class="flex-1">
       {crumbs.length > 0 && <Breadcrumbs crumbs={crumbs} />}
       <slot />
     </main>

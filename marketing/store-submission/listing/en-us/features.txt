@@ -12,5 +12,5 @@ Low-memory mode for very large indexes
 Light and dark themes in the Windows 11 style
 Shows its own memory and processor use
 bite command-line tool for terminals and scripts
-No account, no telemetry, no network connections
+No account, no telemetry, no internet connections
 Free and open source under the MIT license

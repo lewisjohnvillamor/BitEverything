@@ -10,16 +10,16 @@ import { LICENSING_URL, PRO_DOWNLOAD_URL } from "@/config";
   path="/thanks/"
   noindex
 >
-  <PageHeader title="Thank you for buying Pro" eyebrow="BitEverything Pro">
+  <PageHeader title="Thank you for buying BitEverything Pro">
     Your license key appears below in a moment, with the commands to activate it.
   </PageHeader>
-  <div class="mx-auto max-w-3xl px-4 sm:px-6">
+  <div class="wrap"><div class="max-w-3xl">
     <ClaimLicense client:load licensingUrl={LICENSING_URL} proDownloadUrl={PRO_DOWNLOAD_URL} />
     <noscript>
-      <p class="mt-6 rounded-lg border p-4 text-sm">This page needs JavaScript to fetch your license. Your key is also emailed to you, or you can <a class="underline" href="/recover/">recover it by email</a>.</p>
+      <p class="mt-6 rounded-md border p-4">This page needs JavaScript to fetch your license. Your key is also emailed to you, or you can <a class="link" href="/recover/">recover it by email</a>.</p>
     </noscript>
-    <p class="mt-8 text-sm text-muted-foreground">
-      Need help? Read <a href="/pro/#setup" class="font-medium text-brand underline underline-offset-4">how to set up Pro</a> or the <a href="/terms/" class="font-medium text-brand underline underline-offset-4">license terms</a>.
+    <p class="mt-8 text-muted-foreground">
+      Need help? Read <a href="/pro/#setup" class="link">how to set up Pro</a> or the <a href="/terms/" class="link">license terms</a>.
     </p>
-  </div>
+  </div></div>
 </Base>

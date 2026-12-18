@@ -1,0 +1,85 @@
+---
+// The identity motif: real queries, typed exactly as in the app, each next to the
+// real screenshot of what it finds. A small tab script switches the screenshot.
+import Shot from "./Shot.astro";
+import { SHOTS } from "@/data/shots";
+
+const queries = [
+  { id: "invoice", q: "invoice", finds: "50 PDF files with “invoice” in the name, with their folders, dates and sizes.", shot: SHOTS.search },
+  { id: "filters", q: "report ext:pdf", finds: "Only PDFs: four quarterly reports.", shot: SHOTS.filtersDark },
+  { id: "content", q: "content:revenue ext:txt", finds: "Four text summaries that contain the word revenue.", shot: SHOTS.inside },
+  { id: "regex", q: "regex:^IMG_41[0-4]\\d\\.jpg$", finds: "Photos IMG_4100 to IMG_4149: 100 results.", shot: SHOTS.patternDark },
+];
+---
+<div data-query-tabs class="grid gap-6 lg:grid-cols-[17rem_1fr] lg:gap-10">
+  <div>
+    <h2 id="queries-title" class="text-lg font-semibold">Type what you remember</h2>
+    <p class="mt-1 text-sm text-muted-foreground">Four real searches from the app. Pick one to see its results.</p>
+    <div role="tablist" aria-labelledby="queries-title" aria-orientation="vertical" class="mt-4 flex flex-col border-t">
+      {queries.map((item, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`q-tab-${item.id}`}
+          aria-controls={`q-panel-${item.id}`}
+          aria-selected={i === 0 ? "true" : "false"}
+          tabindex={i === 0 ? 0 : -1}
+          class="group flex min-h-14 flex-col items-start gap-0.5 border-b px-3 py-2.5 text-left transition-colors hover:bg-accent aria-selected:bg-muted"
+        >
+          <code class="q break-all group-aria-selected:font-semibold group-aria-selected:q-caret">{item.q}</code>
+          <span class="text-sm text-muted-foreground">{item.finds}</span>
+        </button>
+      ))}
+    </div>
+  </div>
+  <div>
+    {queries.map((item, i) => (
+      <figure
+        role="tabpanel"
+        id={`q-panel-${item.id}`}
+        aria-labelledby={`q-tab-${item.id}`}
+        hidden={i !== 0}
+        tabindex="0"
+        class="rounded-md"
+      >
+        <div class="shot">
+          <Shot
+            src={item.shot.src}
+            alt={item.shot.alt}
+            priority={i === 0}
+            sizes="(min-width: 1152px) 830px, (min-width: 1024px) 70vw, 100vw"
+          />
+        </div>
+        <figcaption class="mt-3 text-sm text-muted-foreground">
+          <code class="q">{item.q}</code> in BitEverything 1.0.1 on Windows 11.
+        </figcaption>
+      </figure>
+    ))}
+  </div>
+</div>
+
+<script>
+  // Tabs pattern: click or arrow keys move the selection; Home and End jump to the ends.
+  document.querySelectorAll<HTMLElement>("[data-query-tabs]").forEach((root) => {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const select = (tab: HTMLButtonElement, focus: boolean) => {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        const panel = document.getElementById(t.getAttribute("aria-controls") ?? "");
+        if (panel) panel.hidden = !on;
+      }
+      if (focus) tab.focus();
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => select(tab, false));
+      tab.addEventListener("keydown", (e) => {
+        const keys: Record<string, number> = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 };
+        if (!(e.key in keys)) return;
+        e.preventDefault();
+        select(tabs[(keys[e.key] + tabs.length) % tabs.length], true);
+      });
+    });
+  });
+</script>

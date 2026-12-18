@@ -47,9 +47,10 @@ export function freeApp(screenshots: string[] = []): JsonLd {
     "@id": APP_ID,
     name: SITE_NAME,
     description:
-      "Free, open-source file-name search app for Windows, macOS and Linux. Results appear as you type across every drive; it reads the NTFS file table, works offline and has no account or telemetry.",
+      "Free, open-source file-name search app for Windows 10 and 11. Results appear as you type across every drive; it reads the NTFS file table, makes no internet connections and has no account or telemetry. macOS and Linux versions are in testing.",
     applicationCategory: "UtilitiesApplication",
-    operatingSystem: "Windows 10, Windows 11, macOS, Linux",
+    // Only the systems supported today; macOS and Linux are in testing (test builds only).
+    operatingSystem: "Windows 10, Windows 11",
     softwareVersion: APP_VERSION,
     url: SITE_URL + "/",
     downloadUrl: DOWNLOAD_URL,
@@ -71,6 +72,18 @@ export function freeApp(screenshots: string[] = []): JsonLd {
 }
 
 export function proApp(): JsonLd {
+  // Only tiers whose Buy button is live get an Offer. Until then the page shows "Coming soon",
+  // so nothing can be bought or pre-ordered, and no price or availability is claimed.
+  const offers = TIERS.filter((t) => checkoutReady(t.checkoutUrl)).map((t) => ({
+    "@type": "Offer",
+    name: `${SITE_NAME} Pro ${t.name}`,
+    description: `One-time payment. ${t.users} ${t.users === 1 ? "user" : "users"}, ${t.devices} devices.`,
+    price: t.price.toFixed(2),
+    priceCurrency: CURRENCY,
+    availability: "https://schema.org/InStock",
+    url: t.checkoutUrl,
+    seller: { "@id": ORG_ID },
+  }));
   return {
     "@type": ["SoftwareApplication", "Product"],
     "@id": PRO_ID,
@@ -81,17 +94,7 @@ export function proApp(): JsonLd {
     url: abs("/pro/"),
     brand: { "@type": "Brand", name: SITE_NAME },
     publisher: { "@id": ORG_ID },
-    offers: TIERS.map((t) => ({
-      "@type": "Offer",
-      name: `${SITE_NAME} Pro ${t.name}`,
-      description: `One-time payment. ${t.users} ${t.users === 1 ? "user" : "users"}, ${t.devices} devices.`,
-      price: t.price.toFixed(2),
-      priceCurrency: CURRENCY,
-      // InStock only once the tier's Buy button is live; until then the page shows "Coming soon".
-      availability: checkoutReady(t.checkoutUrl) ? "https://schema.org/InStock" : "https://schema.org/PreOrder",
-      url: checkoutReady(t.checkoutUrl) ? t.checkoutUrl : abs("/pricing/"),
-      seller: { "@id": ORG_ID },
-    })),
+    ...(offers.length > 0 ? { offers } : {}),
   };
 }
 

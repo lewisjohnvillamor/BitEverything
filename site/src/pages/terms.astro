@@ -1,6 +1,5 @@
 ---
 import Base from "@/layouts/Base.astro";
-import { Badge } from "@/components/ui/badge";
 import { ISSUES_URL, LICENSE_URL, PUBLISHER, TIERS } from "@/config";
 ---
 <Base
@@ -10,9 +9,9 @@ import { ISSUES_URL, LICENSE_URL, PUBLISHER, TIERS } from "@/config";
   crumbs={[{ name: "Terms", path: "/terms/" }]}
   ogType="article"
 >
-  <article class="prose-doc mx-auto max-w-6xl px-4 pt-8 sm:px-6 [&>*]:max-w-3xl">
-    <h1 class="text-4xl font-semibold tracking-tight sm:text-5xl">Terms and license</h1>
-    <p class="mt-5">These terms cover the free BitEverything app and the paid BitEverything Pro program, both published by {PUBLISHER}.</p>
+  <article class="prose-doc wrap pt-8 sm:pt-10 [&>*]:max-w-[42rem]">
+    <h1>Terms and license</h1>
+    <p class="mt-6">These terms cover the free BitEverything app and the paid BitEverything Pro program, both published by {PUBLISHER}.</p>
 
     <h2>BitEverything (free)</h2>
     <p>The BitEverything app and the <code>bite</code> command-line tool are open source under the <a href={LICENSE_URL}>MIT license</a>. You may use, copy, modify and distribute them under that license. No account or payment is needed.</p>
@@ -28,9 +27,9 @@ import { ISSUES_URL, LICENSE_URL, PUBLISHER, TIERS } from "@/config";
     <h2>Purchases</h2>
     <p>Pro is sold through Polar, which acts as merchant of record and handles payment, tax and invoices under its own terms. It may later also be sold through AppSumo, under that store's terms. A license refunded or charged back may be revoked, after which it stops activating.</p>
 
-    <h2 class="flex flex-wrap items-center gap-3">Refunds <Badge variant="outline" className="border-amber-500/60 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">Draft</Badge></h2>
-    <div class="rounded-lg border border-dashed border-amber-500/60 bg-amber-50/60 p-4 dark:bg-amber-950/20">
-      <p class="!my-0"><strong>Draft: refunds within 30 days on request.</strong> This refund policy is a draft awaiting confirmation by {PUBLISHER} and is not yet final. To ask about a refund, contact Polar's support from your receipt or open an issue.</p>
+    <h2>Refunds</h2>
+    <div class="rounded-md border border-dashed border-input px-4 py-3">
+      <p class="!my-0"><strong>Draft, not yet final: refunds within 30 days on request.</strong> This refund policy awaits confirmation by {PUBLISHER}. To ask about a refund, contact Polar's support from your receipt or open an issue.</p>
     </div>
 
     <h2>Warranty and liability</h2>

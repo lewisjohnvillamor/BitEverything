@@ -1,9 +1,0 @@
----
-interface Props { eyebrow?: string; title: string; id?: string; center?: boolean; as?: "h1" | "h2" }
-const { eyebrow, title, id, center = true, as: Tag = "h2" } = Astro.props;
----
-<div class:list={["max-w-2xl", center && "mx-auto text-center"]}>
-  {eyebrow && <p class="mb-3 text-sm font-semibold tracking-wide text-brand uppercase">{eyebrow}</p>}
-  <Tag id={id} class="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{title}</Tag>
-  {Astro.slots.has("default") && <p class="mt-4 text-lg text-muted-foreground text-pretty"><slot /></p>}
-</div>

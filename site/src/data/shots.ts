@@ -28,8 +28,8 @@ export const SHOTS = {
   },
   settings: {
     src: settings,
-    alt: "BitEverything settings: appearance, launch at sign-in, the Ctrl+Shift+Space global shortcut, keeping the index between launches, low-memory mode and hidden files.",
-    caption: "Settings, including low-memory mode",
+    alt: "BitEverything settings: appearance, launch at sign-in, the Ctrl+Shift+Space global shortcut, keeping the index between launches, the Use less memory option and hidden files.",
+    caption: "Settings, including the Use less memory option",
   },
 };
 

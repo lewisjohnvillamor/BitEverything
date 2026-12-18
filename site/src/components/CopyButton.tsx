@@ -1,6 +1,4 @@
 import { useState } from "react";
-import { Check, Copy } from "lucide-react";
-import { Button } from "@/components/ui/button";
 
 export default function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -25,9 +23,8 @@ export default function CopyButton({ text, label = "Copy" }: { text: string; lab
   }
 
   return (
-    <Button type="button" variant="outline" size="sm" onClick={copy} aria-label={`${label} to clipboard`}>
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    <button type="button" onClick={copy} className="btn-quiet shrink-0 self-start" aria-label={`${label} to clipboard`}>
       <span aria-live="polite">{copied ? "Copied" : label}</span>
-    </Button>
+    </button>
   );
 }

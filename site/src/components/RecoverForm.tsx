@@ -1,9 +1,5 @@
 import { useState } from "react";
-import { Loader2, MailCheck } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import Spinner from "./Spinner";
 
 export default function RecoverForm({ licensingUrl }: { licensingUrl: string }) {
   const [email, setEmail] = useState("");
@@ -45,36 +41,33 @@ export default function RecoverForm({ licensingUrl }: { licensingUrl: string }) 
 
   if (done) {
     return (
-      <Alert role="status">
-        <MailCheck aria-hidden="true" />
-        <AlertTitle>
-          <h2>Check your inbox</h2>
-        </AlertTitle>
-        <AlertDescription>
-          <p>
-            If that address bought BitEverything Pro, we have emailed its license key to it. It can take a few minutes;
-            check your spam folder too. Still nothing? Make sure you used the address from your Polar receipt.
-          </p>
-          <button
-            type="button"
-            className="mt-2 font-medium text-brand underline underline-offset-4"
-            onClick={() => {
-              setDone(false);
-              setEmail("");
-            }}
-          >
-            Try another address
-          </button>
-        </AlertDescription>
-      </Alert>
+      <div role="status">
+        <h2 className="text-xl font-semibold">Check your inbox</h2>
+        <p className="mt-2 text-muted-foreground">
+          If that address bought BitEverything Pro, we have emailed its license key to it. It can take a few minutes;
+          check your spam folder too. Still nothing? Make sure you used the address from your Polar receipt.
+        </p>
+        <button
+          type="button"
+          className="btn-quiet mt-4"
+          onClick={() => {
+            setDone(false);
+            setEmail("");
+          }}
+        >
+          Try another address
+        </button>
+      </div>
     );
   }
 
   return (
     <form onSubmit={submit} noValidate className="space-y-4">
       <div className="space-y-2">
-        <Label htmlFor="recover-email">Email used at checkout</Label>
-        <Input
+        <label htmlFor="recover-email" className="block font-semibold">
+          Email used at checkout
+        </label>
+        <input
           id="recover-email"
           name="email"
           type="email"
@@ -85,24 +78,24 @@ export default function RecoverForm({ licensingUrl }: { licensingUrl: string }) 
           onChange={(e) => setEmail(e.target.value)}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? "recover-error" : undefined}
-          placeholder="you@example.com"
-          className="h-11"
+          placeholder="email@example.com"
+          className="block min-h-11 w-full rounded-md border border-input bg-background px-3 text-base placeholder:text-muted-foreground aria-invalid:border-destructive aria-invalid:border-2"
         />
         {error && (
-          <p id="recover-error" className="text-sm text-destructive">
+          <p id="recover-error" className="text-destructive">
             {error}
           </p>
         )}
       </div>
       {failed && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-destructive">
           We could not reach the license service. Try again in a minute, or contact support from your Polar receipt.
         </p>
       )}
-      <Button type="submit" size="lg" disabled={sending} className="w-full sm:w-auto">
-        {sending && <Loader2 className="animate-spin" aria-hidden="true" />}
-        {sending ? "Sending…" : "Email my license"}
-      </Button>
+      <button type="submit" disabled={sending} className="btn-primary w-full disabled:opacity-70 sm:w-auto">
+        {sending && <Spinner className="text-current" />}
+        {sending ? "Sending" : "Email my license"}
+      </button>
     </form>
   );
 }

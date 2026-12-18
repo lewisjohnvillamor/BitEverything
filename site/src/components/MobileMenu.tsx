@@ -1,15 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Menu, X } from "lucide-react";
 
 interface Props {
   items: { href: string; label: string }[];
   current: string;
 }
 
+const isActive = (current: string, href: string) => current === href || (href !== "/" && current.startsWith(href));
+
 export default function MobileMenu({ items, current }: Props) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -19,42 +21,59 @@ export default function MobileMenu({ items, current }: Props) {
         button.current?.focus();
       }
     };
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!panel.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("click", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("click", onClick);
+    };
   }, [open]);
 
   return (
-    <div className="md:hidden">
+    <div className="lg:hidden">
       <button
         ref={button}
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        aria-label={open ? "Close menu" : "Open menu"}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex size-9 items-center justify-center rounded-md text-foreground hover:bg-accent"
+        className="inline-flex min-h-11 items-center gap-2 rounded-md border border-input px-3 text-[0.9375rem] font-medium text-foreground transition-colors hover:bg-accent"
       >
-        {open ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
+        <svg className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+          {open ? <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /> : <path d="M2 4h12M2 8h12M2 12h12" />}
+        </svg>
+        {open ? "Close" : "Menu"}
       </button>
       <nav
+        ref={panel}
         id={id}
-        aria-label="Mobile"
+        aria-label="Main"
         hidden={!open}
-        className="absolute inset-x-0 top-16 border-b bg-background px-4 pt-2 pb-4 shadow-lg"
+        className="absolute inset-x-0 top-full border-b bg-background"
       >
-        <ul className="flex flex-col">
-          {[...items, { href: "/download/", label: "Download free" }].map((item, i) => (
-            <li key={item.href + i}>
-              <a
-                href={item.href}
-                aria-current={current === item.href ? "page" : undefined}
-                className="block rounded-md px-3 py-3 text-base font-medium text-foreground hover:bg-accent aria-[current=page]:text-brand"
-                onClick={() => setOpen(false)}
-              >
-                {item.label}
-              </a>
-            </li>
-          ))}
+        <ul className="mx-auto flex max-w-6xl flex-col px-4 py-2 sm:px-6">
+          {[...items, { href: "/download/", label: "Download" }].map((item, i) => {
+            const active = i < items.length && isActive(current, item.href);
+            return (
+              <li key={item.href + i} className="border-b last:border-b-0">
+                <a
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={
+                    "flex min-h-12 items-center text-base " +
+                    (active ? "font-semibold underline decoration-2 underline-offset-[6px]" : "text-foreground hover:underline")
+                  }
+                  onClick={() => setOpen(false)}
+                >
+                  {item.label}
+                </a>
+              </li>
+            );
+          })}
         </ul>
       </nav>
     </div>

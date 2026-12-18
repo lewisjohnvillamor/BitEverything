@@ -3,8 +3,6 @@ import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import PricingPlans from "@/components/PricingPlans.tsx";
 import Faq from "@/components/Faq.astro";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Check, Minus } from "lucide-react";
 import { TIERS, PRO_INCLUDES, FREE_INCLUDES, checkoutReady } from "@/config";
 import { faqPage, proApp } from "@/lib/schema";
 import type { Faq as FaqItem } from "@/data/faq";
@@ -12,7 +10,7 @@ import type { Faq as FaqItem } from "@/data/faq";
 const tiers = TIERS.map((t) => ({ ...t, ready: checkoutReady(t.checkoutUrl) }));
 
 const rows: [string, boolean, boolean][] = [
-  ["Instant file-name search on every drive", true, true],
+  ["File-name search as you type on every drive", true, true],
   ["Filters, regex: and content: search", true, true],
   ["Quick search window and tray icon", true, true],
   ["bite command-line tool", true, true],
@@ -36,42 +34,41 @@ const faq: FaqItem[] = [
   crumbs={[{ name: "Pricing", path: "/pricing/" }]}
   jsonLd={[proApp(), faqPage(faq)]}
 >
-  <PageHeader title="Simple pricing. The app is free." eyebrow="Pricing" center>
-    Search your files for free, forever. Add Pro when you want AI assistants to find files for you: one payment, no subscription.
+  <PageHeader title="Pricing">
+    The search app is free. Pro, which lets AI assistants search your files, is one payment with no subscription.
   </PageHeader>
 
-  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+  <div class="wrap">
     <PricingPlans client:load tiers={tiers} proIncludes={PRO_INCLUDES} freeIncludes={FREE_INCLUDES} downloadHref="/download/" />
 
-    <section aria-labelledby="compare-plans" class="mx-auto mt-20 max-w-3xl">
-      <h2 id="compare-plans" class="text-center text-3xl font-semibold tracking-tight">Free and Pro side by side</h2>
-      <div class="mt-8 overflow-hidden rounded-xl border bg-card">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-muted/50 hover:bg-muted/50">
-              <TableHead scope="col" className="h-11 px-4 text-foreground">Feature</TableHead>
-              <TableHead scope="col" className="h-11 w-24 px-4 text-center text-foreground">Free</TableHead>
-              <TableHead scope="col" className="h-11 w-24 px-4 text-center text-foreground">Pro</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(([name, free, pro]) => (
-              <TableRow>
-                <TableHead scope="row" className="px-4 py-3 font-normal whitespace-normal text-foreground">{name}</TableHead>
-                {[free, pro].map((v) => (
-                  <TableCell className="px-4 py-3 text-center">
-                    {v ? <><Check className="mx-auto size-4 text-brand" aria-hidden="true" /><span class="sr-only">Included</span></>
-                       : <><Minus className="mx-auto size-4 text-muted-foreground" aria-hidden="true" /><span class="sr-only">Not included</span></>}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+    <section aria-labelledby="compare-plans" class="mt-20 border-t pt-10">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="compare-plans" class="text-2xl font-semibold tracking-tight">Free and Pro side by side</h2>
+        <div class="max-w-3xl">
+          <table class="w-full border-collapse text-left">
+            <thead>
+              <tr class="border-b-2 border-foreground/80">
+                <th scope="col" class="py-2.5 pr-4 font-semibold">Feature</th>
+                <th scope="col" class="w-16 py-2.5 pr-2 text-center font-semibold sm:w-24">Free</th>
+                <th scope="col" class="w-16 py-2.5 text-center font-semibold sm:w-24">Pro</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(([name, free, pro]) => (
+                <tr class="border-b">
+                  <th scope="row" class="py-3 pr-4 font-normal">{name}</th>
+                  {[free, pro].map((v) => (
+                    <td class="py-3 text-center">{v ? "Yes" : <span class="text-muted-foreground">No</span>}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="mt-5 text-muted-foreground">
+            Read <a class="link" href="/pro/">how Pro works</a>, the <a class="link" href="/terms/">license terms</a> and the <a class="link" href="/privacy/">privacy policy</a>. Lost your key? <a class="link" href="/recover/">Recover it by email</a>.
+          </p>
+        </div>
       </div>
-      <p class="mt-4 text-center text-sm text-muted-foreground">
-        See <a class="font-medium text-brand underline underline-offset-4" href="/pro/">how Pro works</a>, the <a class="font-medium text-brand underline underline-offset-4" href="/terms/">license terms</a> and the <a class="font-medium text-brand underline underline-offset-4" href="/privacy/">privacy policy</a>. Lost your key? <a class="font-medium text-brand underline underline-offset-4" href="/recover/">Recover it</a>.
-      </p>
     </section>
   </div>
 

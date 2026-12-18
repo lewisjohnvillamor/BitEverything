@@ -16,11 +16,11 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Which operating systems does it run on?",
-    a: "Windows 10 and 11 (installer or portable ZIP; a Microsoft Store package is coming soon), macOS on Intel and Apple silicon, and Linux.",
+    a: "Windows 10 and 11 today, as an installer or a portable ZIP; a Microsoft Store package is coming soon. macOS (Intel and Apple silicon) and Linux are in testing and will be supported later. Their builds exist only as test builds on GitHub for now.",
   },
   {
     q: "How does it index a whole drive so fast?",
-    a: "On Windows, started as administrator, it reads the NTFS file table directly for the first index of a whole drive, then follows the NTFS change journal so later launches are instant. Without administrator rights it walks the folders instead.",
+    a: "On Windows, started as administrator, it reads the NTFS file table directly for the first index of a whole drive, then follows the NTFS change journal so a relaunch does not rescan: on one measured Windows runner with 2.46 million files and folders, a relaunch had a complete index in 0.61 s. Without administrator rights it walks the folders instead.",
   },
   {
     q: "Does BitEverything send any data?",
@@ -32,11 +32,11 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "How is it different from voidtools Everything?",
-    a: `Both search file names instantly using the NTFS file table. On one measured Windows runner with 2.46 million files and folders, BitEverything finished its first full index in 7.1 s against 17.2 s for Everything 1.4.1.1032, used 128 MiB of private memory against 201 MiB, and answered searches in ${searchWords(SEARCH_RANGE.be)} against ${searchWords(SEARCH_RANGE.ev)}. BitEverything also runs on macOS and Linux.`,
+    a: `Both search file names from an index built from the NTFS file table. On one measured Windows runner with 2.46 million files and folders, BitEverything finished its first full index in 7.1 s against 17.2 s for Everything 1.4.1.1032, used 128 MiB of private memory against 201 MiB, and answered searches in ${searchWords(SEARCH_RANGE.be)} against ${searchWords(SEARCH_RANGE.ev)}. BitEverything also has macOS and Linux builds in testing.`,
   },
   {
     q: "What does it need from my PC?",
-    a: "Windows 10 or 11, macOS (Intel or Apple silicon) or a Linux desktop. Administrator rights are optional on Windows: they let the first index of a whole drive read the NTFS file table. For very large collections, low-memory mode keeps the index in a mapped file instead of memory.",
+    a: "Windows 10 or 11. (macOS and Linux are in testing.) Administrator rights are optional: they let the first index of a whole drive read the NTFS file table. For very large collections, low-memory mode (Use less memory in Settings) keeps the index in a mapped file instead of memory.",
   },
 ];
 

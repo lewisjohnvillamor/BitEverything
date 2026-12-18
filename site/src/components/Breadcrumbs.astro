@@ -3,14 +3,14 @@ interface Props { crumbs: { name: string; path: string }[] }
 const { crumbs } = Astro.props;
 const all = [{ name: "Home", path: "/" }, ...crumbs];
 ---
-<nav aria-label="Breadcrumb" class="mx-auto max-w-6xl px-4 pt-6 sm:px-6">
+<nav aria-label="Breadcrumb" class="wrap pt-4">
   <ol class="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
     {all.map((c, i) => (
       <li class="flex items-center gap-1.5">
-        {i > 0 && <span aria-hidden="true" class="text-muted-foreground/60">/</span>}
+        {i > 0 && <span aria-hidden="true">/</span>}
         {i === all.length - 1
           ? <span aria-current="page" class="text-foreground">{c.name}</span>
-          : <a href={c.path} class="hover:text-foreground hover:underline underline-offset-4">{c.name}</a>}
+          : <a href={c.path} class="inline-flex min-h-11 items-center underline-offset-4 hover:text-foreground hover:underline">{c.name}</a>}
       </li>
     ))}
   </ol>

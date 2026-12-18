@@ -63,7 +63,6 @@ export interface Tier {
   devices: number;
   blurb: string;
   checkoutUrl: string;
-  highlighted?: boolean;
 }
 
 /**
@@ -105,7 +104,6 @@ export const TIERS: Tier[] = [
     devices: 10,
     blurb: "For one person with many machines.",
     checkoutUrl: POLAR_CHECKOUT.professional,
-    highlighted: true,
   },
   {
     id: "team",

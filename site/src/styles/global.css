@@ -1,82 +1,67 @@
 @import "tailwindcss";
-@import "tw-animate-css";
 
 /* Dark mode follows the .dark class on <html>, which an inline script sets
    from the saved choice or prefers-color-scheme before first paint. */
 @custom-variant dark (&:is(.dark *));
 
-/* Inter, self-hosted (SIL Open Font License, /fonts/Inter-OFL.txt). */
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-420.ttf") format("truetype");
-  font-weight: 100 540;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-620.ttf") format("truetype");
-  font-weight: 541 900;
-  font-style: normal;
-  font-display: swap;
-}
-
+/* Palette from DESIGN.md: ink on paper, neutral greys, one accent (the app's own blue).
+   Every text pair is checked at WCAG AA or better; ratios are in anti-slop/delivery-001.md. */
 :root {
-  --radius: 0.75rem;
-  --background: oklch(0.99 0.003 250);
-  --foreground: oklch(0.2 0.03 260);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2 0.03 260);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.2 0.03 260);
-  /* #1456ea: white text on it passes WCAG AA. */
-  --primary: #1456ea;
+  --background: #ffffff;
+  --foreground: #14161a;
+  --muted: #f4f5f7;
+  --muted-foreground: #565b66; /* 6.81:1 on white, 6.24:1 on --muted */
+  --accent: #eceef2; /* hover surface for quiet buttons */
+  --accent-foreground: #14161a;
+  --border: #dfe2e7; /* decorative lines between sections and rows */
+  --input: #8a909b; /* control edges: 3.21:1 on white */
+  --primary: #1456ea; /* 5.92:1 with white text */
+  --primary-hover: #0f45c0;
   --primary-foreground: #ffffff;
-  --secondary: oklch(0.955 0.012 250);
-  --secondary-foreground: oklch(0.25 0.04 260);
-  --muted: oklch(0.96 0.008 250);
-  --muted-foreground: oklch(0.45 0.03 260);
-  --accent: oklch(0.95 0.02 250);
-  --accent-foreground: oklch(0.25 0.05 260);
-  --destructive: oklch(0.55 0.22 27);
-  --border: oklch(0.91 0.01 250);
-  --input: oklch(0.89 0.012 250);
-  --ring: #1887ff;
-  --brand-1: #51c5ff;
-  --brand-2: #1887ff;
-  --brand-3: #1456ea;
-  --brand-text: #1456ea;
+  --brand: #1456ea;
+  --ring: #1456ea;
+  --destructive: #b3261e; /* 6.54:1 on white */
+  --card: #ffffff;
+  --card-foreground: #14161a;
+  --popover: #ffffff;
+  --popover-foreground: #14161a;
+  --secondary: #f4f5f7;
+  --secondary-foreground: #14161a;
+  --shot-shadow: 0 1px 2px rgb(20 22 26 / 0.06), 0 12px 32px -12px rgb(20 22 26 / 0.22);
 }
 
 .dark {
-  --background: oklch(0.17 0.02 260);
-  --foreground: oklch(0.96 0.005 250);
-  --card: oklch(0.21 0.022 260);
-  --card-foreground: oklch(0.96 0.005 250);
-  --popover: oklch(0.21 0.022 260);
-  --popover-foreground: oklch(0.96 0.005 250);
-  --primary: #51c5ff;
-  --primary-foreground: #04203f;
-  --secondary: oklch(0.27 0.025 260);
-  --secondary-foreground: oklch(0.96 0.005 250);
-  --muted: oklch(0.25 0.02 260);
-  --muted-foreground: oklch(0.75 0.02 255);
-  --accent: oklch(0.28 0.03 258);
-  --accent-foreground: oklch(0.96 0.005 250);
-  --destructive: oklch(0.7 0.19 22);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: #51c5ff;
-  --brand-text: #6ccfff;
+  --background: #121417;
+  --foreground: #eceef2; /* 15.88:1 */
+  --muted: #1a1d22;
+  --muted-foreground: #a3a9b4; /* 7.81:1 on ink, 7.15:1 on --muted */
+  --accent: #23272e;
+  --accent-foreground: #eceef2;
+  --border: #2a2e35;
+  --input: #6b717c; /* 3.76:1 on ink */
+  --primary: #6aa8ff; /* 7.72:1 with the dark text below */
+  --primary-hover: #8dbcff;
+  --primary-foreground: #0b1220;
+  --brand: #6aa8ff; /* 7.61:1 on ink */
+  --ring: #6aa8ff;
+  --destructive: #ff8a80; /* 8.08:1 on ink */
+  --card: #121417;
+  --card-foreground: #eceef2;
+  --popover: #1a1d22;
+  --popover-foreground: #eceef2;
+  --secondary: #1a1d22;
+  --secondary-foreground: #eceef2;
+  --shot-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -12px rgb(0 0 0 / 0.7);
 }
 
 @theme inline {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  /* The app draws with the system font on each platform, so the site does too and downloads none. */
+  --font-sans: system-ui, "Segoe UI", -apple-system, "SF Pro Text", Cantarell, Ubuntu, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -84,6 +69,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -95,85 +81,185 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-brand-1: var(--brand-1);
-  --color-brand-2: var(--brand-2);
-  --color-brand-3: var(--brand-3);
-  --color-brand: var(--brand-text);
+  --color-brand: var(--brand);
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
+  /* Body text is 16px on phones and 17px from tablet width up; rem sizes follow. */
   html {
     color-scheme: light;
     scroll-padding-top: 5rem;
+    font-size: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+  @media (min-width: 768px) {
+    html {
+      font-size: 106.25%;
+    }
   }
   html.dark {
     color-scheme: dark;
   }
   body {
-    @apply bg-background text-foreground antialiased;
-    font-feature-settings: "cv11", "ss01";
+    @apply bg-background font-sans text-foreground antialiased;
+    line-height: 1.6;
+  }
+  /* Grid items may shrink below their content (long code lines scroll inside their own box instead). */
+  :where(.grid) > * {
+    min-width: 0;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--brand) 28%, transparent);
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    line-height: 1.2;
+  }
+  p {
+    text-wrap: pretty;
   }
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* One place for pointer affordances (antislop R-39). */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select,
+  label[for],
+  [role="tab"],
+  [role="radio"],
+  input[type="checkbox"],
+  input[type="radio"] {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
   code,
-  kbd {
+  kbd,
+  pre {
     @apply font-mono;
+  }
+  /* Hover and focus are the only motion on the site (MOTION 1). */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
 @layer components {
-  .text-gradient {
-    background: linear-gradient(100deg, var(--brand-2), var(--brand-3) 70%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
+  /* Reading column and wide column. */
+  .wrap {
+    @apply mx-auto w-full max-w-6xl px-4 sm:px-6;
   }
-  .dark .text-gradient {
-    background: linear-gradient(100deg, #8fdcff, var(--brand-1) 45%, #3aa2ff);
-    -webkit-background-clip: text;
-    background-clip: text;
+
+
+
+  /* The query motif: a real query, in monospace, with the app's caret in the accent colour. */
+  .q {
+    @apply font-mono text-[0.9375em] text-foreground;
   }
-  .hero-glow {
-    background:
-      radial-gradient(60% 50% at 70% 0%, color-mix(in oklab, var(--brand-1) 22%, transparent), transparent 70%),
-      radial-gradient(40% 40% at 10% 10%, color-mix(in oklab, var(--brand-2) 12%, transparent), transparent 70%);
+
+  /* Real screenshots stand for a window on a desktop: the only element with a shadow. */
+  .shot {
+    @apply overflow-hidden rounded-md border border-border bg-background;
+    box-shadow: var(--shot-shadow);
   }
+  .shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+
   .prose-doc {
-    @apply text-base leading-7 text-foreground;
+    @apply leading-7 text-foreground;
+  }
+  .prose-doc h1 {
+    @apply text-[2.25rem] font-semibold tracking-tight sm:text-5xl;
   }
   .prose-doc h2 {
-    @apply mt-10 mb-3 text-2xl font-semibold tracking-tight;
+    @apply mt-12 mb-3 text-2xl font-semibold tracking-tight;
   }
   .prose-doc h3 {
     @apply mt-6 mb-2 text-lg font-semibold;
   }
   .prose-doc p {
-    @apply my-3 text-muted-foreground;
+    @apply my-3;
   }
   .prose-doc ul {
-    @apply my-3 list-disc space-y-1.5 pl-6 text-muted-foreground;
+    @apply my-3 list-disc space-y-1.5 pl-6;
   }
   .prose-doc ol {
-    @apply my-3 list-decimal space-y-1.5 pl-6 text-muted-foreground;
+    @apply my-3 list-decimal space-y-1.5 pl-6;
   }
   .prose-doc strong {
-    @apply font-semibold text-foreground;
+    @apply font-semibold;
   }
   .prose-doc a {
-    @apply font-medium text-brand underline underline-offset-4;
+    @apply link;
   }
   .prose-doc :not(pre) > code {
-    @apply rounded bg-muted px-1.5 py-0.5 text-[0.9em] text-foreground;
+    @apply rounded-sm bg-muted px-1.5 py-0.5 text-[0.9em];
   }
   .prose-doc pre {
-    @apply my-4 overflow-x-auto rounded-lg border bg-muted p-4 text-sm leading-6;
+    @apply code-block my-4;
   }
+
   .kbd {
-    @apply inline-flex min-w-6 items-center justify-center rounded border bg-muted px-1.5 py-0.5 font-sans text-xs font-medium text-foreground shadow-xs;
+    @apply inline-flex min-w-7 items-center justify-center rounded-sm border border-input bg-background px-1.5 py-0.5 font-sans text-xs font-medium text-foreground;
+  }
+}
+
+/* Buttons: 44px tall, 6px radius. Hover darkens, press sinks by an inset line, disabled is dashed. */
+@utility btn {
+  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-5 text-[0.9375rem] py-2 text-center font-semibold no-underline transition-colors;
+}
+
+@utility btn-primary {
+  @apply btn bg-primary text-primary-foreground hover:bg-primary-hover active:shadow-[inset_0_2px_0_rgb(0_0_0/0.25)];
+}
+
+@utility btn-quiet {
+  @apply btn border-input text-foreground hover:bg-accent active:shadow-[inset_0_2px_0_rgb(0_0_0/0.12)];
+}
+
+@utility btn-disabled {
+  @apply btn border-dashed border-input bg-transparent font-medium text-muted-foreground;
+}
+
+/* Inline links: the accent colour plus an underline, so colour is never the only cue. */
+@utility link {
+  @apply font-medium text-brand underline decoration-1 underline-offset-4 hover:decoration-2;
+}
+
+@utility code-block {
+  @apply overflow-x-auto rounded-md border bg-muted px-4 py-3 text-sm leading-7;
+}
+
+/* The app's text caret, in the accent colour, after a query that is "being typed". Static: no blink. */
+@utility q-caret {
+  &::after {
+    content: "";
+    display: inline-block;
+    width: 2px;
+    height: 1.15em;
+    margin-left: 2px;
+    vertical-align: -0.2em;
+    background: var(--brand);
   }
 }

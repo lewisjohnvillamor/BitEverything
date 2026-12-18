@@ -1,6 +1,8 @@
 # BitEverything
 
-Find any file on your computer by the part of its name you remember. Results appear as you type, across every drive you choose. Free, open source (MIT), and it never connects to the network.
+Find any file on your computer by the part of its name you remember. Results appear as you type, across every drive you choose. It is free and open source (MIT), and it makes no internet connections.
+
+BitEverything runs on Windows 10 and 11 today. macOS and Linux versions are in testing and will be supported later.
 
 ![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
 
@@ -10,30 +12,30 @@ Published by Lewis Software Solutions. Written in Rust with [egui](https://githu
 
 ## Download
 
-No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your platform under **Artifacts**. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your platform under **Artifacts**. Windows 10 and 11 are supported. The macOS and Linux builds are in testing: they exist only as these CI artifacts, and full support comes later. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
 
 | Platform | Package | How to run |
 | --- | --- | --- |
 | Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
 | Windows, Microsoft Store | Store package | Coming soon. |
-| macOS (Intel and Apple silicon) | Disk image or ZIP | Open the disk image, or unzip, and move BitEverything to Applications. |
-| Linux (x64) | Debian package or tarball | `sudo apt install ./BitEverything-<version>-amd64.deb`, or extract the tarball and run `bin/biteverything`. |
+| macOS (Intel and Apple silicon), in testing | Disk image or ZIP | Open the disk image, or unzip, and move BitEverything to Applications. |
+| Linux (x64), in testing | Debian package or tarball | `sudo apt install ./BitEverything-<version>-amd64.deb`, or extract the tarball and run `bin/biteverything`. |
 
 The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**. The Mac app has an ad hoc signature without Apple notarization, so macOS may also ask before the first launch. You can always [build from source](#build-from-source).
 
 ## Features
 
-- **Results as you type** across every drive and folder you add. Add whole drives with one click in Settings.
-- **Fast first index on Windows.** Started as administrator, it reads each NTFS volume's file table directly. Without administrator rights it walks the folders instead.
-- **Fast restarts.** The index is saved between launches and brought up to date from the NTFS change journal (with or without administrator rights), or elsewhere by checking which folders changed (0.61 s to a complete index across 2.46 million entries in the head-to-head).
-- **Filters:** `ext:` `size:` `date:` `path:`, `-word` to exclude and `"exact phrase"`.
-- **Patterns** with `regex:`, using BitEverything's own regular-expression engine.
-- **Search inside files** with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
-- **Low-memory mode** for very large indexes: the index lives in a mapped file instead of the app's own memory.
-- **Quick search window** from any app with **Ctrl + Shift + Space** on Windows, macOS and X11 (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor), and a tray icon on Windows.
-- **Windows 11 look:** Segoe UI, the system accent colour, light and dark themes. The footer shows the app's own memory and CPU use.
-- **`bite` command-line tool** that searches the same index from a terminal or script.
-- **No account, no telemetry, no network connections.**
+- Results as you type across every drive and folder you add. Settings adds a whole drive with one click.
+- On Windows, started as administrator, it reads each NTFS volume's file table directly for the first index. Without administrator rights it walks the folders instead.
+- The index is saved between launches. On NTFS it catches up from the change journal (with or without administrator rights); elsewhere it checks which folders changed. In the head-to-head, a relaunch reached a complete index of 2.46 million entries in 0.61 s.
+- Filters `ext:` `size:` `date:` `path:`, `-word` to exclude and `"exact phrase"`.
+- Name patterns with `regex:`, using BitEverything's own regular-expression engine.
+- Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
+- Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
+- A quick search window from any app with Ctrl + Shift + Space on Windows, and in the macOS and X11 test builds (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
+- A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.
+- The `bite` command-line tool searches the same index from a terminal or script.
+- No account, no telemetry, no internet connections.
 
 | Search | Filters, dark theme | Settings |
 | --- | --- | --- |
@@ -63,7 +65,7 @@ Measured against voidtools Everything 1.4.1.1032 on fresh GitHub-hosted Windows 
 
 BitEverything was measured as its headless probe, without a window; Everything ran with its window and tray icon. The desktop app adds its interface on top of the probe's memory.
 
-**At scale:** with 179 million entries the index takes 9.8 GB of memory in normal mode. In low-memory mode the app holds 45 MB of its own, and a relaunch from the kept map is searchable after 1.8 s (8.3 s with the system file cache emptied first), against 78 s for loading the index into memory. Details: [docs/startup.md](docs/startup.md).
+With 179 million entries the index takes 9.8 GB of memory in normal mode. In low-memory mode the app holds 45 MB of its own, and a relaunch from the kept map is searchable after 1.8 s (8.3 s with the system file cache emptied first), against 78 s for loading the index into memory. Details: [docs/startup.md](docs/startup.md).
 
 ## Search syntax
 
@@ -84,7 +86,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl + Shift + Space | Quick search from any app (Windows, macOS and X11) |
+| Ctrl + Shift + Space | Quick search from any app (Windows; macOS and X11 in testing) |
 | Enter / Shift + Enter | Open / show in folder |
 | Space or F3 | Preview |
 | Ctrl/Cmd + Shift + C | Copy the full path |
@@ -94,7 +96,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 ## Privacy
 
-BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for or a search with a `content:` term. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no network connections. Full policy: [docs/privacy.md](docs/privacy.md).
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for or a search with a `content:` term. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
 
 ## BitEverything Pro
 

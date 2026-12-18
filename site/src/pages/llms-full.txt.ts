@@ -29,13 +29,13 @@ const bullets = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
 export const GET: APIRoute = () => {
   const sections = [
     "# BitEverything: full facts",
-    `> Free, open-source (MIT) file-name search app for Windows, macOS and Linux, by ${PUBLISHER}. Website: ${SITE_URL}/ · Source: ${GITHUB_URL} · Current version: ${APP_VERSION}.`,
+    `> Free, open-source (MIT) file-name search app for Windows 10 and 11 (macOS and Linux in testing), by ${PUBLISHER}. Website: ${SITE_URL}/ · Source: ${GITHUB_URL} · Current version: ${APP_VERSION}.`,
     "## What it is",
     "BitEverything finds files and folders by the part of a name you remember. Results appear as you type, across every drive. It is written in Rust with the egui interface library.",
     bullets([
       `Publisher: ${PUBLISHER}`,
       "License: MIT (the app and the bite command-line tool)",
-      "Platforms: Windows 10 and 11 (installer .exe, portable .zip, Microsoft Store package coming soon), macOS (Intel and Apple silicon), Linux",
+      "Platforms: Windows 10 and 11 are supported today (installer .exe, portable .zip, Microsoft Store package coming soon). macOS (Intel and Apple silicon) and Linux are in testing and will be supported later; their builds exist only as test builds (Desktop builds workflow artifacts on GitHub)",
       DOWNLOADS_FROM_RELEASE
         ? `Downloads: ${DOWNLOAD_URL}`
         : `Downloads: no GitHub release yet; builds for every platform are artifacts of the Desktop builds workflow (GitHub sign-in needed): ${DOWNLOAD_URL}`,
@@ -44,14 +44,14 @@ export const GET: APIRoute = () => {
     bullets([
       "Results as you type across every drive",
       "Reads the NTFS file table for the first index of whole drives (needs administrator rights; without them it walks folders)",
-      "Follows the NTFS change journal so restarts are instant; the index is saved between launches",
+      "Follows the NTFS change journal so a relaunch does not rescan; the index is saved between launches",
       'Filters: ext: size: date: path: -word "exact phrase"',
       "regex: patterns, with its own regex engine",
       "content: search inside files (UTF-8 and UTF-16, accented letters in any case, regular files under 64 MiB, read only on request)",
-      "Low-memory mode: the index lives in a mapped file",
-      "Quick search window with the global shortcut Ctrl+Shift+Space on Windows, macOS and X11 (on Wayland, bind biteverything --quick), and a tray icon on Windows",
+      "Low-memory mode (Use less memory in Settings): the index lives in a mapped file",
+      "Quick search window with the global shortcut Ctrl+Shift+Space on Windows (and in the macOS and X11 test builds; on Wayland, bind biteverything --quick), and a tray icon on Windows",
       "Light and dark themes; Windows 11 look with Segoe UI and the accent colour; the footer shows the app's own memory and CPU use",
-      "No account, no telemetry, no internet connections",
+      "No account, no telemetry, no internet connections; it listens only on 127.0.0.1, for the bite tool and Pro",
       "bite command-line tool",
     ]),
     "## Measured performance",

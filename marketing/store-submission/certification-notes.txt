@@ -1,4 +1,4 @@
-BitEverything is a free desktop file search app (Win32, full trust). No account, sign-in or network service is needed, and the app makes no network connections; the only socket is on loopback (127.0.0.1), where the bite command line asks the running app's index, guarded by a per-user secret. There are no purchases inside the app. BitEverything Pro, a separate product sold outside the Store, is not included, linked or unlocked in this package.
+BitEverything is a free desktop file search app (Win32, full trust). No account, sign-in or online service is needed, and the app makes no internet connections. It listens only on loopback (127.0.0.1), where the bite command line asks the running app's index, guarded by a per-user secret. There are no purchases inside the app. BitEverything Pro, a separate product sold outside the Store, is not included, linked or unlocked in this package.
 
 To test:
 1. Start BitEverything from Start. It begins indexing the user's home folder, the default location; the counter in the status bar shows progress. Running without administrator rights, it walks the folders, so a full drive can take a while the first time.

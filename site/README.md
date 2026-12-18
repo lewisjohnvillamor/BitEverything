@@ -102,10 +102,10 @@ The measured numbers come from `docs/headtohead.md` and live in `src/data/facts.
 ```
 site/
   astro.config.mjs        Astro, React, Tailwind, sitemap, _headers origin rewrite
-  public/                 _headers, favicons, web manifest, Inter font (OFL)
+  public/                 _headers, favicons, web manifest, tour video
   scripts/generate-icons.mjs   regenerates the PNG favicons from ../assets/icon.svg
   src/config.ts           all settings
-  src/components/ui/      shadcn/ui components
+  src/components/ui/      shadcn/ui toggle group (the Free/Pro switch on /pricing/)
   src/components/         layout pieces and the React islands
   src/data/               facts, FAQ and screenshot metadata
   src/layouts/Base.astro  <head>, SEO tags, JSON-LD, header and footer

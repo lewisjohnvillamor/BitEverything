@@ -1,19 +1,21 @@
 ---
 import type { Faq } from "@/data/faq";
 interface Props { items: Faq[]; heading?: string; id?: string }
-const { items, heading = "Frequently asked questions", id = "faq" } = Astro.props;
+const { items, heading = "Questions and answers", id = "faq" } = Astro.props;
 ---
-<section aria-labelledby={`${id}-title`} class="mx-auto max-w-3xl px-4 sm:px-6">
-  <h2 id={`${id}-title`} class="text-center text-3xl font-semibold tracking-tight sm:text-4xl">{heading}</h2>
-  <div class="mt-10 divide-y rounded-xl border bg-card">
-    {items.map((f, i) => (
-      <details class="group px-5" open={i === 0}>
-        <summary class="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-left font-medium [&::-webkit-details-marker]:hidden">
-          <h3 class="text-base font-medium">{f.q}</h3>
-          <svg class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </summary>
-        <p class="pb-5 text-muted-foreground leading-7">{f.a}</p>
-      </details>
-    ))}
+<section aria-labelledby={`${id}-title`} class="wrap">
+  <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+    <h2 id={`${id}-title`} class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">{heading}</h2>
+    <div class="max-w-3xl border-t">
+      {items.map((f) => (
+        <details class="group border-b">
+          <summary class="flex min-h-12 list-none items-center justify-between gap-4 py-3 text-left hover:underline hover:underline-offset-4 [&::-webkit-details-marker]:hidden">
+            <h3 class="text-base font-semibold">{f.q}</h3>
+            <span class="shrink-0 font-mono text-lg leading-none text-muted-foreground" aria-hidden="true"><span class="group-open:hidden">+</span><span class="hidden group-open:inline">−</span></span>
+          </summary>
+          <p class="max-w-[40rem] pb-5 text-muted-foreground">{f.a}</p>
+        </details>
+      ))}
+    </div>
   </div>
 </section>

@@ -1,243 +1,184 @@
 ---
 import Base from "@/layouts/Base.astro";
-import Shot from "@/components/Shot.astro";
 import Faq from "@/components/Faq.astro";
-import SectionHeading from "@/components/SectionHeading.astro";
 import BenchTable from "@/components/BenchTable.astro";
-import CtaBand from "@/components/CtaBand.astro";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  ArrowRight, Bot, Cpu, Database, FileSearch, Filter, HardDrive, Keyboard, MemoryStick,
-  MonitorSmartphone, Regex, ShieldCheck, Terminal, Zap,
-} from "lucide-react";
+import QueryTabs from "@/components/QueryTabs.astro";
 import { HOME_FAQ } from "@/data/faq";
-import { SHOTS, screenshotUrls } from "@/data/shots";
-import { FOLDER, VOLUMES, BENCH_RUNNER, SEARCH_RANGE, searchDash } from "@/data/facts";
-import { APP_VERSION, HEADTOHEAD_URL, SITE_URL } from "@/config";
+import { screenshotUrls } from "@/data/shots";
+import { VOLUMES, BENCH_RUNNER, BENCH_VERSION } from "@/data/facts";
+import { APP_VERSION, BUILDS_URL, HEADTOHEAD_URL, SITE_URL, TIERS } from "@/config";
 import { faqPage, freeApp, tourVideo } from "@/lib/schema";
 
 const screenshots = await screenshotUrls(SITE_URL);
 
-const features = [
-  { icon: Zap, title: "Results as you type", text: "Every keystroke searches every indexed drive at once. Exact and prefix matches come first, then recently modified files." },
-  { icon: HardDrive, title: "Reads the NTFS file table", text: "As administrator, the first index of a whole drive reads the file table directly. Without those rights it walks the folders instead." },
-  { icon: Database, title: "Instant restarts", text: "The index is saved, and the NTFS change journal tells it what changed while it was closed, so the next launch is searchable at once." },
-  { icon: Filter, title: "Filters that read like words", text: "ext: size: date: path:, -word to exclude and \"exact phrase\" to match. Combine them freely." },
-  { icon: Regex, title: "regex: patterns", text: "Match names with regular expressions, run by BitEverything's own engine." },
-  { icon: FileSearch, title: "Search inside files", text: "content: looks inside UTF-8 and UTF-16 text, accents in any case, in regular files under 64 MiB. Only when you ask." },
-  { icon: MemoryStick, title: "Low-memory mode", text: "Keeps the index in a mapped file instead of memory: 179 million entries in 45 MB of the app's own memory." },
-  { icon: Keyboard, title: "Quick search anywhere", text: "Ctrl+Shift+Space opens a small search window over any app (Windows, macOS and X11; on Wayland, bind biteverything --quick in your compositor). A tray icon on Windows keeps it ready." },
-  { icon: MonitorSmartphone, title: "Looks at home on Windows 11", text: "Segoe UI, your accent colour, light and dark. The footer shows the app's own memory and CPU use." },
-  { icon: ShieldCheck, title: "Private by design", text: "No account, no telemetry, no internet connections. Your index never leaves your computer." },
-  { icon: Terminal, title: "bite on the command line", text: "Search the same index from a terminal or a script: bite invoice ext:pdf." },
-  { icon: Cpu, title: "Rust, open source", text: "MIT licensed, built with Rust and egui. Read the code or build it yourself." },
-];
-
-const steps = [
-  { n: "1", title: "Install and pick your drives", text: "Run the installer or the portable ZIP. Add whole drives with one click; start as administrator for the fastest first index." },
-  { n: "2", title: "Type part of a name", text: "Results update with every key. Narrow them with ext:, size:, date: or path:, or search inside files with content:." },
-  { n: "3", title: "Open it", text: "Enter opens the file, Shift+Enter shows its folder. Later launches start from the saved index and catch up from the change journal." },
+// Grouped by what a person does with the app, as a plain list: no icons, no cards.
+const groups: { title: string; items: { term: string; text: string; code?: string }[] }[] = [
+  {
+    title: "Indexing",
+    items: [
+      { term: "Reads the NTFS file table", text: "Started as administrator, the first index of a whole drive reads the file table directly. Without those rights it walks the folders instead." },
+      { term: "Starts where it left off", text: "The index is saved. On NTFS the change journal tells it what changed while the app was closed, so the next launch is searchable at once." },
+      { term: "Low-memory mode", text: "Use less memory in Settings keeps the index in a mapped file instead of the app's memory: 179 million entries with 45 MB of the app's own memory." },
+    ],
+  },
+  {
+    title: "Searching",
+    items: [
+      { term: "Results with every keystroke", text: "Each key searches every indexed drive. Exact and prefix matches come first, then recently modified files." },
+      { term: "Filters that read like words", text: "ext: size: date: path:, -word to leave a word out and \"exact phrase\" to match one. Combine them in any order." },
+      { term: "regex: patterns", text: "Match names with regular expressions, run by BitEverything's own engine." },
+      { term: "Search inside files", text: "content: reads UTF-8 and UTF-16 text in regular files under 64 MiB, matching accented letters in any case, and only when your search includes it." },
+    ],
+  },
+  {
+    title: "Every day",
+    items: [
+      { term: "Quick search window", text: "On Windows, Ctrl+Shift+Space opens a small search window over any app, and a tray icon keeps it ready." },
+      { term: "bite on the command line", text: "Search the same index from a terminal or a script:", code: "bite invoice ext:pdf" },
+      { term: "Fits Windows 11", text: "Segoe UI, your accent colour, light and dark. The footer shows the app's own memory and CPU use." },
+    ],
+  },
+  {
+    title: "Privacy and source",
+    items: [
+      { term: "Nothing leaves your computer", text: "No account, no telemetry, no internet connections. It listens only on 127.0.0.1, so the bite tool and Pro can search its index." },
+      { term: "Open source", text: "MIT licensed, written in Rust with egui. Read the code or build it yourself." },
+    ],
+  },
 ];
 ---
 
 <Base
-  title="BitEverything: free, instant file search for Windows, macOS and Linux"
-  description="Find any file by name as you type. BitEverything indexes every drive from the NTFS file table, searches in milliseconds, works offline and is free and open source (MIT)."
+  title="BitEverything: free file search that shows results as you type"
+  description="Free, open-source (MIT) file search for Windows 10 and 11. Find any file by the part of its name you remember, with results as you type, all offline."
   path="/"
   jsonLd={[freeApp(screenshots), tourVideo(), faqPage(HOME_FAQ)]}
 >
-  <!-- Hero -->
-  <section class="hero-glow relative overflow-hidden">
-    <div class="mx-auto grid max-w-6xl gap-12 px-4 pt-14 pb-10 sm:px-6 lg:grid-cols-[1fr_1.25fr] lg:items-center lg:pt-20">
-      <div>
-        <Badge variant="secondary" className="mb-5 gap-1.5 rounded-full px-3 py-1 text-xs">
-          Free and open source · version {APP_VERSION}
-        </Badge>
-        <h1 class="text-4xl font-semibold tracking-tight text-balance sm:text-5xl lg:text-[3.4rem] lg:leading-[1.05]">
-          Find any file. <span class="text-gradient">As you type.</span>
-        </h1>
-        <p class="mt-5 max-w-xl text-lg text-muted-foreground text-pretty">
-          BitEverything searches every drive on your computer by the part of a name you remember. It indexes whole drives from the NTFS file table, answers in milliseconds and never connects to the internet.
-        </p>
-        <div class="mt-8 flex flex-col gap-3 sm:flex-row">
-          <a href="/download/" class="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-primary px-6 font-semibold text-primary-foreground shadow-sm transition hover:bg-primary/90">
-            Download free <ArrowRight className="size-4" aria-hidden="true" />
-          </a>
-          <a href="/pro/" class="inline-flex h-11 items-center justify-center gap-2 rounded-md border bg-background px-6 font-semibold transition hover:bg-accent">
-            <Bot className="size-4" aria-hidden="true" /> Pro for AI assistants
-          </a>
-        </div>
-        <p class="mt-5 text-sm text-muted-foreground">Windows 10 and 11 · macOS (Intel and Apple silicon) · Linux · MIT license</p>
-      </div>
-      <figure class="relative">
-        <div class="overflow-hidden rounded-xl border bg-card shadow-2xl shadow-[#1456ea]/15 ring-1 ring-black/5">
-          <Shot src={SHOTS.search.src} alt={SHOTS.search.alt} priority class="h-auto w-full dark:hidden" sizes="(min-width: 1024px) 620px, 100vw" />
-          <Shot src={SHOTS.filtersDark.src} alt={SHOTS.filtersDark.alt} class="hidden h-auto w-full dark:block" sizes="(min-width: 1024px) 620px, 100vw" />
-        </div>
-        <figcaption class="mt-3 text-center text-sm text-muted-foreground">BitEverything 1.0.1 on Windows 11.</figcaption>
-      </figure>
+  <section aria-labelledby="hero-title" class="wrap pt-10 sm:pt-16">
+    <h1 id="hero-title" class="max-w-3xl text-[2.375rem] font-semibold tracking-tight sm:text-[3.25rem] sm:leading-[1.08]">
+      Find a file by the part of its name you remember
+    </h1>
+    <p class="mt-5 max-w-[38rem] text-lg text-muted-foreground sm:text-xl">
+      BitEverything searches every drive on your computer as you type. It indexes whole drives from the NTFS file table, answers in milliseconds and makes no internet connections.
+    </p>
+    <div class="mt-8 flex flex-col gap-3 sm:flex-row">
+      <a href="/download/" class="btn-primary">Download for Windows</a>
+      <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
     </div>
-
-    <!-- Key numbers -->
-    <div class="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
-      <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border lg:grid-cols-4">
-        <div class="bg-card p-5">
-          <dt class="text-sm text-muted-foreground">First index, 2.46 million entries</dt>
-          <dd class="mt-1 text-2xl font-semibold tabular-nums">7.1 s<span class="mt-0.5 block text-sm font-normal text-muted-foreground">vs 17.2 s for Everything</span></dd>
-        </div>
-        <div class="bg-card p-5">
-          <dt class="text-sm text-muted-foreground">Typical search time</dt>
-          <dd class="mt-1 text-2xl font-semibold tabular-nums">{searchDash(SEARCH_RANGE.be)}<span class="mt-0.5 block text-sm font-normal text-muted-foreground">vs {searchDash(SEARCH_RANGE.ev)} for Everything</span></dd>
-        </div>
-        <div class="bg-card p-5">
-          <dt class="text-sm text-muted-foreground">Private memory once indexed</dt>
-          <dd class="mt-1 text-2xl font-semibold tabular-nums">128 MiB<span class="mt-0.5 block text-sm font-normal text-muted-foreground">vs 201 MiB for Everything</span></dd>
-        </div>
-        <div class="bg-card p-5">
-          <dt class="text-sm text-muted-foreground">Internet connections</dt>
-          <dd class="mt-1 text-2xl font-semibold tabular-nums">None</dd>
-        </div>
-      </dl>
-      <p class="mt-3 text-sm text-muted-foreground">
-        Compared with Everything 1.4.1.1032 on {BENCH_RUNNER}, both as administrator on a warmed disk.{" "}
-        <a href="/compare/everything/" class="font-medium text-brand underline underline-offset-4">See the full comparison</a>.
-      </p>
-    </div>
-  </section>
-
-  <!-- Features -->
-  <section aria-labelledby="features-title" class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
-    <SectionHeading id="features-title" eyebrow="Features" title="Everything you need to find a file, nothing you don't">
-      One small app with a fast index, precise filters and a quick search window. No account and no background services phoning home.
-    </SectionHeading>
-    <ul class="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {features.map((f) => (
-        <li>
-          <Card className="h-full gap-3 py-5 shadow-none">
-            <CardHeader className="px-5">
-              <span class="mb-2 inline-flex size-10 items-center justify-center rounded-lg bg-primary/10 text-brand" aria-hidden="true">
-                <f.icon className="size-5" />
-              </span>
-              <CardTitle className="text-base"><h3>{f.title}</h3></CardTitle>
-            </CardHeader>
-            <CardContent className="px-5">
-              <CardDescription className="leading-6">{f.text}</CardDescription>
-            </CardContent>
-          </Card>
-        </li>
-      ))}
-    </ul>
-  </section>
-
-  <!-- Screenshots -->
-  <section aria-labelledby="tour-title" class="bg-muted/40 py-16">
-    <div class="mx-auto max-w-6xl px-4 sm:px-6">
-      <SectionHeading id="tour-title" eyebrow="A quick tour" title="See it work in under a minute">
-        Recorded from the real app on Windows 11: typing, filters, search inside files, patterns, a location, Settings and the measured speed.
-      </SectionHeading>
-      <figure class="mx-auto mt-12 max-w-5xl">
-        <div class="overflow-hidden rounded-xl border bg-card shadow-sm">
-          <video
-            data-tour
-            class="block h-auto w-full"
-            width="1280"
-            height="720"
-            controls
-            muted
-            loop
-            playsinline
-            preload="metadata"
-            poster="/video/tour-poster.jpg"
-            aria-describedby="tour-caption"
-          >
-            <source src="/video/tour-720.webm" type="video/webm" />
-            <source src="/video/tour-720.mp4" type="video/mp4" />
-            <a href="/video/tour-720.mp4">Download the tour video (MP4, 2.1 MB)</a>
-          </video>
-        </div>
-        <figcaption id="tour-caption" class="mt-3 text-center text-sm text-muted-foreground">
-          With music; it starts muted, unmute to listen. Type part of a name, narrow with <code>ext:pdf</code>, search inside files with <code>content:</code>, match
-          patterns with <code>regex:</code>, browse one location, open Settings, then see the measured speed.
-        </figcaption>
-      </figure>
-      <script is:inline>
-        // Play the tour once it is in view, unless the visitor asks for less motion.
-        (() => {
-          const video = document.querySelector("video[data-tour]");
-          if (!video || matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) return;
-          new IntersectionObserver(([entry]) => {
-            if (entry.isIntersecting) video.play().catch(() => {});
-            else video.pause();
-          }, { threshold: 0.4 }).observe(video);
-        })();
-      </script>
-      <h3 class="mt-16 text-center text-xl font-semibold">Real screenshots from Windows 11</h3>
-      <div class="mt-8 grid gap-6 md:grid-cols-2">
-        {[SHOTS.filtersDark, SHOTS.inside, SHOTS.patternDark, SHOTS.settings].map((s) => (
-          <figure>
-            <div class="overflow-hidden rounded-xl border bg-card shadow-sm">
-              <Shot src={s.src} alt={s.alt} class="h-auto w-full" sizes="(min-width: 768px) 540px, 100vw" widths={[480, 800, 1200]} />
-            </div>
-            <figcaption class="mt-3 text-sm font-medium">{s.caption}</figcaption>
-          </figure>
-        ))}
-      </div>
-    </div>
-  </section>
-
-  <!-- Measured -->
-  <section aria-labelledby="measured-title" class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
-    <SectionHeading id="measured-title" eyebrow="Measured, not claimed" title="How fast is BitEverything?">
-      Head-to-head with Everything 1.4.1.1032 on {BENCH_RUNNER}. Same files, same machine, identical result sets.
-    </SectionHeading>
-    <div class="mt-12 grid gap-6 lg:grid-cols-2">
-      <BenchTable label={VOLUMES.label} rows={VOLUMES.rows} />
-      <BenchTable label={FOLDER.label} rows={FOLDER.rows} />
-    </div>
-    <p class="mt-6 text-center text-sm text-muted-foreground">
-      One runner, one run; results on your computer will differ.{" "}
-      <a href="/compare/everything/" class="font-medium text-brand underline underline-offset-4">Method and caveats</a> ·
-      <a href={HEADTOHEAD_URL} class="font-medium text-brand underline underline-offset-4">raw results on GitHub</a>
+    <p class="mt-5 max-w-[38rem] text-sm text-muted-foreground">
+      Free and open source (MIT), version {APP_VERSION}. Windows 10 and 11 today. macOS and Linux are in testing and will be supported later; their <a class="link" href="/download/#testing">test builds</a> are on GitHub.
     </p>
   </section>
 
-  <!-- How it works -->
-  <section aria-labelledby="how-title" class="bg-muted/40 py-16">
-    <div class="mx-auto max-w-6xl px-4 sm:px-6">
-      <SectionHeading id="how-title" eyebrow="How it works" title="From install to found in three steps" />
-      <ol class="mt-12 grid gap-6 md:grid-cols-3">
-        {steps.map((s) => (
-          <li class="rounded-xl border bg-card p-6">
-            <span class="inline-flex size-9 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground" aria-hidden="true">{s.n}</span>
-            <h3 class="mt-4 text-lg font-semibold">{s.title}</h3>
-            <p class="mt-2 leading-7 text-muted-foreground">{s.text}</p>
-          </li>
-        ))}
-      </ol>
+  <section aria-labelledby="queries-title" class="wrap mt-12 sm:mt-16">
+    <QueryTabs />
+  </section>
+
+  <section aria-labelledby="measured-title" class="wrap mt-24 sm:mt-32">
+    <div class="grid gap-8 border-t pt-10 lg:grid-cols-[1fr_1.35fr] lg:gap-14">
+      <div>
+        <h2 id="measured-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Measured against Everything</h2>
+        <p class="mt-4 text-muted-foreground">
+          Both engines indexed the same 2.46 million files and folders on {BENCH_RUNNER}, as administrator, on a warmed disk. They returned identical result sets before anything was timed. The other engine was {BENCH_VERSION} by voidtools.
+        </p>
+        <p class="mt-4 text-muted-foreground">One runner, one run. Your computer will give different numbers.</p>
+        <p class="mt-4 flex flex-col">
+          <a href="/compare/everything/" class="link inline-flex min-h-11 items-center self-start">Per-query times, method and caveats</a>
+          <a href={HEADTOHEAD_URL} class="link inline-flex min-h-11 items-center self-start">Raw results on GitHub</a>
+        </p>
+      </div>
+      <BenchTable label={VOLUMES.label} rows={VOLUMES.rows} scrollLabel="Measured results, scrolls sideways" />
     </div>
   </section>
 
-  <!-- Pro teaser -->
-  <section aria-labelledby="pro-title" class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
-    <div class="grid items-center gap-10 rounded-2xl border bg-card p-8 sm:p-12 lg:grid-cols-2">
+  <section aria-labelledby="tour-title" class="wrap mt-24 sm:mt-28">
+    <h2 id="tour-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Watch the tour, under a minute long</h2>
+    <p class="mt-3 max-w-[40rem] text-muted-foreground">
+      Recorded from the app on Windows 11: typing a name, <code class="q">ext:pdf</code>, <code class="q">content:</code>, <code class="q">regex:</code>, one location, Settings and the measured speed.
+    </p>
+    <figure class="mt-6 max-w-4xl">
+      <div class="shot">
+        <video
+          class="block aspect-video h-auto w-full"
+          width="1280"
+          height="720"
+          controls
+          muted
+          playsinline
+          preload="metadata"
+          poster="/video/tour-poster.jpg"
+          aria-describedby="tour-caption"
+        >
+          <source src="/video/tour-720.webm" type="video/webm" />
+          <source src="/video/tour-720.mp4" type="video/mp4" />
+          <a href="/video/tour-720.mp4">Download the tour video (MP4, 2.1 MB)</a>
+        </video>
+      </div>
+      <figcaption id="tour-caption" class="mt-3 text-sm text-muted-foreground">
+        It plays when you press play. It has a music track and starts muted; use the volume control to hear it.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="features-title" class="wrap mt-24 sm:mt-28">
+    <div class="grid gap-6 border-t pt-10 lg:grid-cols-[16rem_1fr] lg:gap-12">
+      <h2 id="features-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">What else it does</h2>
+      <div class="grid gap-x-12 gap-y-10 md:grid-cols-2">
+        {groups.map((g) => (
+          <div>
+            <h3 class="text-sm font-semibold text-muted-foreground">{g.title}</h3>
+            <dl class="mt-3 space-y-4">
+              {g.items.map((it) => (
+                <div>
+                  <dt class="font-semibold">{it.term}</dt>
+                  <dd class="mt-0.5 text-muted-foreground">
+                    {it.text}{it.code && <> <code class="q">{it.code}</code></>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="pro-title" class="wrap mt-24 sm:mt-32">
+    <div class="grid gap-8 lg:grid-cols-2 lg:items-start lg:gap-14">
       <div>
-        <Badge className="mb-4 rounded-full">BitEverything Pro</Badge>
-        <h2 id="pro-title" class="text-3xl font-semibold tracking-tight">Let your AI assistant find files on your PC</h2>
-        <p class="mt-4 text-lg text-muted-foreground">
-          Pro connects Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients to your files by name, only in the folders you allow. One-time payment from $29.
+        <h2 id="pro-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Pro lets an AI assistant use the same search</h2>
+        <p class="mt-4 text-muted-foreground">
+          BitEverything Pro is a separate paid program, <code class="q">biteverything-mcp</code>. It connects Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients to your files by name, only in the folders you allow. It is a one-time payment, from ${TIERS[0].price}.
         </p>
-        <div class="mt-6 flex flex-wrap gap-3">
-          <a href="/pro/" class="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-5 font-semibold text-primary-foreground hover:bg-primary/90">How Pro works <ArrowRight className="size-4" aria-hidden="true" /></a>
-          <a href="/pricing/" class="inline-flex h-10 items-center rounded-md border px-5 font-semibold hover:bg-accent">See pricing</a>
+        <p class="mt-4 text-muted-foreground">
+          Ask your assistant “find last month's invoices” and it gets the matching paths from your computer.
+        </p>
+        <div class="mt-7 flex flex-col gap-3 sm:flex-row">
+          <a href="/pro/" class="btn-quiet">See how Pro works</a>
+          <a href="/pricing/?plan=pro" class="btn-quiet">Compare Pro tiers</a>
         </div>
       </div>
-      <pre class="overflow-x-auto rounded-xl border bg-muted p-5 text-sm leading-7" aria-label="Example Pro setup commands"><code><span class="text-muted-foreground"># after buying, in a terminal</span>
+      <figure>
+        <pre class="code-block" tabindex="0" role="region" aria-label="Pro setup commands"><code><span class="text-muted-foreground"># after buying, in a terminal</span>
 biteverything-mcp activate BEPRO-…
 biteverything-mcp setup --install claude-desktop</code></pre>
+        <figcaption class="mt-2 text-sm text-muted-foreground">The two commands that activate Pro and connect Claude Desktop.</figcaption>
+      </figure>
     </div>
   </section>
 
-  <div class="py-4"><Faq items={HOME_FAQ} /></div>
-  <CtaBand />
+  <div class="mt-24 sm:mt-32"><Faq items={HOME_FAQ} /></div>
+
+  <section aria-labelledby="get-title" class="wrap mt-24">
+    <div class="flex flex-col gap-5 border-t pt-10 md:flex-row md:items-center md:justify-between">
+      <div>
+        <h2 id="get-title" class="text-xl font-semibold">BitEverything {APP_VERSION} is free</h2>
+        <p class="mt-1 text-muted-foreground">For Windows 10 and 11. No account, no telemetry.</p>
+      </div>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <a href="/download/" class="btn-primary">Download for Windows</a>
+        <a href={BUILDS_URL} class="link inline-flex min-h-11 items-center self-start sm:self-auto">macOS and Linux test builds</a>
+      </div>
+    </div>
+  </section>
 </Base>

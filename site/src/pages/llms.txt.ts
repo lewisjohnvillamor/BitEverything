@@ -8,14 +8,14 @@ export const GET: APIRoute = () => {
   const pro = TIERS.map((t) => `${t.name} $${t.price}`).join(", ");
   const body = `# BitEverything
 
-> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui and runs on Windows 10/11, macOS (Intel and Apple silicon) and Linux. It reads the NTFS file table to index whole drives, follows the NTFS change journal for instant restarts, has no account or telemetry and makes no internet connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that lets AI assistants search files by name through the Model Context Protocol, limited to folders the user allows.
+> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui. It supports Windows 10 and 11 today; macOS (Intel and Apple silicon) and Linux are in testing, with test builds only, and will be supported later. It listens only on 127.0.0.1, for its bite command-line tool and Pro. It reads the NTFS file table to index whole drives, follows the NTFS change journal so a relaunch does not rescan, has no account or telemetry and makes no internet connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that lets AI assistants search files by name through the Model Context Protocol, limited to folders the user allows.
 
 Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files and folders, BitEverything's first full index took 7.1 s versus 17.2 s for Everything 1.4.1.1032, used 128 MiB versus 201 MiB of private memory, and answered searches in ${SEARCH_RANGE.be.lo}-${SEARCH_RANGE.be.hi} ms versus ${SEARCH_RANGE.ev.lo}-${SEARCH_RANGE.ev.hi} ms.
 
 ## Product
 
 - [Home](${u("/")}): What BitEverything is, features, measured numbers and FAQ
-- [Download](${u("/download/")}): Windows installer and portable ZIP, macOS, Linux, system requirements
+- [Download](${u("/download/")}): Windows installer and portable ZIP, macOS and Linux test builds, system requirements
 - [Search syntax](${u("/docs/search/")}): ext: size: date: path: -word "phrase" regex: content: and keyboard shortcuts
 - [Compared with Everything](${u("/compare/everything/")}): Measured head to head with voidtools Everything, method and caveats
 - [Tour video](${u("/video/tour-720.mp4")}): 47 seconds with music, recorded from the app on Windows 11: typing, ext:pdf, content:, regex:, a location, Settings and measured speed figures

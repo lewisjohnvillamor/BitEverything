@@ -1,29 +1,35 @@
 ---
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BENCH_VERSION } from "@/data/facts";
-interface Props { label: string; rows: { metric: string; be: string; ev: string; note?: string }[]; caption?: string }
-const { label, rows, caption } = Astro.props;
+interface Props {
+  label: string;
+  rows: { metric: string; be: string; ev: string; note?: string; query?: boolean }[];
+  caption?: string;
+  /** Names the scroll region for keyboard and screen reader users, since narrow screens scroll the table sideways. */
+  scrollLabel: string;
+}
+const { label, rows, caption, scrollLabel } = Astro.props;
 ---
-<div class="overflow-hidden rounded-xl border bg-card">
-  <Table>
-    {caption && <TableCaption className="caption-bottom px-4 pb-4 text-left text-xs">{caption}</TableCaption>}
-    <TableHeader>
-      <TableRow className="bg-muted/50 hover:bg-muted/50">
-        <TableHead scope="col" className="h-11 px-4 font-semibold whitespace-normal text-foreground">{label}</TableHead>
-        <TableHead scope="col" className="h-11 px-4 text-right font-semibold text-brand">BitEverything</TableHead>
-        <TableHead scope="col" className="h-11 px-4 text-right font-semibold whitespace-normal text-foreground">{BENCH_VERSION}</TableHead>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
+<div class="overflow-x-auto" tabindex="0" role="region" aria-label={scrollLabel}>
+  <table class="w-full border-collapse text-left text-[0.9375rem]">
+    {caption && <caption class="caption-bottom pt-3 text-left text-sm text-muted-foreground">{caption}</caption>}
+    <thead>
+      <tr class="border-b-2 border-foreground/80">
+        <th scope="col" class="py-2.5 pr-4 font-semibold">{label}</th>
+        <th scope="col" class="py-2.5 pr-4 text-right font-semibold">BitEverything</th>
+        <th scope="col" class="py-2.5 text-right font-semibold">{BENCH_VERSION}</th>
+      </tr>
+    </thead>
+    <tbody>
       {rows.map((r) => (
-        <TableRow>
-          <TableHead scope="row" className="px-4 py-3 font-normal whitespace-normal text-muted-foreground">
-            {r.metric}{r.note && <span class="block text-xs">{r.note}</span>}
-          </TableHead>
-          <TableCell className="px-4 py-3 text-right font-semibold tabular-nums">{r.be}</TableCell>
-          <TableCell className="px-4 py-3 text-right tabular-nums text-muted-foreground">{r.ev}</TableCell>
-        </TableRow>
+        <tr class="border-b align-top">
+          <th scope="row" class="py-2.5 pr-4 font-normal">
+            {r.query ? <code class="q">{r.metric}</code> : r.metric}
+            {r.note && <span class="block text-sm text-muted-foreground">{r.note}</span>}
+          </th>
+          <td class="py-2.5 pr-4 text-right font-semibold whitespace-nowrap tabular-nums">{r.be}</td>
+          <td class="py-2.5 text-right whitespace-nowrap text-muted-foreground tabular-nums">{r.ev}</td>
+        </tr>
       ))}
-    </TableBody>
-  </Table>
+    </tbody>
+  </table>
 </div>
