@@ -2,6 +2,7 @@
 import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import Faq from "@/components/Faq.astro";
+import Rich from "@/components/Rich.astro";
 import { PRO_FAQ } from "@/data/faq";
 import { ACTIVATE_FROM_FILE, PRO_DOWNLOAD_READY, PRO_DOWNLOAD_URL, SUPPORTED_ASSISTANTS, TIERS } from "@/config";
 import { faqPage, proApp } from "@/lib/schema";
@@ -15,17 +16,18 @@ const access = [
   { k: "File contents", v: "Text files only, and only after you turn reading on yourself." },
   { k: "Activity log", v: "Every call is logged on your computer. The log never stores file contents." },
   { k: "Network", v: "Pro connects to the licensing service only if you activate a license online. After that it works offline." },
-  { k: "License", v: "An Ed25519-signed key starting BEPRO-, checked on your computer." },
+  { k: "License", v: "An Ed25519-signed key starting `BEPRO-`, checked on your computer." },
 ];
 
 // The real setup procedure: five steps, some with a command to type.
+// Text in `backticks` is a command and renders in monospace.
 const steps: { title: string; body?: string; code?: string; link?: { href: string; label: string } }[] = [
   { title: "Buy a license", body: "Choose a tier on the pricing page. Checkout is handled by Polar." },
-  { title: "Copy your license key", body: "After payment the thanks page shows your key, which starts with BEPRO-. It is also sent by email." },
+  { title: "Copy your license key", body: "After payment the thanks page shows your key, which starts with `BEPRO-`. It is also sent by email." },
   PRO_DOWNLOAD_READY
     ? { title: "Install biteverything-mcp", body: "Download the Pro program for your computer. For live results, also install and run the free app.", link: { href: PRO_DOWNLOAD_URL, label: "Download biteverything-mcp" } }
     : { title: "Install biteverything-mcp", body: "The download for the Pro program is coming soon and will be linked here. For live results, also install and run the free app." },
-  { title: "Activate Pro", code: "biteverything-mcp activate <license>", body: `This puts the key in your shell history. To avoid that, save the key in a file and run ${ACTIVATE_FROM_FILE}, or pipe it in with biteverything-mcp activate -.` },
+  { title: "Activate Pro", code: "biteverything-mcp activate <license>", body: `This puts the key in your shell history. To avoid that, save the key in a file and run \`${ACTIVATE_FROM_FILE}\`, or pipe it in with \`biteverything-mcp activate -\`.` },
   { title: "Connect your assistant", code: "biteverything-mcp setup --install claude-desktop", body: "This adds BitEverything to Claude Desktop. Restart the assistant and ask it to find a file." },
 ];
 ---
@@ -45,18 +47,18 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
   </PageHeader>
 
   <div class="wrap">
-    <section aria-labelledby="ask-title" class="border-t pt-10">
+    <section aria-labelledby="ask-title">
       <div class="grid gap-8 lg:grid-cols-[1fr_1fr] lg:gap-14">
         <div>
-          <h2 id="ask-title" class="text-2xl font-semibold tracking-tight">Ask in your own words</h2>
-          <p class="mt-4 text-muted-foreground">
+          <h2 id="ask-title" class="h2">Ask in your own words</h2>
+          <p class="mt-4">
             Ask the assistant to find something, and it searches by name in the folders you allowed, then gets back the matching paths. It works with {assistants.join(", ")} and other MCP clients.
           </p>
         </div>
         <dl class="self-start rounded-md border">
           <div class="border-b px-5 py-4">
             <dt class="text-sm text-muted-foreground">You ask</dt>
-            <dd class="mt-1">“find last month's invoices”</dd>
+            <dd class="mt-1"><code class="q q-caret">find last month's invoices</code></dd>
           </div>
           <div class="px-5 py-4">
             <dt class="text-sm text-muted-foreground">The assistant gets</dt>
@@ -66,38 +68,44 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
       </div>
     </section>
 
-    <section aria-labelledby="access-title" class="mt-20">
+    <section aria-labelledby="access-title" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
         <div>
-          <h2 id="access-title" class="text-2xl font-semibold tracking-tight">What an assistant can reach</h2>
+          <h2 id="access-title" class="h2">What an assistant can reach</h2>
         </div>
         <div class="max-w-3xl">
           <dl class="border-t">
             {access.map((a) => (
-              <div class="grid gap-1 border-b py-3 sm:grid-cols-[11rem_1fr] sm:gap-4">
+              <div class="grid gap-1 border-b py-4 sm:grid-cols-[11rem_1fr] sm:gap-4 sm:py-3">
                 <dt class="font-semibold">{a.k}</dt>
-                <dd class="text-muted-foreground">{a.v}</dd>
+                <dd class="text-muted-foreground"><Rich text={a.v} /></dd>
               </div>
             ))}
           </dl>
-          <p class="mt-5 text-muted-foreground">
-            Pro runs on your computer and never sends file names or contents to Lewis Software Solutions. Activating a license online sends only the license and a random device identifier to the licensing service, to count devices. What an assistant does with the results it receives is governed by that assistant's own policy. Read the full <a href="/privacy/" class="link">privacy policy</a>.
-          </p>
+          <div class="note mt-6">
+            <h3 class="font-semibold">Privacy</h3>
+            <p class="mt-2 text-muted-foreground">
+              Pro runs on your computer and never sends file names or contents to Lewis Software Solutions. Activating a license online sends only the license and a random device identifier to the licensing service, to count devices.
+            </p>
+            <p class="mt-3 text-muted-foreground">
+              What an assistant does with the results it receives is governed by that assistant's own policy. Read the full <a href="/privacy/" class="link">privacy policy</a>.
+            </p>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="setup" aria-labelledby="setup-title" class="mt-20 border-t pt-10">
+    <section id="setup" aria-labelledby="setup-title" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-        <h2 id="setup-title" class="text-2xl font-semibold tracking-tight">How to set up Pro</h2>
-        <ol class="max-w-3xl">
+        <h2 id="setup-title" class="h2">How to set up Pro</h2>
+        <ol class="max-w-3xl border-t sm:border-t-0">
           {steps.map((s, i) => (
-            <li class="grid grid-cols-[2rem_1fr] gap-x-2 border-b py-5 first:pt-0 last:border-b-0">
-              <span class="font-semibold text-muted-foreground tabular-nums" aria-hidden="true">{i + 1}.</span>
+            <li class="border-b py-5 last:border-b-0 sm:grid sm:grid-cols-[2rem_1fr] sm:gap-x-2 sm:first:pt-0">
+              <span class="hidden font-semibold tabular-nums sm:block" aria-hidden="true">{i + 1}.</span>
               <div class="min-w-0">
-                <h3 class="font-semibold">{s.title}</h3>
-                {s.code && <pre class="code-block mt-2" tabindex="0" role="region" aria-label={`Command for step ${i + 1}`}><code>{s.code}</code></pre>}
-                {s.body && <p class="mt-2 text-muted-foreground">{s.body}</p>}
+                <h3 class="text-lg font-semibold sm:text-base"><span class="tabular-nums sm:hidden" aria-hidden="true">{i + 1}. </span>{s.title}</h3>
+                {s.code && <pre class="code-block code-lines mt-3" tabindex="0" role="region" aria-label={`Command for step ${i + 1}`}><code><span class="ln">{s.code}</span></code></pre>}
+                {s.body && <p class="mt-2 text-muted-foreground"><Rich text={s.body} /></p>}
                 {s.link && <a href={s.link.href} class="btn-primary mt-3">{s.link.label}</a>}
               </div>
             </li>
@@ -110,5 +118,5 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
     </section>
   </div>
 
-  <div class="mt-24"><Faq items={PRO_FAQ} heading="Pro questions" id="pro-faq" /></div>
+  <Faq items={PRO_FAQ} heading="Pro questions" id="pro-faq" />
 </Base>

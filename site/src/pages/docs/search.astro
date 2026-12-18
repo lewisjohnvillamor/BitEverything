@@ -2,6 +2,7 @@
 import Base from "@/layouts/Base.astro";
 import PageHeader from "@/components/PageHeader.astro";
 import Faq from "@/components/Faq.astro";
+import Rich from "@/components/Rich.astro";
 import { faqPage } from "@/lib/schema";
 import type { Faq as FaqItem } from "@/data/faq";
 
@@ -19,9 +20,9 @@ const syntax = [
 ];
 
 const filters = [
-  { f: "ext:", d: "File extension. Separate several with commas: ext:jpg,png." },
-  { f: "size:", d: "File size with a comparison and a unit, for example size:>1mb or size:<10kb." },
-  { f: "date:", d: "Modification date: date:today, or a span such as date:7d for the last seven days." },
+  { f: "ext:", d: "File extension. Separate several with commas: `ext:jpg,png`." },
+  { f: "size:", d: "File size with a comparison and a unit, for example `size:>1mb` or `size:<10kb`." },
+  { f: "date:", d: "Modification date: `date:today`, or a span such as `date:7d` for the last seven days." },
   { f: "path:", d: "Text that must appear in the folder path. Quote it when it has spaces." },
   { f: "-word", d: "Exclude names that contain the word." },
   { f: "\"phrase\"", d: "Match the words together, in this order." },
@@ -29,8 +30,18 @@ const filters = [
   { f: "content:", d: "Search inside files: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only for searches that include this term." },
 ];
 
+// bite examples: each comment sits on its own line above its command, so nothing needs
+// column alignment and the block never runs off the edge.
+const bite = [
+  { cmd: "bite invoice ext:pdf", note: "paths, best matches first" },
+  { cmd: "bite -l -n 20 report date:7d", note: "with size and date" },
+  { cmd: "bite -d . config", note: "only inside the current folder" },
+  { cmd: "bite --json budget", note: "for scripts" },
+];
+
+// Text in `backticks` is typed syntax and renders in monospace.
 const keys = [
-  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app. Change it in Settings. It works on Windows, and in the test builds on macOS and X11; on Wayland, bind biteverything --quick in your compositor." },
+  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app. Change it in Settings. It works on Windows, and in the test builds on macOS and X11; on Wayland, bind `biteverything --quick` in your compositor." },
   { k: ["↑", "↓"], sep: "/", a: "Move through results" },
   { k: ["Enter"], a: "Open the selected file" },
   { k: ["Shift", "Enter"], a: "Show it in its folder" },
@@ -64,7 +75,7 @@ const faq: FaqItem[] = [
 
   <div class="wrap">
     <section aria-labelledby="examples">
-      <h2 id="examples" class="text-2xl font-semibold tracking-tight">Examples</h2>
+      <h2 id="examples" class="h2">Examples</h2>
       <p class="mt-2 text-muted-foreground">Type the left column into the search box exactly as written.</p>
       <table class="mt-6 w-full max-w-4xl border-collapse text-left max-sm:block">
         <thead class="max-sm:sr-only">
@@ -84,41 +95,38 @@ const faq: FaqItem[] = [
       </table>
     </section>
 
-    <section aria-labelledby="filters" class="mt-20 border-t pt-10">
+    <section aria-labelledby="filters" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-        <h2 id="filters" class="text-2xl font-semibold tracking-tight">Filters</h2>
+        <h2 id="filters" class="h2">Filters</h2>
         <dl class="max-w-3xl border-t">
           {filters.map((f) => (
-            <div class="grid gap-1 border-b py-3 sm:grid-cols-[8rem_1fr] sm:gap-6">
+            <div class="grid gap-1 border-b py-4 sm:grid-cols-[8rem_1fr] sm:gap-6 sm:py-3">
               <dt><code class="q font-semibold">{f.f}</code></dt>
-              <dd class="text-muted-foreground">{f.d}</dd>
+              <dd class="text-muted-foreground"><Rich text={f.d} /></dd>
             </div>
           ))}
         </dl>
       </div>
     </section>
 
-    <section aria-labelledby="ordering" class="mt-20 border-t pt-10">
+    <section aria-labelledby="ordering" class="section">
       <div class="grid gap-x-14 gap-y-10 lg:grid-cols-2">
         <div>
-          <h2 id="ordering" class="text-2xl font-semibold tracking-tight">How results are ordered</h2>
+          <h2 id="ordering" class="h2">How results are ordered</h2>
           <p class="mt-3 text-muted-foreground">Exact and prefix matches come first, then recently modified items. Click a column to change the sort order. Select a type and a location in the sidebar together to narrow the results further.</p>
         </div>
         <div>
-          <h2 id="cli" class="text-2xl font-semibold tracking-tight">Command line</h2>
+          <h2 id="cli" class="h2">Command line</h2>
           <p class="mt-3 text-muted-foreground">The <code class="q">bite</code> tool takes the same syntax from a terminal or a script. While the app runs it asks the live index; otherwise it searches the saved one.</p>
-          <pre class="code-block mt-4" tabindex="0" role="region" aria-label="bite command examples"><code>bite invoice ext:pdf            # paths, best matches first
-bite -l -n 20 report date:7d    # with size and date
-bite -d . config                # only inside the current folder
-bite --json budget              # for scripts</code></pre>
+          <pre class="code-block code-lines mt-4" tabindex="0" role="region" aria-label="bite command examples"><code>{bite.map((b, i) => <><span class:list={["ln text-muted-foreground", i > 0 && "ln-gap"]}># {b.note}</span><span class="ln">{b.cmd}</span></>)}</code></pre>
         </div>
       </div>
     </section>
 
-    <section aria-labelledby="keys" class="mt-20 border-t pt-10">
+    <section aria-labelledby="keys" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
         <div>
-          <h2 id="keys" class="text-2xl font-semibold tracking-tight">Keyboard shortcuts</h2>
+          <h2 id="keys" class="h2">Keyboard shortcuts</h2>
           <p class="mt-2 text-muted-foreground">In the macOS test builds, use Cmd where Windows and Linux use Ctrl.</p>
         </div>
         <dl class="max-w-3xl border-t">
@@ -127,7 +135,7 @@ bite --json budget              # for scripts</code></pre>
               <dt class="flex shrink-0 flex-wrap items-center gap-1">
                 {k.k.map((key, i) => <>{i > 0 && <span class="text-sm text-muted-foreground" aria-hidden="true">{(k as { sep?: string }).sep ?? "+"}</span>}<kbd class="kbd">{key}</kbd></>)}
               </dt>
-              <dd class="text-muted-foreground sm:text-right">{k.a}</dd>
+              <dd class="text-muted-foreground sm:text-right"><Rich text={k.a} /></dd>
             </div>
           ))}
         </dl>
@@ -135,5 +143,5 @@ bite --json budget              # for scripts</code></pre>
     </section>
   </div>
 
-  <div class="mt-24"><Faq items={faq} heading="Search questions" /></div>
+  <Faq items={faq} heading="Search questions" />
 </Base>

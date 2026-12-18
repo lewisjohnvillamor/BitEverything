@@ -3,6 +3,7 @@ import Base from "@/layouts/Base.astro";
 import Faq from "@/components/Faq.astro";
 import BenchTable from "@/components/BenchTable.astro";
 import QueryTabs from "@/components/QueryTabs.astro";
+import Rich from "@/components/Rich.astro";
 import { HOME_FAQ } from "@/data/faq";
 import { screenshotUrls } from "@/data/shots";
 import { VOLUMES, BENCH_RUNNER, BENCH_VERSION } from "@/data/facts";
@@ -12,6 +13,7 @@ import { faqPage, freeApp, tourVideo } from "@/lib/schema";
 const screenshots = await screenshotUrls(SITE_URL);
 
 // Grouped by what a person does with the app, as a plain list: no icons, no cards.
+// Text in `backticks` is query syntax and renders in monospace.
 const groups: { title: string; items: { term: string; text: string; code?: string }[] }[] = [
   {
     title: "Indexing",
@@ -25,16 +27,16 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
     title: "Searching",
     items: [
       { term: "Results with every keystroke", text: "Each key searches every indexed drive. Exact and prefix matches come first, then recently modified files." },
-      { term: "Filters that read like words", text: "ext: size: date: path:, -word to leave a word out and \"exact phrase\" to match one. Combine them in any order." },
-      { term: "regex: patterns", text: "Match names with regular expressions, run by BitEverything's own engine." },
-      { term: "Search inside files", text: "content: reads UTF-8 and UTF-16 text in regular files under 64 MiB, matching accented letters in any case, and only when your search includes it." },
+      { term: "Filters that read like words", text: "`ext:` `size:` `date:` `path:`, `-word` to leave a word out and `\"exact phrase\"` to match one. Combine them in any order." },
+      { term: "`regex:` patterns", text: "Match names with regular expressions, run by BitEverything's own engine." },
+      { term: "Search inside files", text: "`content:` reads UTF-8 and UTF-16 text in regular files under 64 MiB, matching accented letters in any case, and only when your search includes it." },
     ],
   },
   {
     title: "Every day",
     items: [
       { term: "Quick search window", text: "On Windows, Ctrl+Shift+Space opens a small search window over any app, and a tray icon keeps it ready." },
-      { term: "bite on the command line", text: "Search the same index from a terminal or a script:", code: "bite invoice ext:pdf" },
+      { term: "`bite` on the command line", text: "Search the same index from a terminal or a script:", code: "bite invoice ext:pdf" },
       { term: "Fits Windows 11", text: "Segoe UI, your accent colour, light and dark. The footer shows the app's own memory and CPU use." },
     ],
   },
@@ -65,8 +67,9 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
       <a href="/download/" class="btn-primary">Download for Windows</a>
       <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
     </div>
-    <p class="mt-5 max-w-[38rem] text-sm text-muted-foreground">
-      Free and open source (MIT), version {APP_VERSION}. Windows 10 and 11 today. macOS and Linux are in testing and will be supported later; their <a class="link" href="/download/#testing">test builds</a> are on GitHub.
+    <p class="mt-6 max-w-[38rem] text-sm text-muted-foreground">
+      <span class="block font-medium text-foreground">Free and open source (MIT), version {APP_VERSION}.</span>
+      <span class="mt-1 block">Windows 10 and 11 today. macOS and Linux are in testing and will be supported later; their <a class="link" href="/download/#testing">test builds</a> are on GitHub.</span>
     </p>
   </section>
 
@@ -74,30 +77,30 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
     <QueryTabs />
   </section>
 
-  <section aria-labelledby="measured-title" class="wrap mt-24 sm:mt-32">
-    <div class="grid gap-8 border-t pt-10 lg:grid-cols-[1fr_1.35fr] lg:gap-14">
+  <section aria-labelledby="measured-title" class="wrap section">
+    <div class="grid gap-8 lg:grid-cols-[1fr_1.35fr] lg:gap-14">
       <div>
-        <h2 id="measured-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Measured against Everything</h2>
-        <p class="mt-4 text-muted-foreground">
+        <h2 id="measured-title" class="h2">Measured against Everything</h2>
+        <p class="mt-4">
           Both engines indexed the same 2.46 million files and folders on {BENCH_RUNNER}, as administrator, on a warmed disk. They returned identical result sets before anything was timed. The other engine was {BENCH_VERSION} by voidtools.
         </p>
-        <p class="mt-4 text-muted-foreground">One runner, one run. Your computer will give different numbers.</p>
+        <p class="mt-3 text-muted-foreground">One runner, one run. Your computer will give different numbers.</p>
         <p class="mt-4 flex flex-col">
           <a href="/compare/everything/" class="link inline-flex min-h-11 items-center self-start">Per-query times, method and caveats</a>
           <a href={HEADTOHEAD_URL} class="link inline-flex min-h-11 items-center self-start">Raw results on GitHub</a>
         </p>
       </div>
-      <BenchTable label={VOLUMES.label} rows={VOLUMES.rows} scrollLabel="Measured results, scrolls sideways" />
+      <BenchTable title={VOLUMES.label} label="Measure" rows={VOLUMES.rows} scrollLabel="Measured results, scrolls sideways" />
     </div>
   </section>
 
-  <section aria-labelledby="tour-title" class="wrap mt-24 sm:mt-28">
-    <h2 id="tour-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Watch the tour, under a minute long</h2>
-    <p class="mt-3 max-w-[40rem] text-muted-foreground">
+  <section aria-labelledby="tour-title" class="wrap section">
+    <h2 id="tour-title" class="h2">Watch the tour, under a minute long</h2>
+    <p class="mt-3 max-w-[40rem]">
       Recorded from the app on Windows 11: typing a name, <code class="q">ext:pdf</code>, <code class="q">content:</code>, <code class="q">regex:</code>, one location, Settings and the measured speed.
     </p>
     <figure class="mt-6 max-w-4xl">
-      <div class="shot">
+      <div class="shot bleed">
         <video
           class="block aspect-video h-auto w-full"
           width="1280"
@@ -120,19 +123,19 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
     </figure>
   </section>
 
-  <section aria-labelledby="features-title" class="wrap mt-24 sm:mt-28">
-    <div class="grid gap-6 border-t pt-10 lg:grid-cols-[16rem_1fr] lg:gap-12">
-      <h2 id="features-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">What else it does</h2>
+  <section aria-labelledby="features-title" class="wrap section">
+    <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+      <h2 id="features-title" class="h2">What else it does</h2>
       <div class="grid gap-x-12 gap-y-10 md:grid-cols-2">
         {groups.map((g) => (
-          <div>
-            <h3 class="text-sm font-semibold text-muted-foreground">{g.title}</h3>
-            <dl class="mt-3 space-y-4">
+          <div class="border-t-2 border-foreground/80 pt-4">
+            <h3 class="text-lg font-semibold">{g.title}</h3>
+            <dl class="mt-4 space-y-5">
               {g.items.map((it) => (
                 <div>
-                  <dt class="font-semibold">{it.term}</dt>
-                  <dd class="mt-0.5 text-muted-foreground">
-                    {it.text}{it.code && <> <code class="q">{it.code}</code></>}
+                  <dt class="font-semibold"><Rich text={it.term} /></dt>
+                  <dd class="mt-1 text-muted-foreground">
+                    <Rich text={it.text} />{it.code && <> <code class="q">{it.code}</code></>}
                   </dd>
                 </div>
               ))}
@@ -143,40 +146,38 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
     </div>
   </section>
 
-  <section aria-labelledby="pro-title" class="wrap mt-24 sm:mt-32">
+  <section aria-labelledby="pro-title" class="wrap section">
     <div class="grid gap-8 lg:grid-cols-2 lg:items-start lg:gap-14">
       <div>
-        <h2 id="pro-title" class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Pro lets an AI assistant use the same search</h2>
-        <p class="mt-4 text-muted-foreground">
+        <h2 id="pro-title" class="h2">Pro lets an AI assistant use the same search</h2>
+        <p class="mt-4">
           BitEverything Pro is a separate paid program, <code class="q">biteverything-mcp</code>. It connects Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients to your files by name, only in the folders you allow. It is a one-time payment, from ${TIERS[0].price}.
         </p>
         <p class="mt-4 text-muted-foreground">
-          Ask your assistant “find last month's invoices” and it gets the matching paths from your computer.
+          Ask your assistant <code class="q">find last month's invoices</code> and it gets the matching paths from your computer.
         </p>
-        <div class="mt-7 flex flex-col gap-3 sm:flex-row">
+        <div class="mt-7 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-6">
           <a href="/pro/" class="btn-quiet">See how Pro works</a>
-          <a href="/pricing/?plan=pro" class="btn-quiet">Compare Pro tiers</a>
+          <a href="/pricing/?plan=pro" class="link inline-flex min-h-11 items-center self-start sm:self-auto">Compare Pro tiers</a>
         </div>
       </div>
       <figure>
-        <pre class="code-block" tabindex="0" role="region" aria-label="Pro setup commands"><code><span class="text-muted-foreground"># after buying, in a terminal</span>
-biteverything-mcp activate BEPRO-…
-biteverything-mcp setup --install claude-desktop</code></pre>
+        <pre class="code-block code-lines" tabindex="0" role="region" aria-label="Pro setup commands"><code><span class="ln text-muted-foreground"># after buying, in a terminal</span><span class="ln">biteverything-mcp activate BEPRO-…</span><span class="ln">biteverything-mcp setup --install claude-desktop</span></code></pre>
         <figcaption class="mt-2 text-sm text-muted-foreground">The two commands that activate Pro and connect Claude Desktop.</figcaption>
       </figure>
     </div>
   </section>
 
-  <div class="mt-24 sm:mt-32"><Faq items={HOME_FAQ} /></div>
+  <Faq items={HOME_FAQ} />
 
-  <section aria-labelledby="get-title" class="wrap mt-24">
-    <div class="flex flex-col gap-5 border-t pt-10 md:flex-row md:items-center md:justify-between">
+  <section aria-labelledby="get-title" class="wrap section">
+    <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
       <div>
         <h2 id="get-title" class="text-xl font-semibold">BitEverything {APP_VERSION} is free</h2>
         <p class="mt-1 text-muted-foreground">For Windows 10 and 11. No account, no telemetry.</p>
       </div>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <a href="/download/" class="btn-primary">Download for Windows</a>
+        <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap">Download for Windows</a>
         <a href={BUILDS_URL} class="link inline-flex min-h-11 items-center self-start sm:self-auto">macOS and Linux test builds</a>
       </div>
     </div>

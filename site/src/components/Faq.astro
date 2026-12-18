@@ -3,9 +3,9 @@ import type { Faq } from "@/data/faq";
 interface Props { items: Faq[]; heading?: string; id?: string }
 const { items, heading = "Questions and answers", id = "faq" } = Astro.props;
 ---
-<section aria-labelledby={`${id}-title`} class="wrap">
+<section aria-labelledby={`${id}-title`} class="wrap section">
   <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-    <h2 id={`${id}-title`} class="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">{heading}</h2>
+    <h2 id={`${id}-title`} class="h2">{heading}</h2>
     <div class="max-w-3xl border-t">
       {items.map((f) => (
         <details class="group border-b">

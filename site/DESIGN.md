@@ -34,10 +34,12 @@ Design Read: a product and download site for a free desktop file-search utility,
 - Radius 6px on buttons, inputs and screenshots; 0 on sections and tables. No pills except real status tags (none planned).
 - Surfaces are flat. Lines (1px, neutral) separate things; cards only where a block is a real, separate object (a price, a download). No nested boxes, no icons in tinted squares.
 - One elevation: real app screenshots get a single soft shadow, because they stand for a window on a desktop. Nothing else floats.
+- The open mobile menu is the one other raised surface: a soft bottom shadow and a dimmed page behind it, so it reads as on top of the page, not part of it.
 
 ## Icons and images
 
 - Real app screenshots and the tour video are the only images. No illustrations, no decorative icons, no icon per feature.
+- On phones (below 640px) screenshots and the tour video run edge to edge (`.bleed`). A whole app window is unreadable at phone width, so the home page query screenshots show a square crop of the search box and the first results near full size (`.shot-crop`), with a link to open the full image. The download page Settings screenshot does the same with a crop of its Index block (`.shot-crop-settings`). Same image, no separate phone screenshots.
 - Icons only where they name an action (theme toggle, menu, copy, GitHub link), with a text label or aria-label.
 
 ## Layout and rhythm (RHYTHM 2)
@@ -45,6 +47,19 @@ Design Read: a product and download site for a free desktop file-search utility,
 - One column of reading width for text; screenshots allowed to run wider. Sections follow the product's story, not a landing-page template, and change composition where the content changes: a screenshot with queries beside it, a measured table, a plain list, a two-column comparison.
 - No hero-plus-feature-grid, no numbered "how it works", no "most popular" pricing badge, no template four-column footer.
 - Whitespace separates sections; background colour does not alternate.
+- **Section rhythm** (`.section` in global.css): every top-level section after a page's opening block starts with the same gap and a 1px rule inside the reading column, 64px plus 32px on phones, 96px plus 40px from tablet width, 112px plus 40px on desktop. Inner pages open with the title block (PageHeader), which ends in a rule, then content. No section adds its own border or top padding.
+- **Groups inside a section** start with a 2px ink rule and an 18px semibold label (the same rule as table headers), so a list of items reads as a few labelled blocks instead of one long column.
+- **Notes** (`.note`): a bordered block for help that is not the main path, such as the SmartScreen steps or the privacy summary on Pro. One level only; never a note inside a card.
+- **Text colour:** a section's lead paragraph and list content use the ink colour; grey is for captions, conditions, footnotes and descriptions in rows. A page is never all grey.
+
+## Phones
+
+- Body 16px, line length set by the column. Every tap target is at least 44 by 44px.
+- A button on its own line spans the column (`btn` is full width below 640px), so every primary action on a phone has the same width.
+- Commands and code never run off the edge: command blocks use `code-lines`, which wraps a long command with a hanging indent so it still reads as one command; copying gives one line. Comments sit on their own line above a command, never in an aligned column.
+- Query syntax inside a sentence (`ext:`, `size:>1mb`, `content:`) is set in monospace like the query motif (`Rich.astro` renders text in backticks as code).
+- Tables with more than two columns change shape on phones instead of squeezing: Pro tiers become one bordered block per tier (name and price on one line, users and devices in an aligned row, the action full width); the Free and Pro table becomes the feature with one short line under it.
+- The footer groups its links in three labelled lists: two columns on phones, three columns from tablet width, and one row per list from desktop width (1024px). Link labels stay short (Compare, as in the header) so no item wraps.
 
 ## Motion (MOTION 1)
 

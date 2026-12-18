@@ -42,7 +42,7 @@ function Steps({ license, proDownloadUrl }: { license: string; proDownloadUrl: s
       <li className="space-y-2">
         <p className="font-semibold">2. Activate your license in a terminal:</p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-          <pre className="code-block min-w-0 flex-1" tabIndex={0} role="region" aria-label="Activate command"><code>{activate}</code></pre>
+          <pre className="code-block code-lines min-w-0 flex-1" tabIndex={0} role="region" aria-label="Activate command"><code><span className="ln">{activate}</span></code></pre>
           <CopyButton text={activate} label="Copy" />
         </div>
         <p className="text-muted-foreground">
@@ -54,7 +54,7 @@ function Steps({ license, proDownloadUrl }: { license: string; proDownloadUrl: s
       <li className="space-y-2">
         <p className="font-semibold">3. Connect your assistant, for example Claude Desktop:</p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-          <pre className="code-block min-w-0 flex-1" tabIndex={0} role="region" aria-label="Setup command"><code>{setup}</code></pre>
+          <pre className="code-block code-lines min-w-0 flex-1" tabIndex={0} role="region" aria-label="Setup command"><code><span className="ln">{setup}</span></code></pre>
           <CopyButton text={setup} label="Copy" />
         </div>
       </li>

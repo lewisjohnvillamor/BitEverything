@@ -13,7 +13,7 @@
   --muted-foreground: #565b66; /* 6.81:1 on white, 6.24:1 on --muted */
   --accent: #eceef2; /* hover surface for quiet buttons */
   --accent-foreground: #14161a;
-  --border: #dfe2e7; /* decorative lines between sections and rows */
+  --border: #d6dae0; /* decorative lines between sections and rows, visible on phones */
   --input: #8a909b; /* control edges: 3.21:1 on white */
   --primary: #1456ea; /* 5.92:1 with white text */
   --primary-hover: #0f45c0;
@@ -33,11 +33,11 @@
 .dark {
   --background: #121417;
   --foreground: #eceef2; /* 15.88:1 */
-  --muted: #1a1d22;
-  --muted-foreground: #a3a9b4; /* 7.81:1 on ink, 7.15:1 on --muted */
+  --muted: #1e2227;
+  --muted-foreground: #a3a9b4; /* 7.81:1 on ink, 6.77:1 on --muted */
   --accent: #23272e;
   --accent-foreground: #eceef2;
-  --border: #2a2e35;
+  --border: #343944; /* raised so section and row rules stay visible on phones */
   --input: #6b717c; /* 3.76:1 on ink */
   --primary: #6aa8ff; /* 7.72:1 with the dark text below */
   --primary-hover: #8dbcff;
@@ -167,7 +167,37 @@
     @apply mx-auto w-full max-w-6xl px-4 sm:px-6;
   }
 
+  /* Section rhythm: every top-level section after the opening block starts the same way,
+     with a gap and a 1px rule inside the reading column. Phones get a smaller register. */
+  .section {
+    @apply mt-16 sm:mt-24 lg:mt-28;
+  }
+  .section::before {
+    content: "";
+    display: block;
+    border-top: 1px solid var(--border);
+    margin-bottom: 2rem;
+  }
+  @media (min-width: 640px) {
+    .section::before {
+      margin-bottom: 2.5rem;
+    }
+  }
 
+  /* Section heading, and the smaller heading for a group inside a section. */
+  .h2 {
+    @apply text-2xl font-semibold tracking-tight sm:text-[1.75rem];
+  }
+
+  /* An aside inside a section: a bordered note, used for help that is not the main path. */
+  .note {
+    @apply rounded-md border p-4 sm:p-5;
+  }
+
+  /* Media may run edge to edge on phones (DESIGN.md: screenshots may be wider than text). */
+  .bleed {
+    @apply max-sm:-mx-4 max-sm:rounded-none max-sm:border-x-0;
+  }
 
   /* The query motif: a real query, in monospace, with the app's caret in the accent colour. */
   .q {
@@ -183,6 +213,28 @@
     display: block;
     width: 100%;
     height: auto;
+  }
+  /* On phones a whole app window is too small to read, so show its search box and the
+     first results near full size. The full image is one tap away under the crop. */
+  @media (max-width: 639px) {
+    .shot-crop {
+      aspect-ratio: 1;
+    }
+    .shot-crop img {
+      width: 340%;
+      max-width: none;
+      transform: translate(-13.2%, -3.6%);
+    }
+    /* Settings: the Index block (Keep the index, Use less memory, hidden files),
+       source pixels 494 to 1074 across and 494 to 772 down of the 1600 by 900 image. */
+    .shot-crop-settings {
+      aspect-ratio: 580 / 278;
+    }
+    .shot-crop-settings img {
+      width: 275.9%;
+      max-width: none;
+      transform: translate(-30.875%, -54.89%);
+    }
   }
 
 
@@ -213,8 +265,9 @@
   .prose-doc a {
     @apply link;
   }
+  /* Inline code in prose uses the query motif's monospace, without a chip. */
   .prose-doc :not(pre) > code {
-    @apply rounded-sm bg-muted px-1.5 py-0.5 text-[0.9em];
+    @apply font-mono text-[0.9375em] text-foreground;
   }
   .prose-doc pre {
     @apply code-block my-4;
@@ -226,8 +279,9 @@
 }
 
 /* Buttons: 44px tall, 6px radius. Hover darkens, press sinks by an inset line, disabled is dashed. */
+/* On phones a button on its own line spans the column, so every primary action has the same width. */
 @utility btn {
-  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-5 text-[0.9375rem] py-2 text-center font-semibold no-underline transition-colors;
+  @apply max-sm:w-full inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-5 text-[0.9375rem] py-2 text-center font-semibold no-underline transition-colors;
 }
 
 @utility btn-primary {
@@ -249,6 +303,21 @@
 
 @utility code-block {
   @apply overflow-x-auto rounded-md border bg-muted px-4 py-3 text-sm leading-7;
+}
+
+/* Commands wrap instead of running off the edge. Each line is a .ln span; a wrapped line
+   gets a hanging indent so it reads as the same command. Copying still gives one line. */
+@utility code-lines {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  & .ln {
+    display: block;
+    padding-left: 2ch;
+    text-indent: -2ch;
+  }
+  & .ln-gap {
+    margin-top: 0.75rem;
+  }
 }
 
 /* The app's text caret, in the accent colour, after a query that is "being typed". Static: no blink. */

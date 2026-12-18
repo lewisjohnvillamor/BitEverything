@@ -1,0 +1,7 @@
+---
+// Plain text with `backticks` around query syntax or commands: those parts render in the
+// query motif's monospace, so syntax inside a sentence reads as something you type.
+interface Props { text: string }
+const parts = Astro.props.text.split("`");
+---
+{parts.map((p, i) => (i % 2 === 1 ? <code class="q">{p}</code> : p))}

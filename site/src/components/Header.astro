@@ -37,7 +37,7 @@ const isActive = (href: string) => path === href || (href !== "/" && path.starts
       </a>
       <ThemeToggle />
       <a href="/download/" class="btn-primary ml-1 hidden sm:inline-flex">Download</a>
-      <MobileMenu client:media="(max-width: 1023px)" items={NAV} current={path} />
+      <MobileMenu client:media="(max-width: 1023px)" items={NAV} current={path} sourceHref={GITHUB_URL} />
     </div>
   </div>
 </header>

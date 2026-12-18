@@ -10,7 +10,7 @@ const all = [{ name: "Home", path: "/" }, ...crumbs];
         {i > 0 && <span aria-hidden="true">/</span>}
         {i === all.length - 1
           ? <span aria-current="page" class="text-foreground">{c.name}</span>
-          : <a href={c.path} class="inline-flex min-h-11 items-center underline-offset-4 hover:text-foreground hover:underline">{c.name}</a>}
+          : <a href={c.path} class="-mx-1.5 inline-flex min-h-11 min-w-11 items-center justify-center px-1.5 underline-offset-4 hover:text-foreground hover:underline">{c.name}</a>}
       </li>
     ))}
   </ol>

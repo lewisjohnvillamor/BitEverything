@@ -22,9 +22,22 @@ interface Props {
 type Plan = "free" | "pro";
 
 const toggleItem =
-  "h-11 rounded-[5px] border-0 px-5 text-[0.9375rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground " +
+  "h-11 justify-center rounded-[5px] max-sm:w-full max-sm:px-2 border-0 px-5 text-[0.9375rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground " +
   "data-[state=on]:bg-background data-[state=on]:font-semibold data-[state=on]:text-foreground data-[state=on]:shadow-[0_0_0_1px_var(--input)] " +
   "data-[state=on]:hover:bg-background focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-0";
+
+function BuyAction({ tier, className = "" }: { tier: PlanTier; className?: string }) {
+  return tier.ready ? (
+    <a href={tier.checkoutUrl} rel="noopener" className={"btn-primary " + className}>
+      Buy {tier.name}
+    </a>
+  ) : (
+    // TODO: enable once the Polar checkout link for this tier is set (src/config.ts, POLAR_CHECKOUT).
+    <button type="button" disabled className={"btn-disabled " + className} aria-label={`Buy ${tier.name}: coming soon`}>
+      Coming soon
+    </button>
+  );
+}
 
 export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloadHref }: Props) {
   const [plan, setPlan] = useState<Plan>("pro");
@@ -56,7 +69,7 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
         onValueChange={choose}
         aria-label="Show plan"
         spacing={1}
-        className="rounded-md bg-muted p-1"
+        className="rounded-md bg-muted p-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
       >
         <ToggleGroupItem value="free" aria-controls="plan-free" className={toggleItem}>
           Free app
@@ -68,11 +81,11 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
 
       {/* Both panels are in the HTML, and visible until hydration, so search engines and readers without JavaScript see every plan. */}
       <section id="plan-free" aria-labelledby="plan-free-title" hidden={mounted && plan !== "free"} className="mt-10 max-w-3xl">
-        <div className="rounded-md border p-6 sm:p-8">
+        <div className="rounded-md border p-5 sm:p-8">
           <h2 id="plan-free-title" className="text-xl font-semibold">
             BitEverything, the search app
           </h2>
-          <p className="mt-2 flex items-baseline gap-2">
+          <p className="mt-2 flex flex-col items-start gap-1 sm:flex-row sm:items-baseline sm:gap-2">
             <span className="text-4xl font-semibold tracking-tight">$0</span>
             <span className="text-muted-foreground">free under the MIT license, no account</span>
           </p>
@@ -95,9 +108,33 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
           The tiers differ only in how many people and devices may use the license. Each is a one-time payment in US dollars.
         </p>
 
-        <table className="mt-6 w-full max-w-4xl border-collapse text-left">
+        {/* Phones: each tier is its own block, price beside the name, counts in one aligned row. */}
+        <ul className="mt-6 space-y-3 sm:hidden">
+          {tiers.map((t) => (
+            <li key={t.id} className="rounded-md border p-5">
+              <div className="flex items-baseline justify-between gap-4">
+                <h3 className="text-lg font-semibold">{t.name}</h3>
+                <p className="text-2xl font-semibold tracking-tight tabular-nums">${t.price}</p>
+              </div>
+              <p className="mt-1 text-muted-foreground">{t.blurb}</p>
+              <dl className="mt-4 grid grid-cols-2 gap-4 border-t pt-3">
+                <div>
+                  <dt className="text-sm text-muted-foreground">Users</dt>
+                  <dd className="font-semibold tabular-nums">{t.users}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-muted-foreground">Devices</dt>
+                  <dd className="font-semibold tabular-nums">{t.devices}</dd>
+                </div>
+              </dl>
+              <BuyAction tier={t} className="mt-4" />
+            </li>
+          ))}
+        </ul>
+
+        <table className="mt-6 w-full max-w-4xl border-collapse text-left max-sm:hidden">
           <caption className="sr-only">BitEverything Pro tiers compared</caption>
-          <thead className="max-sm:sr-only">
+          <thead>
             <tr className="border-b-2 border-foreground/80">
               <th scope="col" className="py-2.5 pr-4 font-semibold">Tier</th>
               <th scope="col" className="py-2.5 pr-4 text-right font-semibold">Users</th>
@@ -110,33 +147,16 @@ export default function PricingPlans({ tiers, proIncludes, freeIncludes, downloa
           </thead>
           <tbody>
             {tiers.map((t) => (
-              <tr key={t.id} className="border-b max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-3 max-sm:gap-y-1 max-sm:py-4">
-                <th scope="row" className="py-4 pr-4 align-top font-normal max-sm:col-span-3 max-sm:py-0">
+              <tr key={t.id} className="border-b">
+                <th scope="row" className="py-4 pr-4 align-top font-normal">
                   <span className="block font-semibold">{t.name}</span>
                   <span className="block text-sm text-muted-foreground">{t.blurb}</span>
                 </th>
-                <td className="py-4 pr-4 text-right align-top tabular-nums max-sm:py-0 max-sm:text-left">
-                  <span className="text-sm text-muted-foreground sm:hidden">Users </span>
-                  {t.users}
-                </td>
-                <td className="py-4 pr-4 text-right align-top tabular-nums max-sm:py-0 max-sm:text-left">
-                  <span className="text-sm text-muted-foreground sm:hidden">Devices </span>
-                  {t.devices}
-                </td>
-                <td className="py-4 pr-4 text-right align-top font-semibold tabular-nums max-sm:py-0 max-sm:text-left">
-                  ${t.price}
-                </td>
-                <td className="py-3 text-right align-top max-sm:col-span-3 max-sm:pt-2 max-sm:text-left">
-                  {t.ready ? (
-                    <a href={t.checkoutUrl} rel="noopener" className="btn-primary">
-                      Buy {t.name}
-                    </a>
-                  ) : (
-                    // TODO: enable once the Polar checkout link for this tier is set (src/config.ts, POLAR_CHECKOUT).
-                    <button type="button" disabled className="btn-disabled" aria-label={`Buy ${t.name}: coming soon`}>
-                      Coming soon
-                    </button>
-                  )}
+                <td className="py-4 pr-4 text-right align-top tabular-nums">{t.users}</td>
+                <td className="py-4 pr-4 text-right align-top tabular-nums">{t.devices}</td>
+                <td className="py-4 pr-4 text-right align-top text-lg font-semibold tabular-nums">${t.price}</td>
+                <td className="py-3 text-right align-top">
+                  <BuyAction tier={t} />
                 </td>
               </tr>
             ))}

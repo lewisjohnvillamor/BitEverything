@@ -2,13 +2,17 @@
 import { BENCH_VERSION } from "@/data/facts";
 interface Props {
   label: string;
+  /** Optional heading line above the table, so a long label does not squeeze the first column. */
+  title?: string;
   rows: { metric: string; be: string; ev: string; note?: string; query?: boolean }[];
   caption?: string;
   /** Names the scroll region for keyboard and screen reader users, since narrow screens scroll the table sideways. */
   scrollLabel: string;
 }
-const { label, rows, caption, scrollLabel } = Astro.props;
+const { label, title, rows, caption, scrollLabel } = Astro.props;
 ---
+<div>
+{title && <p class="mb-2 font-semibold">{title}</p>}
 <div class="overflow-x-auto" tabindex="0" role="region" aria-label={scrollLabel}>
   <table class="w-full border-collapse text-left text-[0.9375rem]">
     {caption && <caption class="caption-bottom pt-3 text-left text-sm text-muted-foreground">{caption}</caption>}
@@ -22,14 +26,15 @@ const { label, rows, caption, scrollLabel } = Astro.props;
     <tbody>
       {rows.map((r) => (
         <tr class="border-b align-top">
-          <th scope="row" class="py-2.5 pr-4 font-normal">
-            {r.query ? <code class="q">{r.metric}</code> : r.metric}
+          <th scope="row" class="py-3 pr-4 font-normal">
+            {r.query ? <code class="q break-all">{r.metric}</code> : r.metric}
             {r.note && <span class="block text-sm text-muted-foreground">{r.note}</span>}
           </th>
-          <td class="py-2.5 pr-4 text-right font-semibold whitespace-nowrap tabular-nums">{r.be}</td>
-          <td class="py-2.5 text-right whitespace-nowrap text-muted-foreground tabular-nums">{r.ev}</td>
+          <td class="py-3 pr-4 text-right font-semibold whitespace-nowrap tabular-nums">{r.be}</td>
+          <td class="py-3 text-right whitespace-nowrap text-muted-foreground tabular-nums">{r.ev}</td>
         </tr>
       ))}
     </tbody>
   </table>
+</div>
 </div>

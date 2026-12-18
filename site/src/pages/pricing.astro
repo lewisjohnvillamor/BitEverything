@@ -41,24 +41,28 @@ const faq: FaqItem[] = [
   <div class="wrap">
     <PricingPlans client:load tiers={tiers} proIncludes={PRO_INCLUDES} freeIncludes={FREE_INCLUDES} downloadHref="/download/" />
 
-    <section aria-labelledby="compare-plans" class="mt-20 border-t pt-10">
+    <section aria-labelledby="compare-plans" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-        <h2 id="compare-plans" class="text-2xl font-semibold tracking-tight">Free and Pro side by side</h2>
+        <h2 id="compare-plans" class="h2">Free and Pro side by side</h2>
         <div class="max-w-3xl">
           <table class="w-full border-collapse text-left">
-            <thead>
+            <thead class="max-sm:hidden">
               <tr class="border-b-2 border-foreground/80">
                 <th scope="col" class="py-2.5 pr-4 font-semibold">Feature</th>
                 <th scope="col" class="w-16 py-2.5 pr-2 text-center font-semibold sm:w-24">Free</th>
                 <th scope="col" class="w-16 py-2.5 text-center font-semibold sm:w-24">Pro</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody class="max-sm:border-t-2 max-sm:border-foreground/80">
               {rows.map(([name, free, pro]) => (
                 <tr class="border-b">
-                  <th scope="row" class="py-3 pr-4 font-normal">{name}</th>
+                  <th scope="row" class="py-3 pr-4 font-normal">
+                    {name}
+                    {/* Phones show one short line instead of two Yes/No columns. */}
+                    <span class="mt-0.5 block text-sm text-muted-foreground sm:hidden">{free && pro ? "Free and Pro" : "Pro only"}</span>
+                  </th>
                   {[free, pro].map((v) => (
-                    <td class="py-3 text-center">{v ? "Yes" : <span class="text-muted-foreground">No</span>}</td>
+                    <td class="py-3 text-center max-sm:hidden">{v ? "Yes" : <span class="text-muted-foreground">No</span>}</td>
                   ))}
                 </tr>
               ))}
@@ -72,5 +76,5 @@ const faq: FaqItem[] = [
     </section>
   </div>
 
-  <div class="mt-20"><Faq items={faq} heading="Pricing questions" /></div>
+  <Faq items={faq} heading="Pricing questions" />
 </Base>
