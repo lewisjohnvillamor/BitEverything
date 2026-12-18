@@ -19,9 +19,11 @@ No release has been published on GitHub yet, so [Releases](https://github.com/le
 | Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
 | Windows, Microsoft Store | Store package | Coming soon. |
 | macOS (Intel and Apple silicon), in testing | Disk image or ZIP | Open the disk image, or unzip, and move BitEverything to Applications. |
-| Linux (x64), in testing | Debian package or tarball | `sudo apt install ./BitEverything-<version>-amd64.deb`, or extract the tarball and run `bin/biteverything`. |
+| Linux (x64 and ARM64), in testing | Debian package, RPM package, AppImage or tarball | Debian and Ubuntu: `sudo apt install ./BitEverything-<version>-amd64.deb` (`arm64` on ARM). Fedora and openSUSE: `sudo dnf install ./BitEverything-<version>-x86_64.rpm` or `sudo zypper install ./BitEverything-<version>-x86_64.rpm` (`aarch64` on ARM). Any distribution: make the `.AppImage` executable and run it, or extract the tarball and run `bin/biteverything`. |
 
-The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**. The Mac app has an ad hoc signature without Apple notarization, so macOS may also ask before the first launch. You can always [build from source](#build-from-source).
+The Linux builds need glibc 2.31 or later (Ubuntu 20.04, Debian 11, Fedora 32, RHEL 9 and newer) and use the system's graphics drivers. A link to the AppImage named `bite` runs the command line search.
+
+The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**. The Mac app has an ad hoc signature without Apple notarization, so macOS may also ask before the first launch. Builds will be signed and notarized once the Apple Developer ID is set up ([how](docs/signing.md)). You can always [build from source](#build-from-source).
 
 ## Features
 

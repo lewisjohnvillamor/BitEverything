@@ -35,14 +35,25 @@ PLIST
 plutil -lint "$root/Info.plist"
 arch=$(lipo -archs "$root/MacOS/$name")
 output="dist/$name-$version-macOS-$arch"
+# With a Developer ID identity the app is signed with the hardened runtime
+# and notarized. It needs no entitlements: see docs/signing.md.
+# APPLE_NOTARY_KEYCHAIN names the keychain that holds the notarytool
+# profile when it is not in the default search list, as in CI.
+notary=()
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   : "${APPLE_NOTARY_PROFILE:?Supply a notarytool keychain profile for distribution builds}"
+  notary=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+  if [[ -n "${APPLE_NOTARY_KEYCHAIN:-}" ]]; then
+    notary+=(--keychain "$APPLE_NOTARY_KEYCHAIN")
+  fi
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$root/MacOS/bite"
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$bundle"
   ditto -c -k --keepParent "$bundle" target/notarize.zip
-  xcrun notarytool submit target/notarize.zip --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+  xcrun notarytool submit target/notarize.zip "${notary[@]}" --wait
   xcrun stapler staple "$bundle"
   xcrun stapler validate "$bundle"
+  # Gatekeeper should now accept it as notarized Developer ID software.
+  spctl --assess --type execute --verbose=4 "$bundle"
 else
   codesign --force --sign - "$root/MacOS/bite"
   codesign --force --sign - "$bundle"
@@ -55,8 +66,9 @@ ln -s /Applications "$stage/Applications"
 hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "$output.dmg"
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$output.dmg"
-  xcrun notarytool submit "$output.dmg" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$output.dmg" "${notary[@]}" --wait
   xcrun stapler staple "$output.dmg"
   xcrun stapler validate "$output.dmg"
+  spctl --assess --type open --context context:primary-signature --verbose=4 "$output.dmg"
 fi
 hdiutil verify "$output.dmg"

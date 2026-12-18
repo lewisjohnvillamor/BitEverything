@@ -15,6 +15,9 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: X64
+          # ARM64 Linux, built and tested natively.
+          - os: ubuntu-24.04-arm
+            arch: ARM64
           - os: windows-latest
             arch: X64
           - os: macos-15-intel
@@ -25,6 +28,9 @@ jobs:
     name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      # The Rust target for the Linux builds, with the oldest glibc they support.
+      LINUX_TARGET: ${{ matrix.arch == 'ARM64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,21 +83,39 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
           "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.0 ziglang==0.17.1
-          PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.31
-          newest=$(readelf -VW target/x86_64-unknown-linux-gnu/release/{biteverything,bite} |
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --locked --release --target "$LINUX_TARGET.2.31"
+          newest=$(readelf -VW "target/$LINUX_TARGET/release/"{biteverything,bite} |
             grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
           echo "Newest glibc symbol version used: $newest"
           test -n "$newest"
           dpkg --compare-versions "$newest" le 2.31
+      # Signs with Developer ID and notarizes once the Apple secrets exist
+      # (see docs/signing.md). Without them the app keeps an ad hoc
+      # signature. Pull requests are not notarized.
+      - name: Prepare Developer ID signing
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: bash packaging/mac-signing.sh setup
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - if: runner.os == 'macOS'
         run: bash packaging/mac.sh
       - name: Install the Linux packaging tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y imagemagick dpkg-dev binutils desktop-file-utils appstream lintian
-      - if: runner.os == 'Linux'
-        run: bash packaging/linux.sh
-        env:
-          BIN_DIR: target/x86_64-unknown-linux-gnu/release
+        run: sudo apt-get update && sudo apt-get install -y imagemagick dpkg-dev binutils desktop-file-utils appstream lintian rpm
+      - name: Build the Debian package, tarball, AppImage and RPM
+        if: runner.os == 'Linux'
+        run: |
+          BIN_DIR="target/$LINUX_TARGET/release" bash packaging/linux.sh
+          bash packaging/appimage.sh
+          bash packaging/rpm.sh
       - name: Check the Linux package metadata
         if: runner.os == 'Linux'
         run: |
@@ -107,12 +131,32 @@ jobs:
             mkdir -p /root/docs && touch /root/docs/hello-report.txt
             bite -n 5 hello report | grep -q hello-report.txt
             status=0; timeout 8 xvfb-run -a biteverything || status=$?
+            test "$status" -eq 124
+            # The AppImage, using the libraries the package pulled in. It
+            # extracts itself, since containers have no FUSE.
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            mkdir /opt/link && ln -s /dist/BitEverything-*.AppImage /opt/link/bite
+            /opt/link/bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a /dist/BitEverything-*.AppImage || status=$?
+            test "$status" -eq 124'
+      - name: Install and start the RPM package on Fedora
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" quay.io/fedora/fedora:latest sh -ec '
+            dnf install -y -q /dist/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth
+            rpm -q --requires biteverything
+            mkdir -p /root/docs && touch /root/docs/hello-report.txt
+            bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a biteverything || status=$?
             test "$status" -eq 124'
       - name: Exercise desktop platform tests
         run: cargo test --locked --release --bin biteverything -- --nocapture
       - name: Check native macOS quick search window
         if: runner.os == 'macOS'
         run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: bash packaging/mac-signing.sh cleanup
       - uses: actions/upload-artifact@v4
         with:
           name: BitEverything-${{ runner.os }}-${{ matrix.arch }}
