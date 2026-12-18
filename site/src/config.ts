@@ -39,14 +39,20 @@ export const RELEASES_URL = `${GITHUB_URL}/releases/latest`;
 export const BUILDS_URL = `${GITHUB_URL}/actions/workflows/desktop.yml`;
 
 /**
- * Where every Download button points. env: PUBLIC_DOWNLOAD_URL
- * No GitHub release has been published yet, so the default is the Desktop builds
- * workflow page (downloads there need a GitHub sign-in). Once a release exists, set
- * PUBLIC_DOWNLOAD_URL to RELEASES_URL (".../releases/latest").
+ * True once a GitHub release has been published. env: PUBLIC_RELEASED=1
+ * False (the default): every download button opens the Desktop builds workflow page,
+ * whose run artifacts need a GitHub sign-in. True: each button links straight to its
+ * file under /releases/latest/download/, using the stable names from release.yml.
  */
-export const DOWNLOAD_URL = pick("PUBLIC_DOWNLOAD_URL", BUILDS_URL);
+export const RELEASED = env.PUBLIC_RELEASED === "1";
+/** Where the general Download links point: the latest release, or the builds page until one exists. */
+export const DOWNLOAD_URL = RELEASED ? RELEASES_URL : BUILDS_URL;
 /** True when downloads come from a published GitHub release rather than workflow artifacts. */
-export const DOWNLOADS_FROM_RELEASE = DOWNLOAD_URL.includes("/releases");
+export const DOWNLOADS_FROM_RELEASE = RELEASED;
+/** The direct link to one release file by its stable name, or the builds page before a release. */
+export function fileUrl(stableName: string): string {
+  return RELEASED ? `${GITHUB_URL}/releases/latest/download/${stableName}` : BUILDS_URL;
+}
 export const ISSUES_URL = `${GITHUB_URL}/issues`;
 export const HEADTOHEAD_URL = `${GITHUB_URL}/blob/main/docs/headtohead.md`;
 export const PRIVACY_SOURCE_URL = `${GITHUB_URL}/blob/main/docs/privacy.md`;
@@ -131,7 +137,8 @@ export const FREE_INCLUDES: string[] = [
   "Results as you type across every drive",
   "NTFS file table indexing and change journal",
   "Filters, regex: patterns and content: search",
-  "Quick search window, tray icon on Windows, light and dark",
+  "Quick search window, light and dark, tray icon on Windows",
+  "Windows and Linux, plus a macOS preview",
   "bite command-line tool",
   "No account, no telemetry, no internet connections",
   "MIT licensed, source on GitHub",

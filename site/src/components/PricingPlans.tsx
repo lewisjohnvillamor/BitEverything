@@ -94,7 +94,7 @@ export default function PricingPlans({ tiers, freeIncludes, downloadHref }: Prop
             ))}
           </ul>
           <a href={downloadHref} className="btn-primary mt-7">
-            Download for Windows
+            Download the app
           </a>
         </div>
       </section>

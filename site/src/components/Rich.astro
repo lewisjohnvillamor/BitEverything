@@ -4,4 +4,4 @@
 interface Props { text: string }
 const parts = Astro.props.text.split("`");
 ---
-{parts.map((p, i) => (i % 2 === 1 ? <code class="q">{p}</code> : p))}
+{parts.map((p, i) => (i % 2 === 1 ? <code class={p.length <= 24 ? "q whitespace-nowrap" : "q"}>{p}</code> : p))}

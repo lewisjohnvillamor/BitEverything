@@ -30,7 +30,7 @@ jobs:
         env:
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL || 'https://biteverything.pages.dev' }}
           PUBLIC_LICENSING_URL: ${{ vars.PUBLIC_LICENSING_URL }}
-          PUBLIC_DOWNLOAD_URL: ${{ vars.PUBLIC_DOWNLOAD_URL }}
+          PUBLIC_RELEASED: ${{ vars.PUBLIC_RELEASED }}
           PUBLIC_PRO_DOWNLOAD_URL: ${{ vars.PUBLIC_PRO_DOWNLOAD_URL }}
       # Publishes to the Cloudflare Pages project "biteverything". The token
       # needs Account > Cloudflare Pages > Edit; set it as the repository

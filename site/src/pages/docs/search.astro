@@ -30,7 +30,7 @@ const bite = [
 
 // Text in `backticks` is typed syntax and renders in monospace.
 const keys = [
-  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app. Change it in Settings. It works on Windows, and in the test builds on macOS and X11; on Wayland, bind `biteverything --quick` in your compositor." },
+  { k: ["Ctrl", "Shift", "Space"], a: "Open quick search from any app. Change it in Settings. On Wayland, bind `biteverything --quick` in your compositor." },
   { k: ["↑", "↓"], sep: "/", a: "Move through results" },
   { k: ["Enter"], a: "Open the selected file" },
   { k: ["Shift", "Enter"], a: "Show it in its folder" },
@@ -49,6 +49,8 @@ const faq: FaqItem[] = [
   { q: "How do I find files of one type?", a: "Add ext: followed by the extension, for example ext:pdf, or several separated by commas: ext:pdf,docx." },
   { q: "How do I search inside files?", a: "Add a content: term, for example content:\"quarterly budget\" ext:txt. BitEverything then reads regular files under 64 MiB that match the rest of the search, as UTF-8 or UTF-16 text, matching accented letters in any case. Files are read only for searches that include content:. Narrowing with ext: or path: keeps it fast." },
   { q: "How are results ordered?", a: "Exact and prefix matches come first, then recently modified items. Click a column header to sort by name, location, date or size instead. Select a type and a location in the sidebar together to narrow the results further." },
+  { q: "Does search ignore accents?", a: "Name search does: resume finds résumé, whether the name stores é as one character (NFC) or as e plus an accent (NFD). regex: and content: keep accents distinct, so content:cafe does not find café." },
+  { q: "Which key opens quick search?", a: "Ctrl+Shift+Space on Windows and on Linux with X11, Cmd+Shift+Space on a Mac. Change it in Settings. On Wayland an app cannot set a global shortcut, so bind biteverything --quick to a key in your desktop's keyboard settings." },
   { q: "Which regex engine does it use?", a: "BitEverything's own. regex: patterns match the name and ignore case." },
 ];
 ---
@@ -99,7 +101,7 @@ const faq: FaqItem[] = [
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
         <div>
           <h2 id="keys" class="h2">Keyboard shortcuts</h2>
-          <p class="mt-2 text-muted-foreground">In the macOS test builds, use Cmd where Windows and Linux use Ctrl.</p>
+          <p class="mt-2 text-muted-foreground">On a Mac, use Cmd for Ctrl. Show in Finder is Cmd+Return, and Cmd+O opens.</p>
         </div>
         <dl class="max-w-3xl border-t">
           {keys.map((k) => (

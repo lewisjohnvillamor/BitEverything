@@ -10,7 +10,7 @@ Design Read: a product and download site for a free desktop file-search utility,
 
 - **What it is:** a small, fast tool that finds files by the part of a name you remember. It is free and open source. Pro is a separate paid program that lets AI assistants use the same search.
 - **Personality:** precise, quiet, factual. It proves instead of promising: real screenshots, measured numbers with their conditions, the exact query syntax. It never shouts.
-- **Platforms:** Windows 10 and 11 today. macOS and Linux are in testing and will be supported later; the site says so plainly and never implies one system is the product's identity. Nothing on the site is styled to imitate Windows, macOS or Linux.
+- **Platforms:** Windows 10 and 11 and Linux (x64 and ARM64) are supported; macOS (Intel and Apple silicon) is a preview until Apple notarizes it. The site says so plainly and never implies one system is the product's identity. Nothing on the site is styled to imitate Windows, macOS or Linux.
 
 ## Identity motif
 

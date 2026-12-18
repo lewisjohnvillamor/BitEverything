@@ -35,7 +35,7 @@ Screenshots are optimised at build time into AVIF and WebP (with a PNG fallback)
    - `NODE_VERSION` = `22`
    - `PUBLIC_SITE_URL` = the site's final address, e.g. `https://biteverything.pages.dev` or your custom domain. Used for canonical URLs, the sitemap, Open Graph tags, `robots.txt` and `llms.txt`.
    - `PUBLIC_LICENSING_URL` = the licensing Worker's real address. **Required for Pro.** The default, `https://biteverything-licensing.workers.dev`, is only a placeholder and not a valid Worker address (a `workers.dev` address has the form `<worker-name>.<account-subdomain>.workers.dev`), so left unset, `/thanks/` and `/recover/` call a host that does not exist. The build prints a warning while it is unset.
-   - `PUBLIC_DOWNLOAD_URL` = where the Download buttons point. Defaults to the Desktop builds workflow page, because no GitHub release has been published yet (downloads there need a GitHub sign-in). After publishing a release, set it to `https://github.com/lewisjohnvillamor/BitEverything/releases/latest`; the download page, footer, JSON-LD and `llms.txt` then describe it as a release.
+   - `PUBLIC_RELEASED` = `1` once a GitHub release is published. Unset (the default), every download button opens the Desktop builds workflow page, and the download page explains the GitHub sign-in and Artifacts steps. With `1`, each button links straight to its file at `https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/<stable name>`, using the stable names from the release workflow (`docs/releasing.md`), and the footer, JSON-LD and `llms.txt` point at the latest release. The names live in `src/data/downloads.ts`.
    - `PUBLIC_PRO_DOWNLOAD_URL` = where buyers download `biteverything-mcp`. While empty, `/pro/` and `/thanks/` say the download is coming soon.
    - `PUBLIC_POLAR_PERSONAL_URL`, `PUBLIC_POLAR_PROFESSIONAL_URL`, `PUBLIC_POLAR_TEAM_URL` = the Polar checkout links (see below).
 4. Save and deploy. Every push to the production branch rebuilds the site; other branches get preview URLs.
@@ -119,5 +119,5 @@ Add more shadcn/ui components with `npx shadcn@latest add <name>`; check that ne
 - Confirm the refund policy on `/terms/` (currently marked **Draft**).
 - Set the Polar checkout links and `PUBLIC_LICENSING_URL`, and the Worker's `SITE_ORIGINS`, `SITE_URL`, `MAIL_FROM` and `RESEND_API_KEY`.
 - Set `PUBLIC_PRO_DOWNLOAD_URL` to the `biteverything-mcp` download.
-- Publish a GitHub release, then set `PUBLIC_DOWNLOAD_URL` to `.../releases/latest`.
+- Publish a GitHub release, then set `PUBLIC_RELEASED` to `1` (a repository variable for the site workflow, or a Cloudflare Pages variable).
 - Set `PUBLIC_SITE_URL` to the final domain.

@@ -47,10 +47,11 @@ export function freeApp(screenshots: string[] = []): JsonLd {
     "@id": APP_ID,
     name: SITE_NAME,
     description:
-      "Free, open-source file-name search app for Windows 10 and 11. Results appear as you type across every drive; it reads the NTFS file table, makes no internet connections and has no account or telemetry. macOS and Linux versions are in testing.",
+      "Free, open-source file-name search app for Windows 10 and 11 and Linux, with a macOS preview. Results appear as you type across every drive; on Windows it reads the NTFS file table. It makes no internet connections and has no account or telemetry.",
     applicationCategory: "UtilitiesApplication",
-    // Only the systems supported today; macOS and Linux are in testing (test builds only).
-    operatingSystem: "Windows 10, Windows 11",
+    operatingSystem: "Windows 10, Windows 11, Linux, macOS",
+    processorRequirements: "x64 or ARM64",
+    softwareRequirements: "Linux: glibc 2.30 or later and OpenGL",
     softwareVersion: APP_VERSION,
     url: SITE_URL + "/",
     downloadUrl: DOWNLOAD_URL,

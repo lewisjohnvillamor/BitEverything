@@ -14,7 +14,7 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Which operating systems does it run on?",
-    a: "Windows 10 and 11 today, as an installer or a portable ZIP; a Microsoft Store package is coming soon. macOS (Intel and Apple silicon) and Linux are in testing and will be supported later. Their builds exist only as test builds on GitHub for now.",
+    a: "Windows 10 and 11 (installer or portable ZIP) and Linux on x64 and ARM64 (AppImage, .deb, .rpm or tarball). macOS on Apple silicon and Intel is a preview, not yet notarized by Apple. A Microsoft Store version is coming soon.",
   },
   {
     q: "How does it index a whole drive so fast?",
@@ -29,8 +29,8 @@ export const HOME_FAQ: Faq[] = [
     a: "Yes, when you ask. A content: term reads regular files under 64 MiB that match the rest of the search, in UTF-8 or UTF-16, matching accented letters in any case. Otherwise it reads only names, sizes and dates. Narrowing with ext: or path: keeps it fast.",
   },
   {
-    q: "What does it need from my PC?",
-    a: "Windows 10 or 11. (macOS and Linux are in testing.) Administrator rights are optional: they let the first index of a whole drive read the NTFS file table. For very large collections, low-memory mode (Use less memory in Settings) keeps the index in a mapped file instead of memory.",
+    q: "What does it need from my computer?",
+    a: "On Windows, administrator rights are optional: they let the first index of a whole drive read the NTFS file table. On Linux it needs glibc 2.30 or later and OpenGL; on very large folder trees it uses at most half of the inotify watch limit and checks the rest every minute, and the footer shows a command to raise the limit. On a Mac, Full Disk Access is optional, only to search protected folders. For very large collections, low-memory mode (Use less memory in Settings) keeps the index in a mapped file instead of memory.",
   },
 ];
 

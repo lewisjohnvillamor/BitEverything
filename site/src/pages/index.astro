@@ -6,7 +6,7 @@ import Rich from "@/components/Rich.astro";
 import { HOME_FAQ } from "@/data/faq";
 import { screenshotUrls } from "@/data/shots";
 import { VOLUMES, SEARCH_RANGE, searchDash } from "@/data/facts";
-import { APP_VERSION, BUILDS_URL, SITE_URL, TIERS } from "@/config";
+import { APP_VERSION, SITE_URL, TIERS } from "@/config";
 import { faqPage, freeApp, tourVideo } from "@/lib/schema";
 
 const screenshots = await screenshotUrls(SITE_URL);
@@ -17,8 +17,8 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
   {
     title: "Indexing",
     items: [
-      { term: "Reads the NTFS file table", text: "When run as administrator." },
-      { term: "Starts where it left off", text: "The change journal catches up at launch." },
+      { term: "Reads the NTFS file table", text: "On Windows, run as administrator." },
+      { term: "Starts where it left off", text: "On Windows, the NTFS change journal catches up at launch." },
       { term: "Low-memory mode", text: "179 million entries in 45 MB of its own memory." },
     ],
   },
@@ -28,14 +28,15 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
       { term: "Filters", text: "`ext:` `size:` `date:` `path:` `-word` `\"phrase\"`" },
       { term: "`regex:` patterns", text: "With its own engine." },
       { term: "`content:` search", text: "Inside text files, only when you ask." },
+      { term: "Ignores accents", text: "`resume` finds résumé." },
     ],
   },
   {
     title: "Every day",
     items: [
-      { term: "Quick search", text: "Ctrl+Shift+Space over any app on Windows." },
+      { term: "Quick search", text: "Ctrl+Shift+Space over any app (Cmd on a Mac). On Wayland, bind `biteverything --quick`." },
       { term: "`bite` on the command line", text: "", code: "bite invoice ext:pdf" },
-      { term: "Fits Windows 11", text: "Segoe UI, your accent colour, light and dark." },
+      { term: "Looks native on Windows 11", text: "Segoe UI, your accent colour, light and dark." },
     ],
   },
   {
@@ -58,7 +59,7 @@ const perf = [
 
 <Base
   title="BitEverything: free file search that shows results as you type"
-  description="Free, open-source (MIT) file search for Windows 10 and 11. Find any file by the part of its name you remember, with results as you type, all offline."
+  description="Free, open-source (MIT) file search for Windows and Linux, with a macOS preview. Find any file by the part of its name you remember, with results as you type, all offline."
   path="/"
   jsonLd={[freeApp(screenshots), tourVideo(), faqPage(HOME_FAQ)]}
 >
@@ -70,12 +71,12 @@ const perf = [
       Results as you type, across every drive. No account, no internet connection.
     </p>
     <div class="mt-8 flex flex-col gap-3 sm:flex-row">
-      <a href="/download/" class="btn-primary">Download for Windows</a>
+      <a href="/download/" class="btn-primary" data-os-cta>Download for Windows</a>
       <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
     </div>
     <p class="mt-6 max-w-[38rem] text-sm text-muted-foreground">
       <span class="block font-medium text-foreground">Free and open source (MIT), version {APP_VERSION}.</span>
-      <span class="mt-1 block">Windows 10 and 11 today. macOS and Linux are in testing and will be supported later; their <a class="link" href="/download/#testing">test builds</a> are on GitHub.</span>
+      <span class="mt-1 block">Windows 10 and 11, Linux (x64 and ARM64), and a <a class="link" href="/download/#macos">macOS preview</a>.</span>
     </p>
   </section>
 
@@ -178,12 +179,30 @@ const perf = [
     <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
       <div>
         <h2 id="get-title" class="text-xl font-semibold">BitEverything {APP_VERSION} is free</h2>
-        <p class="mt-1 text-muted-foreground">For Windows 10 and 11. No account, no telemetry.</p>
+        <p class="mt-1 text-muted-foreground">Windows and Linux, plus a macOS preview. No account, no telemetry.</p>
       </div>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap">Download for Windows</a>
-        <a href={BUILDS_URL} class="link inline-flex min-h-11 items-center self-start sm:self-auto">macOS and Linux test builds</a>
+        <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap" data-os-cta>Download for Windows</a>
+        <nav aria-label="Downloads by system" class="flex flex-wrap gap-x-5">
+          <a href="/download/#windows" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Windows</a>
+          <a href="/download/#linux" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Linux</a>
+          <a href="/download/#macos" class="link inline-flex min-h-11 min-w-11 items-center justify-center">macOS preview</a>
+        </nav>
       </div>
     </div>
   </section>
+
+  <!-- Names the visitor's system on the download buttons. Without JavaScript they stay "Download for Windows" and still lead to every download. -->
+  <script is:inline>
+    (() => {
+      const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      const os = /mac/i.test(p) && navigator.maxTouchPoints < 2 ? ["Mac", "macos"]
+        : /linux/i.test(p) && !/android/i.test(navigator.userAgent) ? ["Linux", "linux"] : null;
+      if (!os) return;
+      for (const a of document.querySelectorAll("[data-os-cta]")) {
+        a.textContent = "Download for " + os[0];
+        a.href = "/download/#" + os[1];
+      }
+    })();
+  </script>
 </Base>

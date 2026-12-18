@@ -1,0 +1,159 @@
+name: Release
+# Pushing a tag such as v1.0.1 builds and tests every platform with the
+# Desktop builds workflow, then creates a draft GitHub Release with those
+# exact files. The owner reviews the draft and publishes it by hand.
+# See docs/releasing.md.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release again, such as v1.0.1
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Check the tag against Cargo.toml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a version tag such as v1.0.1"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Compare with the version in Cargo.toml
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and test
+    needs: verify
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: refs/tags/${{ needs.verify.outputs.tag }}
+    # The Apple signing secrets, when they exist (docs/signing.md).
+    secrets: inherit
+    permissions:
+      contents: read
+
+  release:
+    name: Draft the GitHub Release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BitEverything-*
+          path: dist
+          merge-multiple: true
+      - name: Name the files and write checksums
+        run: |
+          v="$VERSION"
+          ls -l dist
+          mkdir release
+          # Built file, then the stable name that never changes between
+          # versions. The Microsoft Store package (.msix, .msixupload) is
+          # left out on purpose: it ships only through the Store.
+          while read -r built stable versioned; do
+            if [ ! -f "dist/$built" ]; then
+              echo "::error::Missing build output dist/$built"
+              exit 1
+            fi
+            cp "dist/$built" "release/${versioned:-$built}"
+            cp "dist/$built" "release/$stable"
+          done <<EOF
+          BitEverything-$v-Windows-x64-Setup.exe BitEverything-windows-x64-setup.exe
+          BitEverything-Windows-x64.zip BitEverything-windows-x64.zip BitEverything-$v-Windows-x64.zip
+          BitEverything-$v-macOS-arm64.dmg BitEverything-macos-arm64.dmg
+          BitEverything-$v-macOS-x86_64.dmg BitEverything-macos-x64.dmg
+          BitEverything-$v-macOS-arm64.zip BitEverything-macos-arm64.zip
+          BitEverything-$v-macOS-x86_64.zip BitEverything-macos-x64.zip
+          BitEverything-$v-x86_64.AppImage BitEverything-linux-x86_64.AppImage
+          BitEverything-$v-aarch64.AppImage BitEverything-linux-aarch64.AppImage
+          BitEverything-$v-amd64.deb BitEverything-linux-amd64.deb
+          BitEverything-$v-arm64.deb BitEverything-linux-arm64.deb
+          BitEverything-$v-x86_64.rpm BitEverything-linux-x86_64.rpm
+          BitEverything-$v-aarch64.rpm BitEverything-linux-aarch64.rpm
+          BitEverything-$v-linux-amd64.tar.gz BitEverything-linux-amd64.tar.gz
+          BitEverything-$v-linux-arm64.tar.gz BitEverything-linux-arm64.tar.gz
+          EOF
+          for file in release/*; do
+            case "$file" in *.msix | *.msixupload)
+              echo "::error::The Store package must not be attached"
+              exit 1 ;;
+            esac
+          done
+          (cd release && sha256sum -- * > ../SHA256SUMS.txt) && mv SHA256SUMS.txt release/
+          cat release/SHA256SUMS.txt
+      - name: Write the release notes
+        run: |
+          # The entry for this version in the Debian changelog, as a list.
+          awk -v want="biteverything ($VERSION)" '
+            index($0, want) == 1 { found = 1; next }
+            found && /^ -- / { exit }
+            found && /^  \* / { sub(/^  \* /, "- "); print }
+          ' packaging/linux/changelog > notes.md
+          if [ ! -s notes.md ]; then
+            echo "- BitEverything $VERSION for Windows, macOS and Linux." > notes.md
+          fi
+          {
+            echo
+            echo "Check a download against SHA256SUMS.txt with \`sha256sum -c SHA256SUMS.txt --ignore-missing\`."
+          } >> notes.md
+          cat notes.md
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::Release $TAG is already published. Bump the version for new files."
+              exit 1
+            fi
+            gh release edit "$TAG" --title "BitEverything $VERSION" --notes-file notes.md
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --draft --verify-tag "${prerelease[@]}" \
+              --title "BitEverything $VERSION" --notes-file notes.md
+          fi

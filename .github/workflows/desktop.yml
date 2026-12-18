@@ -1,6 +1,15 @@
 name: Desktop builds
 on:
   workflow_dispatch:
+  # The release workflow calls this one, so a release ships the builds that
+  # passed these tests. It passes the tag to build.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build, such as refs/tags/v1.0.1. Empty builds the triggering commit.
+        type: string
+        required: false
+        default: ''
   pull_request:
   push:
     branches: [main]
@@ -34,6 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Test the index, its saved form and the NTFS readers

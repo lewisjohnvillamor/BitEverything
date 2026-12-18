@@ -1,6 +1,12 @@
 # Linux and macOS: plan and status
 
-Status, 18 December 2026: the first batch below is done and passed CI on Windows, Ubuntu 24.04, macOS 15 Intel and macOS 15 Apple silicon: L1, L2, L4, L6, L8, L9, L10, L11, M1, M2, M3, M5, M6 (sign-in part) and M8. L5 (the GNOME title bar) and the second batch remain, as do the items that need the owner or a Mac (section B).
+Support status, 18 December 2026 (version 1.0.1, CI run 50332237647 at fbbeee9, all five jobs green):
+
+- **Windows 10 and 11, x64:** supported. Installer `.exe` and portable `.zip`, not yet code-signed. A Microsoft Store version is coming soon.
+- **Linux, x64 and ARM64:** supported. AppImage, `.deb` (Ubuntu 20.04+, Debian 11+), `.rpm` (tested on Fedora) and `.tar.gz`, built against glibc 2.31 and needing at most GLIBC_2.30. X11 and Wayland.
+- **macOS, Apple silicon and Intel:** preview. `.dmg`, not yet signed or notarized by Apple; signing switches on in CI once the secrets exist ([signing.md](signing.md)).
+
+Plan status, 18 December 2026: the first batch below is done and passed CI on Windows, Ubuntu 24.04, macOS 15 Intel and macOS 15 Apple silicon: L1, L2, L4, L6, L8, L9, L10, L11, M1, M2, M3, M5, M6 (sign-in part) and M8. L5 (the GNOME title bar) and the second batch remain, as do the items that need the owner or a Mac (section B).
 
 ## The plan
 

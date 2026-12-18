@@ -89,7 +89,7 @@ export default function MobileMenu({ items, current, sourceHref }: Props) {
             className="btn-primary w-full"
             onClick={() => setOpen(false)}
           >
-            Download for Windows
+            Download
           </a>
         </div>
       </nav>

@@ -11,7 +11,9 @@ import {
   SITE_URL,
   SUPPORTED_ASSISTANTS,
   TIERS,
+  fileUrl,
 } from "@/config";
+import { LINUX, MAC, WINDOWS } from "@/data/downloads";
 import { FOLDER, SCALE, VOLUMES, BENCH_VERSION, BENCH_RUNNER } from "@/data/facts";
 import { HOME_FAQ, PRO_FAQ } from "@/data/faq";
 
@@ -29,15 +31,15 @@ const bullets = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
 export const GET: APIRoute = () => {
   const sections = [
     "# BitEverything: full facts",
-    `> Free, open-source (MIT) file-name search app for Windows 10 and 11 (macOS and Linux in testing), by ${PUBLISHER}. Website: ${SITE_URL}/ · Source: ${GITHUB_URL} · Current version: ${APP_VERSION}.`,
+    `> Free, open-source (MIT) file-name search app for Windows 10 and 11 and Linux, with a macOS preview, by ${PUBLISHER}. Website: ${SITE_URL}/ · Source: ${GITHUB_URL} · Current version: ${APP_VERSION}.`,
     "## What it is",
     "BitEverything finds files and folders by the part of a name you remember. Results appear as you type, across every drive. It is written in Rust with the egui interface library.",
     bullets([
       `Publisher: ${PUBLISHER}`,
       "License: MIT (the app and the bite command-line tool)",
-      "Platforms: Windows 10 and 11 are supported today (installer .exe, portable .zip, Microsoft Store package coming soon). macOS (Intel and Apple silicon) and Linux are in testing and will be supported later; their builds exist only as test builds (Desktop builds workflow artifacts on GitHub)",
+      "Platforms: Windows 10 and 11, x64 (installer .exe, portable .zip; Microsoft Store version coming soon). Linux, x64 and ARM64 (AppImage, .deb for Ubuntu 20.04+ and Debian 11+, .rpm tested on Fedora, .tar.gz; glibc 2.30 or later, OpenGL, X11 or Wayland). macOS preview, Apple silicon and Intel (.dmg; not yet notarized by Apple, so the first open needs System Settings > Privacy & Security > Open Anyway)",
       DOWNLOADS_FROM_RELEASE
-        ? `Downloads: ${DOWNLOAD_URL}`
+        ? `Downloads (direct links to the latest release): ${[...WINDOWS, ...LINUX, ...MAC].flatMap((r) => r.files.map((f) => fileUrl(f.stable))).join(", ")}`
         : `Downloads: no GitHub release yet; builds for every platform are artifacts of the Desktop builds workflow (GitHub sign-in needed): ${DOWNLOAD_URL}`,
     ]),
     "## Features",
@@ -49,7 +51,9 @@ export const GET: APIRoute = () => {
       "regex: patterns, with its own regex engine",
       "content: search inside files (UTF-8 and UTF-16, accented letters in any case, regular files under 64 MiB, read only on request)",
       "Low-memory mode (Use less memory in Settings): the index lives in a mapped file",
-      "Quick search window with the global shortcut Ctrl+Shift+Space on Windows (and in the macOS and X11 test builds; on Wayland, bind biteverything --quick), and a tray icon on Windows",
+      "Quick search window with a global shortcut: Ctrl+Shift+Space on Windows and Linux X11, Cmd+Shift+Space on a Mac; on Wayland, bind biteverything --quick in the compositor. A tray icon on Windows",
+      "Name search ignores accents (resume finds résumé) and matches NFC and NFD forms; regex: and content: keep accents distinct",
+      "Live updates on Linux use inotify, with at most half of the watch limit; unwatched folders are checked every minute",
       "Light and dark themes; Windows 11 look with Segoe UI and the accent colour; the footer shows the app's own memory and CPU use",
       "No account, no telemetry, no internet connections; it listens only on 127.0.0.1, for the bite tool and Pro",
       "bite command-line tool",

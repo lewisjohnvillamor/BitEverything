@@ -2,7 +2,7 @@
 
 Find any file on your computer by the part of its name you remember. Results appear as you type, across every drive you choose. It is free and open source (MIT), and it makes no internet connections.
 
-BitEverything runs on Windows 10 and 11 today. macOS and Linux versions are in testing and will be supported later.
+BitEverything runs on Windows 10 and 11 and on Linux (x64 and ARM64). macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple.
 
 ![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
 
@@ -12,18 +12,22 @@ Published by Lewis Software Solutions. Written in Rust with [egui](https://githu
 
 ## Download
 
-No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your platform under **Artifacts**. Windows 10 and 11 are supported. The macOS and Linux builds are in testing: they exist only as these CI artifacts, and full support comes later. GitHub requires sign-in for these downloads. Extract the outer Actions archive first.
+No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your system under **Artifacts** (`BitEverything-Windows-X64`, `BitEverything-Linux-X64`, `BitEverything-Linux-ARM64`, `BitEverything-macOS-ARM64` or `BitEverything-macOS-X64`). GitHub requires sign-in for these downloads. Extract the outer Actions archive first. Once a release is out, each file will also have a fixed link, such as `https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/BitEverything-windows-x64-setup.exe` ([all names](docs/releasing.md)).
 
 | Platform | Package | How to run |
 | --- | --- | --- |
 | Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
 | Windows, Microsoft Store | Store package | Coming soon. |
-| macOS (Intel and Apple silicon), in testing | Disk image or ZIP | Open the disk image, or unzip, and move BitEverything to Applications. |
-| Linux (x64 and ARM64), in testing | Debian package, RPM package, AppImage or tarball | Debian and Ubuntu: `sudo apt install ./BitEverything-<version>-amd64.deb` (`arm64` on ARM). Fedora and openSUSE: `sudo dnf install ./BitEverything-<version>-x86_64.rpm` or `sudo zypper install ./BitEverything-<version>-x86_64.rpm` (`aarch64` on ARM). Any distribution: make the `.AppImage` executable and run it, or extract the tarball and run `bin/biteverything`. |
+| Linux (x64 and ARM64) | AppImage, Debian package, RPM package or tarball | Any distribution: `chmod +x` the `.AppImage` and run it. Ubuntu 20.04+ and Debian 11+: `sudo apt install ./BitEverything-<version>-amd64.deb` (`arm64` on ARM). Fedora and openSUSE: `sudo dnf install ./BitEverything-<version>-x86_64.rpm` or `sudo zypper install ./BitEverything-<version>-x86_64.rpm` (`aarch64` on ARM). Or extract the tarball and run `bin/biteverything`. |
+| macOS (Apple silicon and Intel), preview | Disk image (`.dmg`) | Open the disk image and move BitEverything to Applications. See the first-open steps below. |
 
-The Linux builds need glibc 2.31 or later (Ubuntu 20.04, Debian 11, Fedora 32, RHEL 9 and newer) and use the system's graphics drivers. A link to the AppImage named `bite` runs the command line search.
+The Linux builds need glibc 2.30 or later (Ubuntu 20.04, Debian 11, Fedora 32 and newer) and OpenGL, and run on X11 and Wayland. A link to the AppImage named `bite` runs the command line search. Live updates use inotify: on very large trees the app uses at most half of `fs.inotify.max_user_watches` and checks unwatched folders every minute, and the footer offers a `sysctl` command to raise the limit (the app never changes system settings).
 
-The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**. The Mac app has an ad hoc signature without Apple notarization, so macOS may also ask before the first launch. Builds will be signed and notarized once the Apple Developer ID is set up ([how](docs/signing.md)). You can always [build from source](#build-from-source).
+The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+The Mac app is not yet signed or notarized by Apple. On macOS 15 Sequoia and later, open it once (macOS blocks it), then go to **System Settings > Privacy & Security**, scroll to **Security**, choose **Open Anyway** and confirm with your password. Full Disk Access is optional, only to search protected folders. Builds will be signed and notarized once the Apple Developer ID is set up ([how](docs/signing.md)).
+
+You can always [build from source](#build-from-source).
 
 ## Features
 
@@ -34,7 +38,7 @@ The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen 
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
 - Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
-- A quick search window from any app with Ctrl + Shift + Space on Windows and in the X11 test build, or Cmd + Shift + Space in the macOS test build (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
+- A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
 - A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.
 - The `bite` command-line tool searches the same index from a terminal or script.
 - No account, no telemetry, no internet connections.
@@ -90,7 +94,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl + Shift + Space (Mac: Cmd + Shift + Space) | Quick search from any app (Windows; macOS and X11 in testing) |
+| Ctrl + Shift + Space (Mac: Cmd + Shift + Space) | Quick search from any app (on Wayland, bind `biteverything --quick`) |
 | Enter / Shift + Enter | Open / show in folder |
 | Mac: Return or Cmd + O / Cmd + Return | Open / show in Finder |
 | Space or F3 | Preview |
