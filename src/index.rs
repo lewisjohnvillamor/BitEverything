@@ -1792,7 +1792,9 @@ pub fn run(
     settings.roots = roots.iter().filter(outermost).cloned().collect();
     for folder in own_folders() {
         let folder = real(&folder);
-        if settings.allows(&folder) {
+        // Left out when it lies inside a location; a location the user chose
+        // to be the folder itself is respected, not emptied.
+        if settings.allows(&folder) && !settings.roots.contains(&folder) {
             settings.excluded.push(folder);
         }
     }
