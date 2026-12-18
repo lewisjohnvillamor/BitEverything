@@ -257,7 +257,7 @@ fn block_matches_obey_boundaries_case_and_filters() {
         let r = q.search(snapshot.clone(), || false).unwrap();
         let mut expected: Vec<_> = names
             .iter()
-            .filter(|s| s.to_lowercase().contains(&pattern.to_lowercase()))
+            .filter(|s| index::fold(s).contains(&index::fold(pattern)))
             .cloned()
             .collect();
         let mut actual: Vec<_> = (0..r.total)
@@ -470,8 +470,8 @@ fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
                 .iter()
                 .filter(|n| {
                     text.split(' ').all(|w| match w.strip_prefix('-') {
-                        Some(w) => !n.contains(w),
-                        None => n.contains(w),
+                        Some(w) => !n.contains(&index::fold(w)),
+                        None => n.contains(&index::fold(w)),
                     })
                 })
                 .count();

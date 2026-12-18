@@ -21,8 +21,10 @@ const MAGIC: &[u8; 8] = b"BitEvIdx";
 // 5 writes each run behind its own length, so a file can be written and
 // read without holding it whole. 6 keeps a name's own spelling as a case
 // mask where it can. 7 lists folders in path order, part by part, so they
-// go straight into blocks as they are read. 4 to 6 are still read.
-const VERSION: u32 = 7;
+// go straight into blocks as they are read. 8 folds names without accents
+// and composes letters with combining accents; names from 4 to 7 are still
+// read, and folded again as this build folds them.
+const VERSION: u32 = 8;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -304,7 +306,23 @@ fn decode(
         start = end + after;
     }
     dir.names = names.to_owned();
-    (start == dir.names.len()).then_some((dir, digest))
+    if start != dir.names.len() {
+        return None;
+    }
+    // Before 8, names beyond ASCII were folded with their accents.
+    if version < 8 && !dir.names.is_ascii() {
+        let mut again = Directory::new(dir.path.clone());
+        (again.id, again.stamp) = (dir.id, dir.stamp);
+        again.fresh = AtomicBool::new(false);
+        for e in &dir.entries {
+            let folder = e.kind() == Kind::Folder;
+            again.push(&dir.name(e), folder, e.size(), e.modified());
+        }
+        again.entries.shrink_to_fit();
+        again.names.shrink_to_fit();
+        dir = again;
+    }
+    Some((dir, digest))
 }
 
 /// What the index file on disk holds, and how long the whole copy and the
@@ -1226,6 +1244,45 @@ mod tests {
             assert!(parse(&bad, false).is_none());
         }
         let _ = fs::remove_dir_all(&place);
+    }
+
+    // Before 8 a name kept its accents folded; it is folded again on reading.
+    #[test]
+    fn names_from_version_seven_are_folded_again() {
+        let mut dir = Directory::new(Arc::from(Path::new("/data")));
+        for own in ["Résumé.pdf", "Re\u{301}sume\u{301}.txt"] {
+            let old = own.to_lowercase();
+            let start = dir.names.len();
+            dir.names.push_str(&old);
+            dir.entries
+                .push(Entry::new(start, old.len(), Kind::of(&old), ORIGINAL, 1, 2));
+            dir.names.push_str(own);
+            dir.names.push('\0');
+        }
+        let mut out = vec![];
+        encode(&dir, "/data", "", &mut out);
+        let (back, _) = decode(
+            &mut Reader(&out),
+            &mut String::new(),
+            &mut { usize::MAX },
+            7,
+        )
+        .unwrap();
+        let read: Vec<_> = back
+            .entries
+            .iter()
+            .map(|e| (back.folded(e).to_owned(), back.name(e).into_owned()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("resume.pdf".to_owned(), "Résumé.pdf".to_owned()),
+                (
+                    "resume.txt".to_owned(),
+                    "Re\u{301}sume\u{301}.txt".to_owned()
+                )
+            ]
+        );
     }
 
     // The layout written before 5 lists every run's length first.

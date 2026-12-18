@@ -173,11 +173,136 @@ pub struct Directory {
     pub(crate) pairs: [u64; 2],
 }
 
-/// A name as search compares it: lower case, with a final sigma as any
-/// other. Rust lowercases a capital sigma at the end of a word to ς but a
-/// lone one, as typed into the search, to σ; folded alike, they meet.
+include!("marks.rs");
+
+/// A name as search compares it: lower case, composed, and without accents
+/// on Latin and Greek letters, so résumé, Résumé and resume all fold to
+/// resume, whether a letter comes composed (NFC, as typed) or as a letter
+/// and a combining mark (NFD, as macOS often stores names). Cyrillic keeps
+/// its letters, й apart from и, but ё folds to е as Russian writes it.
 pub fn fold(text: &str) -> String {
-    text.to_lowercase().replace('ς', "σ")
+    folding(text, true)
+}
+
+/// Text as content and regular expressions compare it: lower case and
+/// composed as `fold` does, but with every accent kept.
+pub fn canonical(text: &str) -> String {
+    folding(text, false)
+}
+
+/// The one letter that `letter` and a combining `mark` after it make, both
+/// lower case, if Latin, Greek or Cyrillic has it.
+pub(crate) fn compose(letter: char, mark: char) -> Option<char> {
+    let key = [u32::from(letter), u32::from(mark)];
+    if key[0] > 0xffff {
+        return None;
+    }
+    let (rows, _) = COMPOSE.as_chunks::<3>();
+    let at = rows
+        .binary_search_by(|r| [u32::from(r[0]), u32::from(r[1])].cmp(&key))
+        .ok()?;
+    char::from_u32(u32::from(rows[at][2]))
+}
+
+fn is_mark(c: char) -> bool {
+    ('\u{300}'..='\u{36f}').contains(&c)
+}
+
+// STRIP spread out over the letters it covers, U+00C0 to U+03FF and U+1E00
+// to U+1FFF, so a letter is looked up at once: 0 where it has no accent.
+const UNACCENTED: [u16; 0x340 + 0x200] = {
+    let mut table = [0; 0x340 + 0x200];
+    let mut i = 0;
+    while i < STRIP.len() {
+        let c = STRIP[i] as usize;
+        if c >= 0x1e00 {
+            table[c - 0x1e00 + 0x340] = STRIP[i + 1];
+        } else if c < 0x400 {
+            table[c - 0xc0] = STRIP[i + 1];
+        }
+        i += 2;
+    }
+    table
+};
+
+// The letter without its accents, or itself.
+fn plain(c: char) -> char {
+    let at = match c as usize {
+        n @ 0xc0..0x400 => n - 0xc0,
+        n @ 0x1e00..0x2000 => n - 0x1e00 + 0x340,
+        0x451 => return 'е',
+        _ => return c,
+    };
+    match UNACCENTED[at] {
+        0 => c,
+        p => char::from_u32(u32::from(p)).unwrap_or(c),
+    }
+}
+
+// A Latin or Greek letter, whose marks an accent-blind fold drops.
+fn sheds(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(c, '\u{c0}'..='\u{24f}' | '\u{370}'..='\u{3ff}' | '\u{1e00}'..='\u{1fff}')
+}
+
+fn folding(text: &str, accents: bool) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let lower = text.to_lowercase();
+    // Only Latin letters from U+00C0, combining marks, Greek, ё, and the
+    // Latin and Greek letters from U+1E00 can change: their UTF-8 starts
+    // with one of these bytes. Most names have none and are done.
+    let Some(first) = lower
+        .bytes()
+        .position(|b| matches!(b, 0xc3..=0xcf | 0xd1 | 0xe1))
+    else {
+        return lower;
+    };
+    // From the character before, which a combining mark may join.
+    let from = lower[..first].char_indices().last().map_or(0, |(i, _)| i);
+    let mut out = String::with_capacity(lower.len());
+    out.push_str(&lower[..from]);
+    // The last character as composed so far, before any accent is dropped,
+    // and where it starts in `out`, so a combining accent can join it.
+    let mut last = '\0';
+    let mut at = 0;
+    let rest = &lower[from..];
+    let mut i = 0;
+    while i < rest.len() {
+        // A run of ASCII is copied as it is.
+        let run = rest.as_bytes()[i..]
+            .iter()
+            .position(|b| !b.is_ascii())
+            .unwrap_or(rest.len() - i);
+        if run > 0 {
+            out.push_str(&rest[i..i + run]);
+            i += run;
+            last = char::from(rest.as_bytes()[i - 1]);
+            at = out.len() - 1;
+            continue;
+        }
+        let c = rest[i..].chars().next().unwrap_or_default();
+        i += c.len_utf8();
+        if is_mark(c) {
+            if let Some(joined) = compose(last, c) {
+                out.truncate(at);
+                out.push(if accents { plain(joined) } else { joined });
+                last = joined;
+                continue;
+            }
+            if accents && sheds(last) {
+                continue;
+            }
+        }
+        // Rust lowercases a capital sigma at the end of a word to ς but a
+        // lone one, as typed into the search, to σ; folded alike, they meet.
+        let c = if c == 'ς' { 'σ' } else { c };
+        at = out.len();
+        out.push(if accents { plain(c) } else { c });
+        last = c;
+    }
+    out
 }
 
 /// The 128-bit set of adjacent byte pairs in `bytes`. A set bit may stand

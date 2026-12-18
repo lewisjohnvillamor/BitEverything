@@ -69,7 +69,9 @@ With 179 million entries the index takes 9.8 GB of memory in normal mode. In low
 
 ## Search syntax
 
-Searches ignore case. Every word must appear in the name, in any order.
+Searches ignore case and accents. Every word must appear in the name, in any order.
+
+`resume` finds résumé and `résumé` finds resume, in Latin and Greek letters. An accented letter is found whether a name stores it as one character (NFC, as typed) or as a letter and a combining accent (NFD, as macOS often does). Cyrillic keeps й apart from и, and treats ё as е. `regex:` and `content:` also ignore case and the form an accent is stored in, but an accent still counts: `content:cafe` does not find café.
 
 | Type | Matches |
 | --- | --- |
@@ -79,7 +81,7 @@ Searches ignore case. Every word must appear in the name, in any order.
 | `*.png size:>1mb` | PNG files larger than 1 MiB |
 | `date:today` or `date:7d` | Modified today, or in the last seven days |
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
-| `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case |
+| `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
 | `content:"quarterly budget" ext:txt` | Text files that contain the phrase (reads each candidate, so slower) |
 
 Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app for search tips and keyboard shortcuts.

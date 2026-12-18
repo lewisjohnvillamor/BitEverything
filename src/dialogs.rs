@@ -178,7 +178,10 @@ impl App {
     }
 
     fn help(ui: &mut Ui) {
-        ui.label("Combine words in any order. Searches ignore case.");
+        ui.label(
+            "Combine words in any order. Searches ignore case and accents: resume finds résumé.",
+        );
+        ui.label("regex: and content: ignore case but keep accents.");
         for (query, desc) in [
             ("annual report", "Both words in a name"),
             ("\"annual report\"", "An exact phrase"),

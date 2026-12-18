@@ -6,7 +6,10 @@
 //!
 //! The usual syntax: `.` `[abc]` `[^a-z]` `\d \w \s \D \W \S` and escapes,
 //! `^` `$`, groups `( )`, alternatives `|`, and `* + ?` `{m}` `{m,}` `{m,n}`.
-//! Names are matched as folded, so a pattern finds every case of a letter.
+//! Names are matched in lower case and composed, so a pattern finds every
+//! case of a letter, and é finds é whether a name spells it as one
+//! character or as e and a combining accent. Accents still count: unlike a
+//! plain search, a pattern's e does not find é.
 
 #[derive(Debug, Clone, PartialEq)]
 enum Node {
@@ -38,7 +41,7 @@ const RANGES: usize = 512;
 
 // A character of a class as names are folded, where that is one character.
 fn folded(c: char) -> char {
-    let f: Vec<char> = crate::index::fold(&c.to_string()).chars().collect();
+    let f: Vec<char> = crate::index::canonical(&c.to_string()).chars().collect();
     match f[..] {
         [one] => one,
         _ => c,
@@ -238,7 +241,7 @@ impl Parser<'_> {
 
 // A character as names are folded: one or, rarely, several.
 fn literal(c: char) -> Node {
-    let folded: Vec<char> = crate::index::fold(&c.to_string()).chars().collect();
+    let folded: Vec<char> = crate::index::canonical(&c.to_string()).chars().collect();
     match folded[..] {
         [one] => Node::Class(vec![(one, one)], false),
         _ => Node::Concat(
@@ -364,9 +367,13 @@ fn required(node: &Node) -> String {
     if let Node::Concat(items) = node {
         for item in items {
             match item {
-                // Only a character names can hold: they are folded.
+                // Only a character names can hold: they are folded. A
+                // combining accent belongs to the letter before it.
                 Node::Class(r, false)
-                    if r.len() == 1 && r[0].0 == r[0].1 && folded(r[0].0) == r[0].0 =>
+                    if r.len() == 1
+                        && r[0].0 == r[0].1
+                        && folded(r[0].0) == r[0].0
+                        && !('\u{300}'..='\u{36f}').contains(&r[0].0) =>
                 {
                     run.push(r[0].0)
                 }
@@ -404,12 +411,38 @@ fn required(node: &Node) -> String {
     best
 }
 
+// The pattern with each letter and the combining accent after it made one
+// character, as names are composed, so e and U+0301 typed is é. A letter
+// after a backslash is an escape and is left as it is.
+fn composed(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    // The last character, unless it was escaped.
+    let mut last: Option<char> = None;
+    let mut escaped = false;
+    for c in pattern.chars() {
+        if let Some(joined) = last
+            .and_then(|l| l.to_lowercase().next())
+            .and_then(|l| crate::index::compose(l, c))
+        {
+            out.pop();
+            out.push(joined);
+            last = Some(joined);
+            continue;
+        }
+        out.push(c);
+        last = (!escaped).then_some(c);
+        escaped = !escaped && c == '\\';
+    }
+    out
+}
+
 impl Regex {
     /// Compile `pattern`. Its letters match names in any case.
     pub fn new(pattern: &str) -> Result<Self, String> {
         if pattern.len() > MOST {
             return Err("the pattern is too long".into());
         }
+        let pattern = composed(pattern);
         let mut parser = Parser {
             chars: pattern.chars().peekable(),
             depth: 0,

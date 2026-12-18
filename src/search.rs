@@ -142,7 +142,10 @@ fn holds(
         let Ok(n) = file.read(&mut buffer[kept..]) else {
             return false;
         };
-        if n == 0 {
+        // At the end, the tail kept from the last piece is looked at once
+        // more, for a match held back there.
+        let last = n == 0;
+        if last && kept == 0 {
             return false;
         }
         let end = kept + n;
@@ -164,15 +167,29 @@ fn holds(
         let mut from = 0;
         while let Some(at) = memchr::memmem::find(&buffer[from..end], want) {
             let at = from + at;
+            from = at + 1;
             // In UTF-16, a match starts on a code unit.
-            if !wide_text || (offset + at as u64).is_multiple_of(2) {
+            if wide_text && !(offset + at as u64).is_multiple_of(2) {
+                continue;
+            }
+            // A letter a combining accent follows is another letter: e and
+            // U+0301 is é, which cafe does not find. Until the next two
+            // bytes are read, the match waits in the tail kept below.
+            let after = &buffer[at + want.len()..end];
+            if after.len() < 2 && !last {
+                continue;
+            }
+            if !accented(needle, after, wide_text) {
                 return true;
             }
-            from = at + 1;
         }
-        // A match may straddle two pieces: keep the tail of this one, an
-        // even number of bytes for UTF-16, already lowered.
-        let mut keep = want.len().saturating_sub(1).min(end);
+        if last {
+            return false;
+        }
+        // A match may straddle two pieces: keep the tail of this one, with
+        // a byte or two more for an accent after it, an even number of
+        // bytes for UTF-16, already lowered.
+        let mut keep = (want.len() + 1).min(end);
         if wide_text && keep % 2 == 1 && keep < end {
             keep += 1;
         }
@@ -185,19 +202,39 @@ fn holds(
     }
 }
 
+// Whether `after`, the bytes after a match of the ASCII `needle`, starts
+// with a combining accent that makes one letter with the needle's last.
+fn accented(needle: &[u8], after: &[u8], wide: bool) -> bool {
+    let (Some(&letter), [a, b, ..]) = (needle.last(), after) else {
+        return false;
+    };
+    let code = if wide {
+        u32::from(u16::from_le_bytes([*a, *b]))
+    } else if matches!(a, 0xcc | 0xcd) && b & 0xc0 == 0x80 {
+        u32::from(a & 0x1f) << 6 | u32::from(b & 0x3f)
+    } else {
+        return false;
+    };
+    char::from_u32(code)
+        .filter(|c| ('\u{300}'..='\u{36f}').contains(c))
+        .is_some_and(|mark| crate::index::compose(char::from(letter), mark).is_some())
+}
+
 // The same for text with letters beyond ASCII: each piece of the file is
 // decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
-// and folded as names are, so é finds É. Slower, so used only for such text.
+// and folded in case and composed, so é finds É, and finds é written as e
+// and a combining accent. Slower, so used only for such text.
 fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool) -> bool {
     use std::io::Read;
     let mut raw = vec![0_u8; 1 << 16];
     // Bytes of a character cut off at the end of the last piece.
     let mut pending: Vec<u8> = vec![];
     // The last few characters of text already searched: a match may
-    // straddle two pieces. A folded match never spans more characters
-    // than it has itself.
+    // straddle two pieces. A folded character comes from at most a letter
+    // and a few accents, so a match spans no more than four times its own
+    // characters.
     let mut carry = String::new();
-    let keep = folded.chars().count().saturating_sub(1);
+    let keep = folded.chars().count() * 4;
     let mut wide = None;
     loop {
         if cancel() {
@@ -207,7 +244,8 @@ fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool)
             return false;
         };
         if n == 0 {
-            return false;
+            // What was held back from the last piece is searched alone.
+            return crate::index::canonical(&carry).contains(folded);
         }
         pending.extend_from_slice(&raw[..n]);
         let wide_text = *wide.get_or_insert_with(|| pending.starts_with(&[0xff, 0xfe]));
@@ -245,11 +283,20 @@ fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool)
             text.push_str(&String::from_utf8_lossy(&pending[..whole]));
             pending.drain(..whole);
         }
-        if crate::index::fold(&text).contains(folded) {
+        // The last letter and any combining accents after it wait for the
+        // next piece: an accent there may join it, and e and U+0301 is é,
+        // which cafe does not find.
+        let held = text
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !('\u{300}'..='\u{36f}').contains(&c))
+            .map_or(0, |(i, _)| i);
+        if crate::index::canonical(&text[..held]).contains(folded) {
             return true;
         }
         let skip = text.chars().count().saturating_sub(keep);
-        carry = text.chars().skip(skip).collect();
+        let tail = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
+        carry = text.split_off(tail.min(held));
     }
 }
 
@@ -293,7 +340,7 @@ fn parse(text: &str) -> Vec<Term> {
             let lower = text.to_ascii_lowercase();
             let wide = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
             let needle = lower.into_bytes();
-            let folded = (!text.is_ascii()).then(|| crate::index::fold(text));
+            let folded = (!text.is_ascii()).then(|| crate::index::canonical(text));
             return Some(Term {
                 field: Field::Content(needle, wide, folded),
                 negate: negated,
@@ -477,7 +524,9 @@ impl Query {
         let required = required.or_else(|| {
             terms.iter().find_map(|t| match &t.field {
                 Field::Regex(r) if !t.negate && !r.literal().is_empty() => {
-                    Some(Finder::new(r.literal().as_bytes()).into_owned())
+                    // Folded as names are, accents and all shed.
+                    let literal = crate::index::fold(r.literal());
+                    Some(Finder::new(literal.as_bytes()).into_owned())
                 }
                 _ => None,
             })
@@ -707,6 +756,13 @@ impl Query {
                                             ext.iter().any(|s| s == suffix)
                                         })
                                 }
+                                // A pattern sees accents, which the folded
+                                // name has shed where its own spelling is kept.
+                                Field::Regex(r) if e.case() == crate::index::ORIGINAL => r
+                                    .is_match(&crate::index::canonical(&crate::index::spelled(
+                                        &block.names,
+                                        e,
+                                    ))),
                                 Field::Regex(r) => r.is_match(name),
                                 Field::Nothing => false,
                                 Field::Path(_) => unreachable!(),
