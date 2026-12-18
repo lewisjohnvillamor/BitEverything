@@ -27,7 +27,7 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="BitEverything" Executable="BitEverything.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="BitEverything" Executable="BitEverything.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="BitEverything"
         Description="Find any file by the part of its name you remember, instantly."
