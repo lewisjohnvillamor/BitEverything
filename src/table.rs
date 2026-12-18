@@ -243,13 +243,8 @@ impl App {
                 ui.ctx()
                     .accesskit_node_builder(resp.id, |n| n.set_description(path.to_string()));
                 if resp.contains_pointer() {
-                    if icon_button(
-                        ui,
-                        rect(w - 99., y - 15., 30., 30.),
-                        Icon::Reveal,
-                        "Show in folder",
-                    )
-                    .clicked()
+                    if icon_button(ui, rect(w - 99., y - 15., 30., 30.), Icon::Reveal, REVEAL)
+                        .clicked()
                     {
                         self.selected = i;
                         action = Some(Action::Reveal)
@@ -285,7 +280,7 @@ impl App {
                         for (name, a) in [
                             ("Open", Action::Open),
                             ("Preview", Action::Preview),
-                            ("Show in folder", Action::Reveal),
+                            (REVEAL, Action::Reveal),
                             ("Copy full path", Action::Copy),
                         ] {
                             if ui.button(name).clicked() {

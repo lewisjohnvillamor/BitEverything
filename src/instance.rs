@@ -5,7 +5,7 @@ use eframe::egui::{Context, ViewportCommand};
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,8 +13,29 @@ use std::{
     time::Duration,
 };
 
+/// The socket, in the session's runtime folder where there is one and
+/// beside the index otherwise.
 fn place() -> Option<PathBuf> {
+    match biteverything::share::runtime() {
+        Some(dir) => Some(dir.join("window.sock")),
+        None => legacy(),
+    }
+}
+
+/// Where versions before the runtime folder kept the socket.
+fn legacy() -> Option<PathBuf> {
     Some(crate::platform::cache()?.with_file_name("window.sock"))
+}
+
+/// Pass this launch's request to the window listening at `path`.
+fn hand_off(path: &Path) -> bool {
+    let Ok(mut open) = UnixStream::connect(path) else {
+        return false;
+    };
+    let quick = std::env::args_os().any(|a| a == "--quick");
+    let _ = open.set_write_timeout(Some(Duration::from_secs(2)));
+    open.write_all(if quick { b"quick\n" } else { b"show\n" })
+        .is_ok()
 }
 
 /// The open window's listener, or `None` once the request went to it.
@@ -24,17 +45,21 @@ pub fn claim() -> Option<Option<UnixListener>> {
     };
     let _ = std::fs::create_dir_all(path.parent()?);
     match UnixListener::bind(&path) {
-        Ok(listener) => Some(Some(listener)),
+        Ok(listener) => {
+            // A window of an earlier version may still be open and
+            // listening at the old place, as during an upgrade.
+            if let Some(old) = legacy().filter(|old| *old != path)
+                && hand_off(&old)
+            {
+                drop(listener);
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            Some(Some(listener))
+        }
         Err(_) => {
-            if let Ok(mut open) = UnixStream::connect(&path) {
-                let quick = std::env::args_os().any(|a| a == "--quick");
-                let _ = open.set_write_timeout(Some(Duration::from_secs(2)));
-                if open
-                    .write_all(if quick { b"quick\n" } else { b"show\n" })
-                    .is_ok()
-                {
-                    return None;
-                }
+            if hand_off(&path) {
+                return None;
             }
             // Left behind by a window that has closed.
             let _ = std::fs::remove_file(&path);

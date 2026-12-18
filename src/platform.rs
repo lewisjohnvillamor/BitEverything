@@ -132,37 +132,26 @@ pub fn save(settings: &Settings) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
-pub fn launch(path: &Path, reveal: bool) -> io::Result<()> {
+/// Open `path`, or with `reveal` show it in the file manager. A problem
+/// found at once is returned. `failed` hears of one found only after the
+/// opener has run, such as no app being set for the type.
+pub fn launch(
+    path: &Path,
+    reveal: bool,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> io::Result<()> {
     if !path.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "This item has moved or been deleted.",
         ));
     }
-    #[cfg(target_os = "linux")]
-    let mut command = {
-        let mut cmd = Command::new("xdg-open");
-        cmd.arg(if reveal {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        });
-        cmd
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut cmd = Command::new("open");
-        if reveal {
-            cmd.arg("-R");
-        }
-        cmd.arg(path);
-        cmd
-    };
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let _ = failed;
         if !reveal {
             let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             // file is a NUL-terminated absolute filesystem path, never shell text.
@@ -182,20 +171,121 @@ pub fn launch(path: &Path, reveal: bool) -> io::Result<()> {
                 Err(io::Error::other("Windows could not open this item."))
             };
         }
-    }
-    #[cfg(windows)]
-    let mut command = {
         let mut cmd = Command::new("explorer.exe");
         let mut arg = std::ffi::OsString::from("/select,");
         arg.push(path);
         cmd.arg(arg);
-        cmd
-    };
-    let mut child = command.spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+        // Explorer ends with code 1 even when it shows the item, so only a
+        // failure to start it counts.
+        let mut child = cmd.spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let tries = openers(path, reveal);
+        std::thread::spawn(move || {
+            let mut problem = String::new();
+            for mut command in tries {
+                match run(&mut command) {
+                    Ok(()) => return,
+                    Err(e) => problem = e,
+                }
+            }
+            failed(problem);
+        });
+        Ok(())
+    }
+}
+
+/// The commands that open or reveal `path`, to be tried in turn until one
+/// works.
+#[cfg(unix)]
+fn openers(path: &Path, reveal: bool) -> Vec<Command> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(path);
+        vec![cmd]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut tries = vec![];
+        if reveal {
+            // The file manager's own way to open the folder with the item
+            // selected, which Files, Dolphin, Nemo, Caja and Thunar offer.
+            let mut show = Command::new("gdbus");
+            show.args([
+                "call",
+                "--session",
+                "--timeout",
+                "5",
+                "--dest",
+                "org.freedesktop.FileManager1",
+                "--object-path",
+                "/org/freedesktop/FileManager1",
+                "--method",
+                "org.freedesktop.FileManager1.ShowItems",
+            ]);
+            show.arg(format!("['{}']", file_uri(path))).arg("''");
+            tries.push(show);
+        }
+        let mut open = Command::new("xdg-open");
+        open.arg(if reveal {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        });
+        tries.push(open);
+        tries
+    }
+}
+
+/// Run an opener to its end. Its output is dropped, so a missing service
+/// does not fill the terminal the app was started from.
+#[cfg(unix)]
+fn run(command: &mut Command) -> Result<(), String> {
+    use std::process::Stdio;
+    let program = command.get_program().to_string_lossy().into_owned();
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                format!("{program} is not installed.")
+            } else {
+                format!("{program} did not start. {e}")
+            }
+        })?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("{program} stopped with code {code}.")),
+        None => Err(format!("{program} was stopped.")),
+    }
+}
+
+/// A `file://` address for an absolute path. Every byte outside letters,
+/// digits, `-._~` and `/` is written as `%XX`, which also keeps quotes out
+/// of the text gdbus reads.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 pub fn bytes(size: u64) -> String {
@@ -307,4 +397,49 @@ pub fn system_font(file: &str) -> Option<&'static [u8]> {
     // stop the app at start, so it is passed over.
     let tags: [&[u8]; 4] = [&[0, 1, 0, 0], b"OTTO", b"true", b"ttcf"];
     Some(map.bytes()).filter(|b| tags.iter().any(|t| b.starts_with(t)))
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uri_escapes_everything_but_plain_characters() {
+        assert_eq!(file_uri(Path::new("/home/a/b.txt")), "file:///home/a/b.txt");
+        assert_eq!(
+            file_uri(Path::new("/tmp/it's a file #1%.txt")),
+            "file:///tmp/it%27s%20a%20file%20%231%25.txt"
+        );
+        assert_eq!(
+            file_uri(Path::new("/tmp/résumé")),
+            "file:///tmp/r%C3%A9sum%C3%A9"
+        );
+        assert_eq!(
+            file_uri(Path::new("/tmp/[a],'b'")),
+            "file:///tmp/%5Ba%5D%2C%27b%27"
+        );
+    }
+
+    #[test]
+    fn reveal_asks_the_file_manager_then_opens_the_folder() {
+        let tries = openers(Path::new("/tmp/a b/c.txt"), true);
+        let args = |c: &Command| {
+            c.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tries.len(), 2);
+        assert_eq!(tries[0].get_program(), "gdbus");
+        let show = args(&tries[0]);
+        assert_eq!(
+            show[show.len() - 2..],
+            ["['file:///tmp/a%20b/c.txt']", "''"]
+        );
+        assert!(show.contains(&"org.freedesktop.FileManager1.ShowItems".to_owned()));
+        assert_eq!(tries[1].get_program(), "xdg-open");
+        assert_eq!(args(&tries[1]), ["/tmp/a b"]);
+        let open = openers(Path::new("/tmp/a b/c.txt"), false);
+        assert_eq!(open.len(), 1);
+        assert_eq!(args(&open[0]), ["/tmp/a b/c.txt"]);
+    }
 }

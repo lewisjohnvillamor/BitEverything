@@ -47,6 +47,17 @@ pub fn places(file: &str, config: bool) -> Vec<PathBuf> {
     all
 }
 
+/// The app's folder in `$XDG_RUNTIME_DIR`, the per-user place on Linux for
+/// sockets and other files that last one session. `None` where it is not
+/// set, as on Windows and macOS, whose cache folder is already per user.
+pub fn runtime() -> Option<PathBuf> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return None;
+    }
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    (dir.is_absolute() && dir.is_dir()).then(|| dir.join("biteverything"))
+}
+
 #[cfg(windows)]
 mod dirs {
     pub fn roaming() -> std::path::PathBuf {

@@ -26,7 +26,16 @@ impl Default for Preferences {
             keep_index: true,
             low_memory: false,
             sidebar_expanded: false,
-            hotkey: "Ctrl+Shift+Space".into(),
+            // Cmd Space is Spotlight and Ctrl Space switches input sources on
+            // a Mac. Option Space types a non-breaking space and is the usual
+            // launcher key (Alfred, Raycast), so a Mac takes the counterpart
+            // of Ctrl Shift Space instead.
+            hotkey: if cfg!(target_os = "macos") {
+                "Cmd+Shift+Space"
+            } else {
+                "Ctrl+Shift+Space"
+            }
+            .into(),
             saved: vec![],
             startup: false,
             keep_running: true,

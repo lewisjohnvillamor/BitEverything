@@ -25,6 +25,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -52,6 +53,17 @@ const MOD: &str = if cfg!(target_os = "macos") {
     "Ctrl"
 };
 const ROW: f32 = 46.;
+const MAC: bool = cfg!(target_os = "macos");
+/// Revealing an item, in the words of the system's file manager.
+const REVEAL: &str = if MAC {
+    "Show in Finder"
+} else {
+    "Show in folder"
+};
+/// The keys that open and reveal the selected item. On a Mac they follow
+/// Spotlight, which opens with Return and shows in Finder with Cmd Return.
+const OPEN_KEY: &str = if MAC { "Return" } else { "Enter" };
+const REVEAL_KEY: &str = if MAC { "Cmd Return" } else { "Shift Enter" };
 
 enum Dialog {
     Preview(PathBuf, String),
@@ -110,6 +122,8 @@ struct App {
     scroll: Option<f32>,
     offset: f32,
     toast: Option<(String, Instant)>,
+    // Why opening an item failed, sent once the opener has run.
+    failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it.
     usage: (Instant, Duration, String),
@@ -231,6 +245,7 @@ impl App {
             scroll: None,
             offset: 0.,
             toast: message.map(|s| (s, Instant::now())),
+            failed: mpsc::channel(),
             usage: (
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
@@ -295,7 +310,7 @@ impl App {
                 ctx.copy_text(path.to_string_lossy().into_owned());
                 self.notify("Path copied");
             }
-            Action::Reveal => self.launch(&path, true),
+            Action::Reveal => self.launch(ctx, &path, true),
             Action::Open => {
                 let ext = path
                     .extension()
@@ -354,14 +369,24 @@ impl App {
                 if RUNS.contains(&ext.as_str()) {
                     self.dialog = Some(Dialog::Open(path))
                 } else {
-                    self.launch(&path, false)
+                    self.launch(ctx, &path, false)
                 }
             }
         }
     }
-    fn launch(&mut self, path: &Path, reveal: bool) {
-        if let Err(e) = platform::launch(path, reveal) {
-            self.notify(format!("Could not open item. {e}"))
+    fn launch(&mut self, ctx: &Context, path: &Path, reveal: bool) {
+        let what = match (reveal, MAC) {
+            (false, _) => "Could not open item.",
+            (true, false) => "Could not show in folder.",
+            (true, true) => "Could not show in Finder.",
+        };
+        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
+        let failed = move |e: String| {
+            let _ = send.send(format!("{what} {e}"));
+            ctx.request_repaint();
+        };
+        if let Err(e) = platform::launch(path, reveal, failed) {
+            self.notify(format!("{what} {e}"))
         }
     }
 
@@ -429,9 +454,11 @@ impl App {
         if ctx.memory(|m| m.focused().is_some_and(|id| id != editor)) && !self.row_focus {
             return;
         }
-        if key(Modifiers::SHIFT, Key::Enter) {
+        // A Mac also takes Cmd Return to show in Finder and Cmd O to open,
+        // as Spotlight and Finder do.
+        if (MAC && key(cmd, Key::Enter)) || key(Modifiers::SHIFT, Key::Enter) {
             self.action(ctx, Action::Reveal)
-        } else if key(Modifiers::NONE, Key::Enter) {
+        } else if (MAC && key(cmd, Key::O)) || key(Modifiers::NONE, Key::Enter) {
             self.action(ctx, Action::Open)
         }
         let row = if self.quick { ROW } else { TABLE_ROW };
@@ -792,13 +819,17 @@ impl App {
                 self.usage.2 = memory;
             }
         }
-        if ui.ctx().input(|i| i.focused) {
+        // Only while someone can see it change.
+        if ui
+            .ctx()
+            .input(|i| i.focused && i.viewport().minimized != Some(true))
+        {
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
         // Keys drawn as keys, as many as there is room for.
-        let mut keys = vec![("Enter", "Open")];
+        let mut keys = vec![(OPEN_KEY, "Open")];
         if w - side > 640. {
-            keys.push(("Shift Enter", "Show in folder"));
+            keys.push((REVEAL_KEY, REVEAL));
         }
         let copy = format!("{MOD} Shift C");
         if w - side > 840. {
@@ -877,6 +908,9 @@ impl eframe::App for App {
     }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll();
+        while let Ok(problem) = self.failed.1.try_recv() {
+            self.notify(problem);
+        }
         let mut prev = self.query.clone();
         palette(ctx.theme() == Theme::Dark);
         let called = self

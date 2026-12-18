@@ -157,7 +157,7 @@ impl App {
                                 (open, action(ui, "Cancel", false).clicked())
                             };
                             if open {
-                                self.launch(path, false);
+                                self.launch(ctx, path, false);
                             }
                             close |= open || cancel;
                         });
@@ -211,8 +211,10 @@ impl App {
             ("Space or F3".into(), "Preview after selecting a row"),
             (format!("{MOD} K"), "Focus search"),
             ("↑   ↓".into(), "Select a result"),
-            ("Enter".into(), "Open selected item"),
-            ("Shift Enter".into(), "Show in folder"),
+            (OPEN_KEY.into(), "Open selected item"),
+            #[cfg(target_os = "macos")]
+            ("Cmd O".into(), "Open selected item"),
+            (REVEAL_KEY.into(), REVEAL),
             (format!("{MOD} Shift C"), "Copy path"),
             (format!("{MOD} R"), "Rebuild index"),
             ("Esc".into(), "Clear search, then filters"),

@@ -164,7 +164,7 @@ impl App {
         p.text(
             pos2(w - 20., h - 19.),
             Align2::RIGHT_CENTER,
-            "Enter   Open      Shift Enter   Show in folder      Esc   Dismiss",
+            format!("{OPEN_KEY}   Open      {REVEAL_KEY}   {REVEAL}      Esc   Dismiss"),
             FontId::proportional(12.),
             muted(),
         );
