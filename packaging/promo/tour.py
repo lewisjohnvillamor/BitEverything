@@ -8,6 +8,7 @@ packaging/store_screenshots.py --tour. Writes:
   tour-720.mp4    1280 x 720 H.264, for the website
   tour-720.webm   1280 x 720 VP9, for the website
   tour-poster.jpg the frame the website shows before playing
+  tour-poster-1080.jpg the same at 1920 x 1080, for the Store trailer's thumbnail
 Needs ffmpeg with libx264 and libvpx-vp9, and Pillow.
 """
 import bisect
@@ -157,6 +158,7 @@ def main():
     encode.stdin.close()
     if encode.wait():
         raise SystemExit("ffmpeg failed")
+    (poster or last).save(out / "tour-poster-1080.jpg", quality=88, optimize=True)
     (poster or last).resize((1280, 720), Image.LANCZOS).save(out / "tour-poster.jpg", quality=86, optimize=True)
     small = ["-vf", "scale=1280:720:flags=lanczos", "-an"]
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(master), *small, "-c:v", "libx264",

@@ -4,7 +4,7 @@ Find any file on your computer by the part of its name you remember. Results app
 
 ![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
 
-[Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
+[Watch the 40-second tour](marketing/video/tour-1080.mp4) · [Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
 
 Published by Lewis Software Solutions. Written in Rust with [egui](https://github.com/emilk/egui).
 

@@ -108,6 +108,22 @@ export function breadcrumbs(items: { name: string; path: string }[]): JsonLd {
   };
 }
 
+/** The tour video on the home page. */
+export function tourVideo(): JsonLd {
+  return {
+    "@type": "VideoObject",
+    name: "BitEverything in 40 seconds",
+    description:
+      "BitEverything on Windows: results for each keystroke, filters such as ext:pdf, search inside files with content:, regex: patterns, browsing a location from the sidebar, and Settings.",
+    thumbnailUrl: abs("/video/tour-poster.jpg"),
+    uploadDate: "2026-12-18",
+    duration: "PT40S",
+    contentUrl: abs("/video/tour-720.mp4"),
+    width: 1280,
+    height: 720,
+  };
+}
+
 export function faqPage(faqs: { q: string; a: string }[]): JsonLd {
   return {
     "@type": "FAQPage",
