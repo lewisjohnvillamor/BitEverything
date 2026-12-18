@@ -38,6 +38,7 @@ user32.ClientToScreen.argtypes = [H, P]
 user32.SetForegroundWindow.argtypes = [H]
 user32.IsWindowVisible.argtypes = [H]
 user32.GetWindowThreadProcessId.argtypes = [H, P]
+user32.InvalidateRect.argtypes = [H, P, w.BOOL]
 user32.PrintWindow.argtypes = [H, P, c.c_uint]
 dwm.DwmGetWindowAttribute.argtypes = [H, c.c_uint, P, c.c_uint]
 # Coordinates in pixels, whatever the display's scaling.
@@ -291,38 +292,64 @@ def grab(hwnd):
     return width, height, crop
 
 
+def black(pixels):
+    return not pixels.strip(b"\x00\xff")
+
+
+def drawn(hwnd, tries=20):
+    """A capture with something in it. A runner's display sometimes gives
+    back nothing for a while; this waits for it, and gives up loudly."""
+    for _ in range(tries):
+        width, height, crop = grab(hwnd)
+        if not black(crop):
+            return width, height, crop
+        user32.InvalidateRect(hwnd, None, True)
+        time.sleep(1)
+    raise RuntimeError("every capture of the window came back empty")
+
+
 def shot(hwnd, path):
-    width, height, crop = grab(hwnd)
+    width, height, crop = drawn(hwnd)
     png(path, width, height, crop)
     print(f"{path}: {width}x{height}")
 
 
 class Recorder:
-    """Frames of the window, about `fps` a second, on a thread of their own,
-    each with its time; and the steps of the tour with theirs, for captions
-    and a drawn pointer. packaging/promo/tour.py makes the video."""
+    """Frames of the window, about `fps` a second, each with its time; and
+    the steps of the tour with theirs, for captions and a drawn pointer.
+    Frames are taken on the calling thread while the tour plays on another.
+    packaging/promo/tour.py makes the video."""
 
     def __init__(self, hwnd, folder, fps=15):
         self.hwnd, self.folder, self.fps = hwnd, Path(folder), fps
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.events, self.running, self.count = [], True, 0
+        self.events, self.count, self.empty = [], 0, 0
         self.start = time.perf_counter()
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
 
     def now(self):
         return time.perf_counter() - self.start
 
-    def run(self):
+    def record(self, play):
+        drawn(self.hwnd)
+        self.start = time.perf_counter()
+        player = threading.Thread(target=play, daemon=True)
+        player.start()
         with open(self.folder / "frames.bin", "wb") as out:
-            while self.running:
+            while player.is_alive():
                 began = time.perf_counter()
                 at = self.now()
                 width, height, crop = grab(self.hwnd)
-                packed = zlib.compress(crop, 1)
-                out.write(struct.pack("<dIII", at, width, height, len(packed)) + packed)
-                self.count += 1
+                if black(crop):
+                    self.empty += 1
+                else:
+                    packed = zlib.compress(crop, 1)
+                    out.write(struct.pack("<dIII", at, width, height, len(packed)) + packed)
+                    self.count += 1
                 time.sleep(max(0, 1 / self.fps - (time.perf_counter() - began)))
+        (self.folder / "events.json").write_text(json.dumps({"end": self.now(), "events": self.events}, indent=1))
+        print(f"tour: {self.count} frames in {self.now():.1f} s, {self.empty} empty ones left out")
+        if self.count < 10 * self.fps:
+            raise RuntimeError("the tour recorded too few frames to make a video")
 
     def step(self, caption):
         self.events.append({"t": self.now(), "caption": caption})
@@ -332,17 +359,12 @@ class Recorder:
         self.events.append({"t": self.now(), "click": [x - seen.left, y - seen.top]})
         click(x, y)
 
-    def stop(self):
-        self.running = False
-        self.thread.join()
-        (self.folder / "events.json").write_text(json.dumps({"end": self.now(), "events": self.events}, indent=1))
-        print(f"tour: {self.count} frames in {self.now():.1f} s")
-
 
 def tour(hwnd, folder):
     """What the app does, at a person's pace."""
     rec = Recorder(hwnd, folder)
-    try:
+
+    def play():
         def search(text, caption):
             rec.step(caption)
             rec.click(*client(hwnd, 700, 39))
@@ -366,12 +388,12 @@ def tour(hwnd, folder):
         rec.click(*client(hwnd, 80, 483))
         away()
         time.sleep(2.6)
-        rec.step("Settings, made for Windows 11: light, dark and low memory")
+        rec.step("Settings in the Windows 11 style: light, dark and low memory")
         rec.click(*client(hwnd, 28, -27))
         away()
         time.sleep(3.2)
-    finally:
-        rec.stop()
+
+    rec.record(play)
 
 
 def session(exe, out, roots, theme, steps, then=None):
