@@ -168,12 +168,250 @@ fn fonts() -> FontDefinitions {
             .font_data
             .insert(name.into(), FontData::from_static(bytes).into());
     }
+    // Fonts of the system for scripts Inter and egui's fonts lack, such as
+    // Japanese, Chinese, Korean, Arabic, Hebrew, Thai and Hindi. They go last,
+    // so Latin text keeps its look and only missing letters come from them.
+    let mut extra = vec![];
+    for (i, (bytes, index)) in fallback_fonts().into_iter().enumerate() {
+        let name = format!("System {i}");
+        let mut data = FontData::from_static(bytes);
+        data.index = index;
+        fonts.font_data.insert(name.clone(), data.into());
+        extra.push(name);
+    }
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.extend(extra.iter().cloned());
+        }
+    }
     let normal = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
     normal.insert(0, "Inter".into());
     let mut strong = normal.clone();
     strong.insert(0, "Semibold".into());
     fonts.families.insert(bold(12.).family, strong);
     fonts
+}
+
+// A font file mapped from disk for the life of the program, so it costs no
+// private memory. egui stops the app at start on a font it cannot read, so a
+// file that fails the checks in font_ok is passed over.
+#[cfg(not(windows))]
+fn mapped_font(path: &std::path::Path, index: u32) -> Option<&'static [u8]> {
+    let map = biteverything::map::Map::open(path).ok()?;
+    if !font_ok(map.bytes(), index) {
+        return None;
+    }
+    let map: &'static std::sync::Arc<biteverything::map::Map> = Box::leak(Box::new(map));
+    Some(map.bytes())
+}
+
+// Whether egui can load face `index` of a font file: the face exists, and
+// the tables egui needs are present and lie inside the file, so a truncated
+// or broken file is caught here instead of stopping the app.
+#[cfg(not(windows))]
+fn font_ok(data: &[u8], index: u32) -> bool {
+    let u16_at = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let face = if data.starts_with(b"ttcf") {
+        let Some(faces) = u32_at(8) else {
+            return false;
+        };
+        if index >= faces {
+            return false;
+        }
+        match u32_at(12 + 4 * index as usize) {
+            Some(offset) => offset as usize,
+            None => return false,
+        }
+    } else if index == 0 {
+        0
+    } else {
+        return false;
+    };
+    let tags: [&[u8]; 3] = [&[0, 1, 0, 0], b"OTTO", b"true"];
+    if !tags
+        .iter()
+        .any(|t| data[face.min(data.len())..].starts_with(t))
+    {
+        return false;
+    }
+    let Some(tables) = u16_at(face + 4) else {
+        return false;
+    };
+    // Tables egui needs, each with the least size it reads from it. Every
+    // table must lie inside the file, which also catches a cut off file.
+    let mut needed: [(&[u8], u32, bool); 4] = [
+        (b"head", 54, false),
+        (b"hhea", 36, false),
+        (b"maxp", 6, false),
+        (b"cmap", 4, false),
+    ];
+    for i in 0..tables as usize {
+        let record = face + 12 + 16 * i;
+        let (Some(tag), Some(offset), Some(length)) = (
+            data.get(record..record + 4),
+            u32_at(record + 8),
+            u32_at(record + 12),
+        ) else {
+            return false;
+        };
+        if offset as u64 + length as u64 > data.len() as u64 {
+            return false;
+        }
+        for (want, least, seen) in &mut needed {
+            if tag == *want {
+                *seen = length >= *least;
+            }
+        }
+    }
+    needed.iter().all(|&(_, _, seen)| seen)
+}
+
+// The face number in an index fontconfig reports. For a named instance of
+// a variable font it puts the instance number in the upper 16 bits, which
+// egui cannot open; the lower 16 bits give the face, at its default instance.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn face_number(index: Option<&str>) -> u32 {
+    index
+        .and_then(|i| i.trim().parse::<u32>().ok())
+        .map_or(0, |i| i & 0xffff)
+}
+
+// Files of the system fonts to fall back on, each with the face to use in it.
+#[cfg(not(windows))]
+fn fallback_fonts() -> Vec<(&'static [u8], u32)> {
+    #[cfg(target_os = "macos")]
+    let found: Vec<(std::path::PathBuf, u32)> = [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Supplemental/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/Supplemental/GeezaPro.ttc",
+        "/System/Library/Fonts/ArialHB.ttc",
+        "/System/Library/Fonts/Supplemental/ArialHB.ttc",
+        "/System/Library/Fonts/Thonburi.ttc",
+        "/System/Library/Fonts/Supplemental/Thonburi.ttc",
+        "/System/Library/Fonts/Kohinoor.ttc",
+        "/System/Library/Fonts/Supplemental/Kohinoor.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ]
+    .into_iter()
+    .map(|file| (file.into(), 0))
+    .collect();
+    #[cfg(not(target_os = "macos"))]
+    let found = {
+        let found = fontconfig_fonts();
+        if found.is_empty() {
+            scanned_fonts()
+        } else {
+            found
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .filter(|f| seen.insert(f.clone()))
+        .filter_map(|(path, index)| Some((mapped_font(&path, index)?, index)))
+        .collect()
+}
+
+// Ask fontconfig which file it would draw each script with. Any failure,
+// including no fc-match on the system, gives an empty list.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn fontconfig_fonts() -> Vec<(std::path::PathBuf, u32)> {
+    let mut found = vec![];
+    for pattern in [
+        "sans:lang=ja",
+        "sans:lang=zh-cn",
+        "sans:lang=ko",
+        "sans:lang=ar",
+        "sans:lang=he",
+        "sans:lang=th",
+        "sans:lang=hi",
+        "emoji",
+    ] {
+        let Ok(out) = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}\n%{index}", pattern])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            break;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        let (Some(file), index) = (lines.next(), lines.next()) else {
+            continue;
+        };
+        // Color emoji fonts hold pictures, not outlines, and egui cannot
+        // draw them; its own emoji font already covers that case.
+        if !out.status.success() || file.is_empty() || file.contains("Color") {
+            continue;
+        }
+        found.push((file.into(), face_number(index)));
+    }
+    found
+}
+
+// Without fontconfig, look for well known font files in the usual folders.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn scanned_fonts() -> Vec<(std::path::PathBuf, u32)> {
+    let mut folders = vec![std::path::PathBuf::from("/usr/share/fonts")];
+    if let Some(home) = std::env::var_os("HOME") {
+        folders.push(std::path::Path::new(&home).join(".local/share/fonts"));
+    }
+    let mut files = vec![];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => folders.push(path),
+                Ok(_) => files.push(path),
+                Err(_) => {}
+            }
+        }
+    }
+    files.sort();
+    let mut found = vec![];
+    for wanted in [
+        "NotoSansCJK",
+        "NotoSansArabic",
+        "NotoSansHebrew",
+        "NotoSansThai",
+        "NotoSansDevanagari",
+        "DroidSansFallback",
+        "wqy-microhei",
+        "wqy-zenhei",
+        "DejaVuSans",
+        "FreeSans",
+        "Loma",
+    ] {
+        let named = |f: &&std::path::PathBuf| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(wanted))
+        };
+        // The regular face: one named so, or else the shortest name, which
+        // has no weight or style in it.
+        let regular = files
+            .iter()
+            .filter(named)
+            .find(|f| f.to_string_lossy().contains("Regular"));
+        let shortest = || {
+            files
+                .iter()
+                .filter(named)
+                .min_by_key(|f| f.as_os_str().len())
+        };
+        if let Some(file) = regular.or_else(shortest) {
+            found.push((file.clone(), 0));
+        }
+    }
+    found
 }
 
 // Windows' own typefaces: Segoe UI as every Windows app has it, then the
@@ -981,4 +1219,44 @@ pub fn keycap(p: &Painter, right: f32, y: f32, key: &str, does: &str) -> f32 {
         x -= w + 3.;
     }
     right - x - 3.
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn face_number_drops_the_instance() {
+        assert_eq!(face_number(Some("458752")), 0);
+        assert_eq!(face_number(Some("65537")), 1);
+        assert_eq!(face_number(Some(" 2 ")), 2);
+        assert_eq!(face_number(Some("x")), 0);
+        assert_eq!(face_number(None), 0);
+    }
+
+    #[test]
+    fn font_ok_takes_good_fonts_only() {
+        let inter = include_bytes!("../assets/Inter-420.ttf").as_slice();
+        assert!(font_ok(inter, 0));
+        assert!(!font_ok(inter, 1));
+        assert!(!font_ok(&inter[..inter.len() / 2], 0));
+        assert!(!font_ok(&inter[..20], 0));
+        assert!(!font_ok(b"not a font at all", 0));
+
+        // A collection holding Inter as its one face.
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        let mut face = inter.to_vec();
+        // Table offsets count from the start of the file, so move them.
+        let tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+        for i in 0..tables {
+            let at = 12 + 16 * i + 8;
+            let offset = u32::from_be_bytes(face[at..at + 4].try_into().unwrap()) + 16;
+            face[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        ttc.extend(face);
+        assert!(font_ok(&ttc, 0));
+        assert!(!font_ok(&ttc, 1));
+        assert!(!font_ok(&ttc[..ttc.len() - 1000], 0));
+    }
 }
