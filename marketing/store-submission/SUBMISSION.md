@@ -14,13 +14,12 @@ A checklist for the first Partner Center submission of BitEverything as an MSIX 
 
 Manifest values are case-sensitive and must match exactly.
 
-## Blockers and open items before you press Submit
+## Open items before you press Submit
 
-1. **The website does not answer.** On 18 December 2026 `https://biteverything.pages.dev/`, `/privacy/` and `/terms/` all returned HTTP 522 (Cloudflare could not reach the site), while other `*.pages.dev` sites loaded. The Website workflow (`.github/workflows/site.yml`) is still an uncommitted file in this checkout. The privacy policy URL must work when certification checks it. Either publish the site first, or use the same policy from the repository instead: `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md` (also enter that in the certification notes, which mention the site URL).
-2. **Trailer not ready.** The tour video is being regenerated (see `trailer/README.md`). The trailer is optional; submit without it or add it before submitting. Its thumbnail must be a 1920 x 1080 **PNG** (the existing poster is a JPG).
-3. **App Certification Kit not run yet.** Run the *Store certification check* workflow (`.github/workflows/store-check.yml`, added in this change, not yet committed) and fix anything it reports as FAILED.
-4. **Promotional screenshots carry marketing text.** Microsoft's screenshot guidance says not to add logos, icons or marketing messages. The `screenshots/promo/` set has headlines, a footer URL, and figures (2.46 M files, ~130 MB, reopens in 0.6 s) that come from the whole-volume head-to-head, which read each file table **as an administrator**; the Store copy runs without administrator rights. The plain captures in `screenshots/plain/` avoid both issues. Choose one set (see Store listings).
-5. **The settings screenshot shows a control the Store copy does not have** (the Launch at sign-in toggle). Recapture it from the installed package or upload four screenshots (see Store listings, Screenshots).
+1. **Privacy policy URL.** The kit uses `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md`, which loads today. The website (`https://biteverything.pages.dev/privacy/`) is not published yet: the *Website* workflow needs the `CLOUDFLARE_API_TOKEN` repository secret. Once the site is up you may switch the URL in Properties and in `certification-notes.txt`; both pages carry the same policy.
+2. **Choose the screenshot set.** Upload the plain captures in `screenshots/plain/` (recommended: Microsoft's guidance is no logos or marketing text in screenshots). Leave out `5-settings-light.png`, whose Launch at sign-in switch belongs to the installer copy; the Store copy points to Windows Settings there. The promo tiles are for the website and social posts.
+3. **Company details.** Partner Center asks company accounts for a contact phone number and address; they are not in this repository.
+4. **What's new.** Leave it empty on the first submission.
 
 ---
 
@@ -45,7 +44,7 @@ Manifest values are case-sensitive and must match exactly.
 | Subcategory | **File managers** |
 | Secondary category | Leave empty (optional). |
 | Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses, keeps them on the PC and sends nothing (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
-| Privacy policy URL | `privacy-policy-url.txt`: `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md` (see Blocker 1; fallback `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md`). |
+| Privacy policy URL | `privacy-policy-url.txt`: `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md` (see Open item 1). |
 | Website | `https://biteverything.pages.dev` (optional; leave empty, or use `https://github.com/lewisjohnvillamor/BitEverything`, until the site answers). |
 | Support contact info | `https://github.com/lewisjohnvillamor/BitEverything/issues` |
 | Phone number and address | Required for business/company accounts (and needed for the France market). Enter Lewis Software Solutions' own details; they are not shown on the listing. Not in this repository. |
@@ -75,11 +74,13 @@ Upload **`BitEverything-1.0.1.0-x64.msixupload`** (from the latest *Desktop buil
 - **Device family availability:** the package targets only `Windows.Desktop`, so only **Windows 10/11 Desktop** is offered. Keep "let Microsoft make the app available to any future Windows 10/11 device families" at its default.
 - **Signing:** upload it unsigned, as built. The Store re-signs MSIX packages with a Microsoft certificate after certification; no code signing certificate is needed. (`msix.ps1 -Test` signs only a local test copy.)
 - **Version rule:** the version comes from `Cargo.toml` plus `.0` (`msix.ps1`). The fourth part is reserved for the Store and **must be 0**; the others must be 0 to 65535, and the first cannot be 0. Each later update must have a **higher** version than the published package so customers are offered it (the Store always serves the highest applicable version). Bump `version` in `Cargo.toml` before every new submission.
-- **Windows App Certification Kit:** run `.github/workflows/store-check.yml` before submitting (Blocker 3).
+- **Windows App Certification Kit: passed.** The *Store certification check* workflow ran the kit on this package on 18 December 2026 ([run 50256239908](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/50256239908), commit `4fd6fec`): **overall PASS**, 22 tests passed, details in `appcert-summary.md`. Two optional tests report FAIL and do not block certification:
+  - *Application count*: the package declares two apps, BitEverything and the `bite` command line tool (an app may declare only one alias extension, so `bite` needs its own entry, with no Start menu tile). The Store accepts packages with several apps; Python's Store package, for one, declares an app each for `python`, `pip` and more.
+  - *Blocked executables*: `BitEverything.exe` refers to `CreateProcessW` and `ShellExecuteW`, which open the files and folders the user picks, and contains the text `cmd.exe`, which Rust's standard library keeps for running batch files. The app never starts `cmd.exe` itself.
 
 ### Package verification (done 18 December 2026)
 
-Source: *Desktop builds* run [50241364593](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/50241364593) on `main`, the latest successful run, built from commit **`1cb102bd4459015aeea1010c94df07fac90d1391`** ("Add a 40-second tour video of the app to the website, the README and the marketing folder", 2026-12-18), artifact `BitEverything-Windows-X64`. Extracted into `package/` (ignored by git): the `.msixupload`, the `.msix` inside it (`package/upload/`), and its contents (`package/msix/`).
+Source: the *Store certification check* run [50256239908](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/50256239908), built from commit **`4fd6fec6a50f13cae043ee4c24271a0bc04f69fe`** (2026-12-18), artifact `BitEverything-Store-upload`: the package the App Certification Kit passed, which `package/` now holds. Since the checks below, the executables gained a manifest declaring per-monitor DPI awareness; identity, version, capabilities and images are unchanged. Extracted into `package/` (ignored by git): the `.msixupload`, the `.msix` inside it (`package/upload/`), and its contents (`package/msix/`).
 
 - `.msixupload` SHA-256 `815479d2b5d17769c6ffb4d98414c49ebb2fb3a494c76539a04ea45d54a4ee90`; it holds one file, `BitEverything-1.0.1.0-x64.msix` (SHA-256 `d62cb21a747343602e5c10c54463f4698144a58bf7bff3b20cac53b3b9fda4a4`), and no `.appxsym` symbols (optional; without them Partner Center shows no crash analytics).
 - The `.msix` is unsigned (no `AppxSignature.p7x`), as the Store expects.
@@ -142,7 +143,7 @@ PNG, landscape, at least **1366 x 768** (up to 3840 x 2160), at most 50 MB each;
 | 4 | `store-4-light.png` | `4-pattern-dark.png` |
 | 5 | `store-5-settings.png` | `5-settings-light.png` |
 
-Both sets meet the size rule. Option B is the safer choice for certification (Blocker 4).
+Both sets meet the size rule. Option B is the safer choice for certification (Open item 2).
 
 **Settings screenshot does not match the Store copy.** `plain/5-settings-light.png` (and the settings capture in `promo/store-5-settings.png`) were taken from the unpackaged app, which shows a **Launch at sign-in** toggle ("Start in the background when you sign in."). In the Store package that row has no toggle and reads "Turn on BitEverything in Windows Settings › Apps › Startup." (`src/dialogs.rs`, `platform::packaged()`). Recapture that screenshot from the installed MSIX (for example after `msix.ps1 -Test`, before it removes the package), or leave it out and upload four.
 
@@ -160,7 +161,7 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 
 ### Trailers and additional assets
 
-- **Trailer** (optional): `trailer/tour-1080.mp4` when ready. MP4 (H.264) or MOV, 1920 x 1080, under 2 GB, 60 seconds or less recommended; a 1920 x 1080 PNG thumbnail and a title up to 255 characters are required (suggested title: "BitEverything tour"). No age rating in the video.
+- **Trailer** (optional): `trailer/tour-1080.mp4` (47 seconds, with music) and its thumbnail `trailer/tour-thumbnail-1080.png`. MP4 (H.264) or MOV, 1920 x 1080, under 2 GB, 60 seconds or less recommended; a 1920 x 1080 PNG thumbnail and a title up to 255 characters are required (suggested title: "BitEverything tour"). No age rating in the video.
 - **16:9 Super hero art** (recommended): `logos/super-hero-art-16x9-1920x1080.png` or `-3840x2160.png`. No text and no app UI, as Microsoft requires.
 - Xbox and Holographic images: not applicable (Desktop only).
 
@@ -177,10 +178,10 @@ Then, on the app overview page, **Submit for certification**.
 
 ## What certification commonly rejects, and where this package stands
 
-- **Privacy policy URL that does not load** when the package's capabilities can reach personal data: currently failing (Blocker 1).
+- **Privacy policy URL that does not load**: the GitHub URL loads (see Open item 1).
 - **Restricted capability without a clear reason**: runFullTrust is explained (`runfulltrust-justification.txt`); an unconvincing reason fails certification.
-- **App Certification Kit failures**: wrong image sizes or missing images, debug builds, UAC/elevation requests, mixed architectures, drivers or services in the registry, private keys (`.pfx`) in the package. Package checks above pass; the kit run is pending (Blocker 3).
-- **Listing that does not match the app**, or claims the app cannot meet: the Store copy cannot read the file table without administrator rights, so that is not claimed in the text; see Blocker 4 about the figures on the promo screenshots.
+- **App Certification Kit failures**: wrong image sizes or missing images, debug builds, UAC/elevation requests, mixed architectures, drivers or services in the registry, private keys (`.pfx`) in the package. The kit passes (see Packages).
+- **Listing that does not match the app**, or claims the app cannot meet: the Store copy cannot read the file table without administrator rights, so that is not claimed in the text; upload the plain screenshots (Open item 2).
 - **Incomplete or crashing app, or features testers cannot reach**: the notes give step-by-step instructions; `msix.ps1 -Test` already starts the packaged app and `bite` in CI. On a machine without OpenGL the window cannot show (msix.ps1 checks this against the unpackaged exe).
 - **Purchases outside Store commerce or links to them**: none in the app; Pro is neither sold nor mentioned in the package or listing.
 - **Version not higher than the last published package** on updates, or a non-zero fourth part.
@@ -190,9 +191,6 @@ Then, on the app overview page, **Submit for certification**.
 
 - IARC questionnaire wording (shown only in Partner Center).
 - That Partner Center accepts this `.msixupload`, which `msix.ps1` makes by zipping the `.msix` (no `.appxsym`); it is uploaded only on submission.
-- The exact XML layout of the kit's report, which the summary step in `store-check.yml` parses (`REPORT@OVERALL_RESULT`, `REQUIREMENT@TITLE`, `TEST@NAME`, `RESULT`); if it differs the step still saves the raw XML and says no tests were found.
-- That the App Certification Kit runs on a GitHub-hosted runner at all: Microsoft says the command line must run elevated (the runner is) and "within the context of an active user session", not Session 0. If the run hangs or reports that it cannot launch the app, run the same two `appcert.exe` commands on a Windows PC instead.
-- That the App Certification Kit is installed on GitHub's `windows-latest` image; the workflow stops with a clear message if `appcert.exe` is missing.
 
 ## Sources (Microsoft Learn, Publish your MSIX app)
 
