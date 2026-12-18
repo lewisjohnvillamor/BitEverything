@@ -16,10 +16,11 @@ Manifest values are case-sensitive and must match exactly.
 
 ## Open items before you press Submit
 
-1. **Privacy policy URL.** The kit uses `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md`, which loads today. The website (`https://biteverything.pages.dev/privacy/`) is not published yet: the *Website* workflow needs the `CLOUDFLARE_API_TOKEN` repository secret. Once the site is up you may switch the URL in Properties and in `certification-notes.txt`; both pages carry the same policy.
+1. **Privacy policy URL.** The kit uses `https://biteverything.pages.dev/privacy/`, which is live. `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md` carries the same policy and works as a fallback.
 2. **Choose the screenshot set.** Upload the plain captures in `screenshots/plain/` (recommended: Microsoft's guidance is no logos or marketing text in screenshots). Leave out `5-settings-light.png`, whose Launch at sign-in switch belongs to the installer copy; the Store copy points to Windows Settings there. The promo tiles are for the website and social posts.
 3. **Company details.** Partner Center asks company accounts for a contact phone number and address; they are not in this repository.
 4. **What's new.** Leave it empty on the first submission.
+5. **Upload a fresh package.** The `.msixupload` in `package/` was built from commit `4fd6fec`. The app has changed since (copy pass, fonts, the Linux and macOS work, Unicode name matching). Upload the one from the next *Store certification check* run on `main`, which also reruns the App Certification Kit. The version can stay `1.0.1.0` because nothing has been published yet.
 
 ---
 
@@ -44,8 +45,8 @@ Manifest values are case-sensitive and must match exactly.
 | Subcategory | **File managers** |
 | Secondary category | Leave empty (optional). |
 | Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses, keeps them on the PC and sends nothing (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
-| Privacy policy URL | `privacy-policy-url.txt`: `https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md` (see Open item 1). |
-| Website | `https://biteverything.pages.dev` (optional; leave empty, or use `https://github.com/lewisjohnvillamor/BitEverything`, until the site answers). |
+| Privacy policy URL | `privacy-policy-url.txt`: `https://biteverything.pages.dev/privacy/` (see Open item 1). |
+| Website | `https://biteverything.pages.dev` |
 | Support contact info | `https://github.com/lewisjohnvillamor/BitEverything/issues` |
 | Phone number and address | Required for business/company accounts (and needed for the France market). Enter Lewis Software Solutions' own details; they are not shown on the listing. Not in this repository. |
 | Display mode | Leave all unchecked. |
@@ -170,7 +171,7 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | Field | Enter |
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
-| Notes for certification | `certification-notes.txt` (1,864 characters). If the site is still down, change the privacy URL in its last line. |
+| Notes for certification | `certification-notes.txt` (1,828 characters). |
 | Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,180 characters). |
 | Submission notification audience | Optional. |
 
@@ -178,7 +179,7 @@ Then, on the app overview page, **Submit for certification**.
 
 ## What certification commonly rejects, and where this package stands
 
-- **Privacy policy URL that does not load**: the GitHub URL loads (see Open item 1).
+- **Privacy policy URL that does not load**: the site URL loads (see Open item 1).
 - **Restricted capability without a clear reason**: runFullTrust is explained (`runfulltrust-justification.txt`); an unconvincing reason fails certification.
 - **App Certification Kit failures**: wrong image sizes or missing images, debug builds, UAC/elevation requests, mixed architectures, drivers or services in the registry, private keys (`.pfx`) in the package. The kit passes (see Packages).
 - **Listing that does not match the app**, or claims the app cannot meet: the Store copy cannot read the file table without administrator rights, so that is not claimed in the text; upload the plain screenshots (Open item 2).

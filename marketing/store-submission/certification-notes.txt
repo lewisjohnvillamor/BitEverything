@@ -10,4 +10,4 @@ To test:
 7. Launch at sign-in is off by default. It is turned on only by the user in Windows Settings > Apps > Startup (StartupTask, disabled by default).
 8. The package also contains bite, a command-line search. In a terminal run: bite --help, or bite invoice.
 
-The restricted capability runFullTrust is explained in the Restricted capabilities section. Privacy policy: https://github.com/lewisjohnvillamor/BitEverything/blob/main/docs/privacy.md
+The restricted capability runFullTrust is explained in the Restricted capabilities section. Privacy policy: https://biteverything.pages.dev/privacy/
