@@ -46,19 +46,10 @@
             <uap5:ExecutionAlias Alias="biteverything.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
-      </Extensions>
-    </Application>
-    <!-- The command line search: `bite` in any terminal, not in Start. -->
-    <Application Id="Bite" Executable="bite.exe" EntryPoint="Windows.FullTrustApplication" desktop4:Subsystem="console" desktop4:SupportsMultipleInstances="true">
-      <uap:VisualElements
-        DisplayName="bite"
-        Description="Find files by name from the command line."
-        BackgroundColor="transparent"
-        Square150x150Logo="Images\Square150x150Logo.png"
-        Square44x44Logo="Images\Square44x44Logo.png"
-        AppListEntry="none" />
-      <Extensions>
-        <uap5:Extension Category="windows.appExecutionAlias">
+        <!-- The command line search: `bite` in any terminal. An alias of
+             this same app that runs bite.exe, as the Store wants one app to
+             a package. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="bite.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias desktop4:Subsystem="console">
             <uap5:ExecutionAlias Alias="bite.exe" />
           </uap5:AppExecutionAlias>
