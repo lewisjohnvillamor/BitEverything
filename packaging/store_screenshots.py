@@ -39,6 +39,8 @@ user32.SetForegroundWindow.argtypes = [H]
 user32.IsWindowVisible.argtypes = [H]
 user32.GetWindowThreadProcessId.argtypes = [H, P]
 user32.InvalidateRect.argtypes = [H, P, w.BOOL]
+user32.IsHungAppWindow.argtypes = [H]
+user32.IsIconic.argtypes = [H]
 user32.PrintWindow.argtypes = [H, P, c.c_uint]
 dwm.DwmGetWindowAttribute.argtypes = [H, c.c_uint, P, c.c_uint]
 # Coordinates in pixels, whatever the display's scaling.
@@ -305,6 +307,21 @@ def drawn(hwnd, tries=20):
             return width, height, crop
         user32.InvalidateRect(hwnd, None, True)
         time.sleep(1)
+    # What there is to see instead, for whoever looks into it.
+    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(c.c_void_p(screen))
+    bitmap = gdi32.CreateCompatibleBitmap(c.c_void_p(screen), sw, sh)
+    gdi32.SelectObject(c.c_void_p(memory), c.c_void_p(bitmap))
+    gdi32.BitBlt(c.c_void_p(memory), 0, 0, sw, sh, c.c_void_p(screen), 0, 0, 0x00CC0020)
+    header = struct.pack("<IiiHHIIiiII", 40, sw, -sh, 1, 32, 0, 0, 0, 0, 0, 0)
+    info = c.create_string_buffer(header + b"\x00" * 16)
+    pixels = c.create_string_buffer(sw * sh * 4)
+    gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, sh, pixels, info, 0)
+    Path("screenshots").mkdir(exist_ok=True)
+    png("screenshots/desktop-when-empty.png", sw, sh, pixels.raw)
+    print(f"screen {sw}x{sh}, window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
+          f"visible: {bool(user32.IsWindowVisible(hwnd))}, iconic: {bool(user32.IsIconic(hwnd))}")
     raise RuntimeError("every capture of the window came back empty")
 
 

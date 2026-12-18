@@ -32,6 +32,7 @@ jobs:
         env:
           GALLIUM_DRIVER: llvmpipe
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: store-screenshots
           path: screenshots/*.png
