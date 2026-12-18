@@ -688,6 +688,20 @@ impl App {
                 rgb(0xc77512),
                 "Live updates limited · Refresh to sync".into(),
             )
+        } else if s.unwatched > 0 {
+            (
+                rgb(0xc77512),
+                format!(
+                    "{} indexed  ·  {} {} checked each minute",
+                    number(s.count),
+                    number(s.unwatched),
+                    if s.unwatched == 1 {
+                        "folder"
+                    } else {
+                        "folders"
+                    }
+                ),
+            )
         } else if s.skipped > 0 {
             (
                 rgb(0xc77512),
@@ -718,6 +732,7 @@ impl App {
         } else {
             status
         };
+        let unwatched = (!self.loading && !s.scanning && !s.watch_failed).then_some(s.unwatched);
         p.circle_filled(pos2(side + 24., y), 4., color);
         let shown = p.text(
             pos2(side + 36., y),
@@ -726,6 +741,39 @@ impl App {
             FontId::proportional(12.),
             muted(),
         );
+        // Linux lets each user watch only so many folders for changes, and
+        // the app keeps to half of that. Say how to raise the limit, without
+        // changing any system setting here.
+        if let Some(n) = unwatched.filter(|&n| n > 0) {
+            let resp = ui.interact(shown, Id::new("unwatched"), Sense::click());
+            if resp.hovered() || resp.clicked() {
+                // At least 524288, and never less than twice the limit now,
+                // so the command only ever raises it.
+                let now = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let raise = format!(
+                    "echo fs.inotify.max_user_watches={} | sudo tee /etc/sysctl.d/90-biteverything.conf && sudo sysctl --system",
+                    (now * 2).max(524_288)
+                );
+                if resp.clicked() {
+                    ui.ctx().copy_text(raise.clone());
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "Linux limits how many folders one user can watch for changes, and \
+                         BitEverything takes no more than half, leaving the rest for other \
+                         programs. {} folders have no watch and are checked about once a \
+                         minute, so new, renamed and deleted files there show up within a \
+                         minute instead of at once.\n\n\
+                         To watch every folder live, raise the limit by running this in a \
+                         terminal. BitEverything picks up the new limit within a minute.\n\n\
+                         {raise}\n\nClick to copy the command.",
+                        number(n)
+                    ));
+            }
+        }
         // What the app itself takes, as Task Manager counts it. Processor
         // use is measured over the last two seconds or so, never less than
         // one, so that a moment's work does not read as all of it.

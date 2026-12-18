@@ -2028,6 +2028,8 @@ mod duplicate_restart {
     // while the app is closed: the copy the disk has now is the second.
     #[test]
     fn a_set_aside_location_back_while_closed_is_held_once() {
+        // Runs the index, which takes watches the app's share counts.
+        let _alone = crate::watch::ALONE.lock();
         let tmp = std::env::temp_dir().join(format!("rv-back-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let root = index::real(&{

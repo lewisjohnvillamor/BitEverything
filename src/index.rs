@@ -573,6 +573,9 @@ pub struct Snapshot {
     pub scanning: bool,
     pub skipped: usize,
     pub watch_failed: bool,
+    /// Folders checked about once a minute instead of watched live, because
+    /// the system allows too few watches. Only Linux counts them.
+    pub unwatched: usize,
     /// Results came from the saved index and are being checked against the disk.
     pub restored: bool,
     /// Change journal positions this state is exact for.
@@ -742,6 +745,9 @@ pub fn trace(what: impl FnOnce() -> String) {
 const PATIENCE: Duration = Duration::from_secs(3);
 // How often an idle index looks whether its locations are where they were.
 const LOOK: Duration = Duration::from_secs(5);
+// How often folders without a watch are compared with the disk.
+#[cfg(target_os = "linux")]
+const PATROL: Duration = Duration::from_secs(60);
 
 // Folders waiting to be read. They are taken in the order they lie on the
 // disk, turning back only at the end, as a lift serves floors. A mechanical
@@ -775,6 +781,8 @@ struct Tree {
     watcher: Option<Watcher>,
     skipped: usize,
     watch_failed: bool,
+    // The home folder, whose watches come before those of deeper folders.
+    home: Option<PathBuf>,
     // Whether a filesystem keeps folder times current, asked once each.
     // None for one that is not to be indexed at all.
     dated: Mutex<HashMap<u64, Option<bool>>>,
@@ -784,6 +792,15 @@ struct Tree {
 }
 
 impl Tree {
+    // How much a watch on this folder matters, from how deep it lies and
+    // when it last changed. Locations and the home folder come first.
+    fn rank(&self, path: &Path, time: i64, settings: &Settings) -> watch::Rank {
+        let below = |top: &Path| path.strip_prefix(top).ok().map(|r| r.components().count());
+        let tops = settings.roots.iter().map(PathBuf::as_path);
+        let depth = tops.chain(self.home.as_deref()).filter_map(below).min();
+        watch::rank(depth.unwrap_or(0), time)
+    }
+
     // Returns the path a folder has left when it turns up at a new one.
     // What is held there describes nothing any more, and whatever sits
     // there now has yet to be read.
@@ -828,7 +845,7 @@ impl Tree {
         let (read, skipped) = match loaded {
             Loaded::Read(read, skipped) if !orphan => (read, skipped),
             Loaded::Kept if !orphan => {
-                self.watch_failed |= watch == Some(false);
+                self.watch_failed |= missed(watch);
                 return false;
             }
             _ => {
@@ -850,7 +867,7 @@ impl Tree {
             Ok((dir, ids)) => {
                 // A folder that cannot be listed cannot be watched either,
                 // and says nothing about watching the rest.
-                self.watch_failed |= watch == Some(false);
+                self.watch_failed |= missed(watch);
                 if !self.closed.is_empty() {
                     self.closed.remove(&path);
                 }
@@ -903,6 +920,12 @@ impl Tree {
     }
 }
 
+// Whether a watch was asked for and refused, so that changes there could
+// go unseen. On Linux a folder without a watch is checked on a timer.
+fn missed(watch: Option<bool>) -> bool {
+    watch == Some(false) && !cfg!(target_os = "linux")
+}
+
 // What reading one folder came to, before the index takes it in.
 enum Loaded {
     // No longer a folder that may be indexed.
@@ -936,7 +959,11 @@ fn load(
         old.is_none() && settings.roots.iter().any(|p| p == path.as_ref())
     };
     let wanted = wanted && settings.allows(path);
-    let watch = wanted.then(|| tree.watcher.as_ref().is_none_or(|w| w.watch(path)));
+    // When the share of watches runs out, the folders that changed last
+    // keep theirs. A folder not yet read ranks by depth alone, which saves
+    // a second look at the disk on a first scan.
+    let ask = |w: &Watcher| w.watch(path, tree.rank(path, old.map_or(1, |o| o.stamp), settings));
+    let watch = wanted.then(|| tree.watcher.as_ref().is_none_or(ask));
     // A queued folder can disappear or become a link during a rename.
     // Never follow its replacement outside the selected tree.
     let Some(stamp) = system::stamp(path).filter(|_| settings.allows(path)) else {
@@ -946,7 +973,7 @@ fn load(
     // reports on (a root), is another folder that needs its own watch.
     let watch =
         if cfg!(target_os = "linux") && watch.is_none() && old.is_some_and(|o| o.id != stamp.id) {
-            Some(tree.watcher.as_ref().is_none_or(|w| w.watch(path)))
+            Some(tree.watcher.as_ref().is_none_or(ask))
         } else {
             watch
         };
@@ -988,6 +1015,7 @@ struct Part {
     scanning: bool,
     skipped: usize,
     watch_failed: bool,
+    unwatched: usize,
     restored: bool,
     cursors: Vec<Cursor>,
     parked: View,
@@ -1013,6 +1041,7 @@ impl<F: Fn(Arc<Snapshot>)> Hub<F> {
             all.scanning |= part.scanning;
             all.skipped += part.skipped;
             all.watch_failed |= part.watch_failed;
+            all.unwatched += part.unwatched;
             all.restored |= part.restored;
             all.cursors.extend(part.cursors.iter().cloned());
         }
@@ -1057,6 +1086,17 @@ struct Shard<'a> {
     // positions it was exact for.
     dormant: Folders,
     kept: Vec<Cursor>,
+    // Folders without a watch as the latest timed pass found them, each
+    // with the time and id held for it, how far the pass has come, and
+    // when it began.
+    #[cfg(target_os = "linux")]
+    patrol: Vec<(PathBuf, i64, u64)>,
+    #[cfg(target_os = "linux")]
+    patrolled: usize,
+    #[cfg(target_os = "linux")]
+    patrol_began: Instant,
+    // The count of folders without a watch as last published.
+    unwatched: usize,
 }
 
 impl Shard<'_> {
@@ -1076,6 +1116,7 @@ impl Shard<'_> {
             scanning,
             skipped: self.tree.skipped,
             watch_failed: self.tree.watch_failed,
+            unwatched: self.unwatched,
             restored: self.restored,
             cursors,
             parked: self.dormant.view(),
@@ -1166,9 +1207,86 @@ impl Shard<'_> {
             // A location that has gone away is no failure to watch.
             if self.tree.dirs.contains(root) {
                 let path = Arc::from(root.as_path());
-                self.tree.watch_failed |= !watcher.watch(&path) && path.exists();
+                let top = watch::rank(0, 0);
+                self.tree.watch_failed |= !watcher.watch(&path, top) && path.exists();
             }
         }
+    }
+
+    // Folders held but not watched, which only a timed pass keeps current.
+    // A change journal leaves none of them.
+    fn unwatched(&self) -> usize {
+        #[cfg(target_os = "linux")]
+        if self.journal.is_none() {
+            let watched = self.tree.watcher.as_ref().map_or(0, Watcher::count);
+            return self.tree.dirs.len().saturating_sub(watched);
+        }
+        0
+    }
+
+    // Look at a share of the folders without a watch, paced so that each
+    // pass takes about half of `every` and starts `every` after the last.
+    // A folder whose time or id differs from what is held is read again,
+    // and each is offered a watch in case one has come free. Returns
+    // whether anything the index holds has changed.
+    #[cfg(target_os = "linux")]
+    fn patrol(&mut self, every: Duration) -> bool {
+        if self.patrolled >= self.patrol.len() {
+            if self.patrol_began.elapsed() < every {
+                return false;
+            }
+            self.patrol_began = Instant::now();
+            self.patrolled = 0;
+            self.patrol.clear();
+            // With every folder watched there is nothing to check.
+            if self.unwatched() == 0 {
+                return false;
+            }
+            let view = self.tree.dirs.view();
+            let watcher = self.tree.watcher.as_ref();
+            view.each(|f, _| {
+                let path = f.path();
+                if watcher.is_none_or(|w| !w.watching(&path)) {
+                    let (stamp, id) = (f.block.stamp(f.index), f.block.id(f.index));
+                    self.patrol.push((path, stamp, id));
+                }
+            });
+            trace(|| {
+                format!(
+                    "{:?}: {} folders to check on a timer",
+                    self.roots,
+                    self.patrol.len()
+                )
+            });
+            return false;
+        }
+        // Catch up with the share of the pass due by now, a little at a time.
+        let len = self.patrol.len();
+        let share = self.patrol_began.elapsed().as_secs_f64() / (every / 2).as_secs_f64();
+        let due = ((len as f64 * share).ceil() as usize)
+            .clamp(self.patrolled + 1, len)
+            .min(self.patrolled + 2048);
+        let mut batch = vec![];
+        for (path, stamp, id) in &self.patrol[self.patrolled..due] {
+            if !self.tree.dirs.contains(path) || !self.settings.allows(path) {
+                continue;
+            }
+            let path: Arc<Path> = Arc::from(path.as_path());
+            // Watch first, so that no change can fall between the look and
+            // the watch.
+            if let Some(w) = &self.tree.watcher {
+                w.watch(&path, self.tree.rank(&path, *stamp, self.settings));
+            }
+            let now = system::stamp(&path);
+            let dated = |volume| self.tree.dated.lock().unwrap().get(&volume) == Some(&Some(true));
+            let same = now
+                .is_some_and(|n| *stamp != 0 && n.time == *stamp && n.id == *id && dated(n.volume));
+            if !same {
+                batch.push(path);
+            }
+        }
+        self.patrolled = due;
+        !batch.is_empty() && self.read(batch, true)
     }
 
     // Locations come and go without a word: a drive is unplugged or comes
@@ -1340,8 +1458,13 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         roots,
         tree: Tree {
             dirs: Folders::with_ids(journal.is_some()),
-            watch_failed: journal.is_none() && watcher.is_none(),
+            // On Linux folders without a watch are checked on a timer.
+            watch_failed: journal.is_none() && watcher.is_none() && !cfg!(target_os = "linux"),
             watcher,
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|h| h.is_absolute())
+                .map(|h| real(&h)),
             skipped: 0,
             dated: Mutex::default(),
             closed: HashSet::new(),
@@ -1359,7 +1482,21 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         threads,
         dormant: Folders::default(),
         kept: vec![],
+        #[cfg(target_os = "linux")]
+        patrol: vec![],
+        #[cfg(target_os = "linux")]
+        patrolled: 0,
+        #[cfg(target_os = "linux")]
+        patrol_began: Instant::now(),
+        unwatched: 0,
     };
+    // How often folders without a watch are checked. `BIT_SWEEP` sets it in
+    // seconds, for testing.
+    #[cfg(target_os = "linux")]
+    let every = std::env::var("BIT_SWEEP")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map_or(PATROL, Duration::from_secs);
 
     // A location set aside while an empty folder stood in its place was
     // saved beside that folder, so two listings share its path. Keep the
@@ -1553,6 +1690,13 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if s.proven && !working {
             s.safe = s.journal.map(|j| j.1);
         }
+        // A change in how many folders go without a watch is news for the
+        // footer, even when nothing else has changed.
+        let unwatched = s.unwatched();
+        if unwatched != s.unwatched {
+            s.unwatched = unwatched;
+            show = true;
+        }
         // Publish before waiting, so restored results show at once and a
         // finished scan is never held back behind a quiet filesystem.
         if ((show || changed) && (!busy || last.elapsed() >= PROGRESS)) || scanning != reported {
@@ -1679,6 +1823,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if !busy && looked.elapsed() >= LOOK {
             looked = Instant::now();
             s.look();
+        }
+        #[cfg(target_os = "linux")]
+        if !busy && s.journal.is_none() {
+            changed |= s.patrol(every);
         }
 
         // Enough folders to keep every thread busy between two looks at
@@ -1900,6 +2048,7 @@ pub fn run(
                     scanning: true,
                     skipped: 0,
                     watch_failed: false,
+                    unwatched: 0,
                     restored: false,
                     cursors: vec![],
                     parked: View::default(),

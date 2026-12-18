@@ -8,6 +8,14 @@ The index file is versioned and checksummed, written beside the old copy and swa
 
 Linux registers inotify watches per directory, macOS uses the system watcher. Isolated events settle after 45 ms and bursts batch for up to about 225 ms before processing. Overflow requests reconciliation.
 
+Linux counts inotify watches per user against `fs.inotify.max_user_watches`, and every program the user runs shares that count. BitEverything takes at most half of it, so other programs keep the rest. When there are more folders than that, the locations, the home folder and the folders nearest them get watches first, across every location whichever drive it is on, and among folders at the same depth the most recently changed win. Every folder without a watch is checked on a timer: about once a minute the app compares its change time with the one it holds and reads it again if they differ, spreading each pass over about 30 seconds so it costs little processor time. New, renamed and deleted files there show up within about a minute. A change to a file's size or date inside such a folder does not change the folder's time, so it shows up at the next launch or Refresh. The footer then says how many folders are checked each minute. Hovering over it shows a command that raises the limit to 524288, or to twice the current limit when that is higher, and clicking copies it:
+
+```
+echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/90-biteverything.conf && sudo sysctl --system
+```
+
+The app never changes the setting itself. It reads the limit again every 20 seconds and takes watches for the waiting folders on its next pass, so a raised limit needs no restart. For testing, `BIT_WATCHES` sets the most watches the app takes and `BIT_SWEEP` sets the time between passes in seconds.
+
 Search recognizes size in bytes, KB, MB, GB or TB with powers of 1024. Use < or > for strict inequalities. A plain word like today still matches filenames. Date filters use local time where available. If one ASCII word of 5–48 characters finds nothing, the desktop offers a single edit or adjacent transposition as an explicit suggestion.
 
 Press Space after selecting with arrows or clicking a result. F3 works while typing. macOS uses Quick Look. Other systems show up to 16 KiB of text or basic metadata. Drag a row from the full table to export it on Windows or macOS. On Linux install the optional dragon-drop helper for a drag source window. The Wayland command starts a new process. Windows sign-in starts in the tray when available. Linux and macOS start with `--background`: on X11 the window stays hidden, and on Wayland and macOS it starts minimized, while the index builds. The global shortcut, a second launch or the macOS Dock icon shows it. macOS calls the setting Open at login and refuses it while the app runs from its disk image or a translocated copy, since that path is gone at the next login. Disable sign-in launch before relocating a portable build.
