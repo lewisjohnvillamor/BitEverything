@@ -435,9 +435,40 @@ fn is_visible(meta: &fs::Metadata, _hidden: bool) -> bool {
             return false;
         }
     }
-    // A link is neither. A cloud or compressed system file, though it
-    // carries link data on Windows, is the ordinary file it looks like.
-    meta.is_file() || meta.is_dir()
+    // Finder hides a file or folder with this flag, such as ~/Library, as
+    // it hides a name that starts with a dot.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const UF_HIDDEN: u32 = 0x8000;
+        if !_hidden && meta.st_flags() & UF_HIDDEN != 0 {
+            return false;
+        }
+    }
+    // A cloud or compressed system file, though it carries link data on
+    // Windows, is the ordinary file it looks like. Elsewhere a symbolic
+    // link is listed as itself and never followed, so a link to a folder
+    // is not read as one. On Windows a link is left out as before.
+    meta.is_file() || meta.is_dir() || (cfg!(unix) && meta.is_symlink())
+}
+
+// Whether a folder is at `path` to be read. Elsewhere than Windows a link
+// put in a folder's place is an entry of its parent, not a folder to read.
+fn is_folder(path: &Path) -> bool {
+    if cfg!(unix) {
+        fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+    } else {
+        path.is_dir()
+    }
+}
+
+// The folders the app keeps its own settings and index in. Their files
+// change as the app runs, so indexing them would only feed it its own
+// writes.
+fn own_folders() -> Vec<PathBuf> {
+    directories::ProjectDirs::from("com", "BitEverything", "BitEverything")
+        .map(|p| vec![p.config_dir().to_path_buf(), p.cache_dir().to_path_buf()])
+        .unwrap_or_default()
 }
 
 fn modified(meta: &fs::Metadata) -> i64 {
@@ -1194,7 +1225,7 @@ impl Shard<'_> {
             }
             self.tree.remove(&path);
             batch.changed = true;
-            if path.is_dir() && settings.allows(&path) {
+            if is_folder(&path) && settings.allows(&path) {
                 self.pending.push(0, path);
             }
         }
@@ -1759,6 +1790,12 @@ pub fn run(
     roots.dedup();
     let outermost = |root: &&PathBuf| !roots.iter().any(|r| r != *root && root.starts_with(r));
     settings.roots = roots.iter().filter(outermost).cloned().collect();
+    for folder in own_folders() {
+        let folder = real(&folder);
+        if settings.allows(&folder) {
+            settings.excluded.push(folder);
+        }
+    }
     // Only the program holding the index file writes it. Others start from
     // it and keep their changes to themselves. The claim comes first, so
     // nobody else can write between reading the file and adding to it.

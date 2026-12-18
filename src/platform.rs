@@ -64,12 +64,29 @@ pub fn drives() -> Vec<PathBuf> {
         }
         // A volume is a folder on a different device than the one holding it.
         let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let node = |p: &Path| fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        // Each volume is offered once, and the startup disk, already "/",
+        // not again under another name.
+        let mut seen: Vec<_> = node(Path::new("/")).into_iter().collect();
         let mut found = vec![];
         for place in places {
             let inside = device(&place);
             for item in fs::read_dir(&place).into_iter().flatten().flatten() {
+                // A link, such as /Volumes/Macintosh HD, leads to a volume
+                // offered under its own name.
+                if item.file_type().is_ok_and(|t| t.is_symlink()) {
+                    continue;
+                }
                 let path = item.path();
-                if path.is_dir() && device(&path) != inside {
+                // The parts macOS splits its startup disk into.
+                if cfg!(target_os = "macos")
+                    && fs::canonicalize(&path).is_ok_and(|p| p.starts_with("/System/Volumes"))
+                {
+                    continue;
+                }
+                let Some(id) = node(&path) else { continue };
+                if path.is_dir() && device(&path) != inside && !seen.contains(&id) {
+                    seen.push(id);
                     found.push(path);
                 }
             }

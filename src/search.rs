@@ -83,6 +83,16 @@ fn holds(
     if !before.is_file() || before.len() > CONTENT_LIMIT {
         return false;
     }
+    // A file kept only in the cloud, such as an iCloud Drive, Dropbox or
+    // OneDrive placeholder, would be downloaded by reading it.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        if before.st_flags() & SF_DATALESS != 0 {
+            return false;
+        }
+    }
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]

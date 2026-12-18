@@ -150,6 +150,11 @@ fn real_files_are_updated_without_explicit_reindex() {
         })
     });
     let expect = |wanted: &[&str]| {
+        // The link to the root is listed as itself and never followed.
+        let mut wanted = wanted.to_vec();
+        if cfg!(unix) {
+            wanted.push("loop");
+        }
         let until = Instant::now() + Duration::from_secs(12);
         loop {
             let s = rx
@@ -616,4 +621,99 @@ fn patterns_find_exactly_what_checking_every_name_finds() {
         ..Default::default()
     };
     assert_eq!(broken.search(data.clone(), || false).unwrap().total, 0);
+}
+
+// A symbolic link is an entry of its own, sized as the link and never read
+// through, and links made or removed later are seen as they happen.
+#[cfg(unix)]
+#[test]
+fn links_are_listed_but_never_followed() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!("bit-links-{}-{stamp}", std::process::id());
+    let tmp = Temp(std::env::temp_dir().join(name));
+    fs::create_dir(&tmp.0).unwrap();
+    let root = biteverything::index::real(&tmp.0);
+    let target = root.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("inside.txt"), b"hello").unwrap();
+    std::os::unix::fs::symlink(&target, root.join("to-folder")).unwrap();
+    std::os::unix::fs::symlink(target.join("inside.txt"), root.join("to-file.txt")).unwrap();
+    std::os::unix::fs::symlink(root.join("nowhere"), root.join("broken")).unwrap();
+    let settings = Settings {
+        roots: vec![root.clone()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let quit = stop.clone();
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        index::run(settings, None, quit, |s| {
+            let _ = tx.send(s);
+        })
+    });
+    let expect = |wanted: &[&str]| {
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            let s = rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .expect("missing filesystem update");
+            if s.scanning {
+                continue;
+            }
+            let r = Query {
+                limit: usize::MAX,
+                ..Query::default()
+            }
+            .search(s, || false)
+            .unwrap();
+            let mut found: Vec<_> = (0..r.total)
+                .map(|i| {
+                    let path = r.path(i);
+                    path.strip_prefix(&root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            found.sort();
+            let mut wanted: Vec<_> = wanted.iter().map(|s| s.to_string()).collect();
+            wanted.sort();
+            if found == wanted {
+                break r;
+            }
+        }
+    };
+    let r = expect(&[
+        "broken",
+        "target",
+        "target/inside.txt",
+        "to-file.txt",
+        "to-folder",
+    ]);
+    for link in ["to-folder", "to-file.txt", "broken"] {
+        let path = root.join(link);
+        let (_, e) = r.row(r.position(&path).unwrap());
+        assert_ne!(e.kind(), Kind::Folder, "{link} was taken for a folder");
+        let own = fs::symlink_metadata(&path).unwrap().len();
+        assert_eq!(e.size(), own, "{link} is not sized as the link itself");
+    }
+    std::os::unix::fs::symlink(&target, root.join("later")).unwrap();
+    expect(&[
+        "broken",
+        "later",
+        "target",
+        "target/inside.txt",
+        "to-file.txt",
+        "to-folder",
+    ]);
+    fs::remove_file(root.join("to-folder")).unwrap();
+    fs::remove_file(root.join("broken")).unwrap();
+    expect(&["later", "target", "target/inside.txt", "to-file.txt"]);
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
 }
