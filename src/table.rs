@@ -269,8 +269,9 @@ impl App {
                     p.text(
                         pos2(w - 32., y),
                         Align2::RIGHT_CENTER,
+                        // Folders have no size of their own; blank, as in File Explorer.
                         if e.kind() == Kind::Folder {
-                            "—".into()
+                            String::new()
                         } else {
                             platform::bytes(e.size())
                         },

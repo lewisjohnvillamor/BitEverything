@@ -196,7 +196,8 @@ pub fn bytes(size: u64) -> String {
             };
         }
     }
-    "—".into()
+    // Nothing to show, as File Explorer leaves an unknown size blank.
+    String::new()
 }
 
 pub fn number(n: usize) -> String {
@@ -208,11 +209,12 @@ pub fn number(n: usize) -> String {
 }
 
 pub fn modified(ts: i64, now: OffsetDateTime) -> String {
+    // An unknown time is left blank rather than drawn as a dash.
     if ts == 0 {
-        return "—".into();
+        return String::new();
     }
     let Ok(date) = OffsetDateTime::from_unix_timestamp(ts) else {
-        return "—".into();
+        return String::new();
     };
     let date = date.to_offset(UtcOffset::local_offset_at(date).unwrap_or(now.offset()));
     let elapsed = (now.date() - date.date()).whole_days();

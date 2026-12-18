@@ -36,7 +36,7 @@ type Listener = std::os::unix::net::UnixListener;
 type Listener = ();
 
 const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
-    ("All Files", Icon::All, None),
+    ("All files", Icon::All, None),
     ("Folders", Icon::Folder, Some(Kind::Folder)),
     ("Documents", Icon::Doc, Some(Kind::Document)),
     ("Images", Icon::Image, Some(Kind::Image)),
@@ -555,7 +555,7 @@ impl App {
         let mut start = x;
         if !compact {
             let title = if !self.query.text.is_empty() {
-                "Search Results"
+                "Search results"
             } else {
                 LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
             };

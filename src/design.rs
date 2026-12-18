@@ -132,7 +132,13 @@ pub fn rgb(c: u32) -> Color32 {
             _ => c,
         }
     } else {
-        c
+        // Secondary text a step darker, so it keeps WCAG AA (4.5:1) on hovered
+        // and selected rows too; the status dot deep enough for 3:1.
+        match c {
+            0x687385 | 0x617087 | 0x7b889d => 0x5b6577,
+            0x21b371 => 0x1a9a5e,
+            _ => c,
+        }
     };
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
