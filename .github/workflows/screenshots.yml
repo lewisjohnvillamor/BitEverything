@@ -28,7 +28,7 @@ jobs:
           7z x mesa.7z -omesa | Out-Null
           Copy-Item mesa/x64/*.dll target/release/
       - name: Capture the app as the Store shows it
-        run: python -u packaging/store_screenshots.py target/release/biteverything.exe screenshots
+        run: python -u packaging/store_screenshots.py target/release/biteverything.exe screenshots --tour
         env:
           GALLIUM_DRIVER: llvmpipe
       - uses: actions/upload-artifact@v4
@@ -36,3 +36,10 @@ jobs:
           name: store-screenshots
           path: screenshots/*.png
           if-no-files-found: error
+      # Raw frames of the tour; packaging/promo/tour.py turns them into the video.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tour-frames
+          path: tour/*
+          if-no-files-found: error
+          retention-days: 7

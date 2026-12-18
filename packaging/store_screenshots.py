@@ -1,6 +1,6 @@
 """Microsoft Store screenshots, taken on Windows from the real app.
 
-    python packaging/store_screenshots.py <BitEverything.exe> <output folder>
+    python packaging/store_screenshots.py <BitEverything.exe> <output folder> [--tour]
 
 Fills the user's Documents, Pictures, Downloads, Music and Videos with a
 plausible set of files, points the app at them, and captures its window at
@@ -16,6 +16,7 @@ import random
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -228,12 +229,12 @@ def chord(*vks):
     time.sleep(0.2)
 
 
-def type_text(text):
+def type_text(text, pause=0.02):
     for ch in text:
         for flags in (4, 4 | 2):
             i = INPUT(type=1, ki=KEYBDINPUT(wScan=ord(ch), dwFlags=flags))
             user32.SendInput(1, c.byref(i), c.sizeof(INPUT))
-        time.sleep(0.02)
+        time.sleep(pause)
 
 
 def search(hwnd, text):
@@ -259,9 +260,9 @@ def png(path, width, height, bgra):
                            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
 
-def shot(hwnd, path):
+def grab(hwnd):
     """The window's own pixels, as Windows composes them, whatever lies in
-    front of it or however the screen is drawn."""
+    front of it or however the screen is drawn: width, height and BGRA rows."""
     outer, seen = w.RECT(), frame(hwnd)
     user32.GetWindowRect(hwnd, c.byref(outer))
     full_w, full_h = outer.right - outer.left, outer.bottom - outer.top
@@ -287,11 +288,93 @@ def shot(hwnd, path):
     raw = pixels.raw
     crop = b"".join(raw[(dy + i) * full_w * 4 + dx * 4:(dy + i) * full_w * 4 + (dx + width) * 4]
                     for i in range(height))
+    return width, height, crop
+
+
+def shot(hwnd, path):
+    width, height, crop = grab(hwnd)
     png(path, width, height, crop)
     print(f"{path}: {width}x{height}")
 
 
-def session(exe, out, roots, theme, steps):
+class Recorder:
+    """Frames of the window, about `fps` a second, on a thread of their own,
+    each with its time; and the steps of the tour with theirs, for captions
+    and a drawn pointer. packaging/promo/tour.py makes the video."""
+
+    def __init__(self, hwnd, folder, fps=15):
+        self.hwnd, self.folder, self.fps = hwnd, Path(folder), fps
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.events, self.running, self.count = [], True, 0
+        self.start = time.perf_counter()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def now(self):
+        return time.perf_counter() - self.start
+
+    def run(self):
+        with open(self.folder / "frames.bin", "wb") as out:
+            while self.running:
+                began = time.perf_counter()
+                at = self.now()
+                width, height, crop = grab(self.hwnd)
+                packed = zlib.compress(crop, 1)
+                out.write(struct.pack("<dIII", at, width, height, len(packed)) + packed)
+                self.count += 1
+                time.sleep(max(0, 1 / self.fps - (time.perf_counter() - began)))
+
+    def step(self, caption):
+        self.events.append({"t": self.now(), "caption": caption})
+
+    def click(self, x, y):
+        seen = frame(self.hwnd)
+        self.events.append({"t": self.now(), "click": [x - seen.left, y - seen.top]})
+        click(x, y)
+
+    def stop(self):
+        self.running = False
+        self.thread.join()
+        (self.folder / "events.json").write_text(json.dumps({"end": self.now(), "events": self.events}, indent=1))
+        print(f"tour: {self.count} frames in {self.now():.1f} s")
+
+
+def tour(hwnd, folder):
+    """What the app does, at a person's pace."""
+    rec = Recorder(hwnd, folder)
+    try:
+        def search(text, caption):
+            rec.step(caption)
+            rec.click(*client(hwnd, 700, 39))
+            chord(0x11, 0x41)  # Ctrl+A
+            type_text(text, 0.13)
+            away()
+            time.sleep(2.4)
+
+        rec.step("Every file and folder on your PC, indexed in seconds")
+        time.sleep(2.5)
+        search("invoice", "Type part of a name. Results appear with every keystroke")
+        search("report ext:pdf", "Narrow it down with filters such as ext:pdf")
+        search("content:revenue ext:txt", "Search the text inside files with content:")
+        search(r"regex:^IMG_41[0-4]\d\.jpg$", "Match exact name patterns with regex:")
+        rec.step("Browse one location from the sidebar")
+        rec.click(*client(hwnd, 700, 39))
+        chord(0x11, 0x41)
+        key(0x2E)  # Delete: an empty search lists everything
+        key(0x2E, True)
+        time.sleep(0.6)
+        rec.click(*client(hwnd, 80, 483))
+        away()
+        time.sleep(2.6)
+        rec.step("Settings, made for Windows 11: light, dark and low memory")
+        rec.click(*client(hwnd, 28, -27))
+        away()
+        time.sleep(3.2)
+    finally:
+        rec.stop()
+
+
+def session(exe, out, roots, theme, steps, then=None):
     configure(roots, theme)
     app = subprocess.Popen([exe])
     print(f"started {theme} session, process {app.pid}")
@@ -303,6 +386,8 @@ def session(exe, out, roots, theme, steps):
         for name, act in steps:
             act(hwnd)
             shot(hwnd, out / name)
+        if then:
+            then(hwnd)
     finally:
         subprocess.run(["taskkill", "/F", "/IM", Path(exe).name], capture_output=True)
         app.wait(timeout=30)
@@ -331,6 +416,8 @@ def main():
         ("2-filters-dark.png", lambda h: search(h, "report ext:pdf")),
         ("4-pattern-dark.png", lambda h: search(h, r"regex:^IMG_41[0-4]\d\.jpg$")),
     ])
+    if "--tour" in sys.argv:
+        session(exe, out, roots, "Light", [], then=lambda h: tour(h, out.parent / "tour"))
 
 
 if __name__ == "__main__":
