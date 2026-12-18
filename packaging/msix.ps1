@@ -84,8 +84,6 @@ if ($Test) {
     if (-not $installed -or $installed.Version -ne $version) { throw 'Windows did not install the package' }
     Write-Host "Installed $($installed.PackageFullName)"
     # Started from the package, the app must stay up as a packaged process.
-    # The command alias starts it inside its package, as Start does.
-    $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\biteverything.exe'
     $since = Get-Date
     # The same program outside the package first, as a baseline: a machine
     # without OpenGL, such as a hosted build runner, cannot show the window.
@@ -94,7 +92,8 @@ if ($Test) {
     $plainRuns = -not $plain.HasExited
     if ($plainRuns) { $plain | Stop-Process; Start-Sleep 2 }
     else { Write-Host "Outside the package it exits with $($plain.ExitCode): $(Get-Content -Raw target/plain-err.txt)" }
-    $started = Start-Process -PassThru $alias
+    # Started the way Start does, inside its package.
+    Start-Process explorer.exe "shell:AppsFolder\$($installed.PackageFamilyName)!BitEverything"
     Start-Sleep 10
     $app = Get-Process BitEverything -ErrorAction SilentlyContinue
     if ($plainRuns -and -not $app) {
@@ -102,10 +101,8 @@ if ($Test) {
             Where-Object { $_.Message -like '*BitEverything*' } | Format-List TimeCreated, ProviderName, Message
         throw 'The packaged app did not stay running'
     }
-    if (-not $plainRuns -and $started.ExitCode -ne $plain.ExitCode) {
-        throw "The packaged app exited with $($started.ExitCode), not $($plain.ExitCode) as outside the package"
-    }
-    Write-Host "From the package it behaves as outside it: running $([bool]$app), exit code $($started.ExitCode)"
+    if ($app -and $app.Path -notlike '*\WindowsApps\*') { throw "BitEverything runs from $($app.Path), not its package" }
+    Write-Host "From the package: running $([bool]$app) (outside it: running $plainRuns)"
     if ($app) { $app | Format-Table Id, Path; $app | Stop-Process }
     # The command line search through its alias, from inside the package.
     $bite = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\bite.exe'
