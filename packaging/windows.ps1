@@ -28,7 +28,13 @@ $res = (Resolve-Path target/icon.res).Path
 cargo rustc --locked --release --bin biteverything -- -C "link-arg=$res" -C "link-arg=/MANIFEST:NO"
 if ($LASTEXITCODE) { throw 'Build failed' }
 Copy-Item target/release/biteverything.exe target/BitEverything.exe
-cargo build --locked --release --bin bite
+# The command line tool carries the same manifest, so every program in the
+# package states how it handles DPI.
+'1 24 "target/app.manifest"' | Set-Content -Encoding ascii target/bite.rc
+& $rc.FullName /fo target/bite.res target/bite.rc
+if ($LASTEXITCODE) { throw 'Could not compile the command line manifest' }
+$biteRes = (Resolve-Path target/bite.res).Path
+cargo rustc --locked --release --bin bite -- -C "link-arg=$biteRes" -C "link-arg=/MANIFEST:NO"
 if ($LASTEXITCODE) { throw 'Command line build failed' }
 Copy-Item target/release/bite.exe target/bite.exe
 function Protect-BitEverythingBinary([string]$FilePath) {
