@@ -1,0 +1,52 @@
+.TH BITE 1 "December 2026" "BitEverything @VERSION@" "User Commands"
+.SH NAME
+bite \- find files by name from the command line
+.SH SYNOPSIS
+.B bite
+.RI [ options ] " words" ...
+.SH DESCRIPTION
+.B bite
+searches file and folder names with the same index and filters as
+.BR biteverything (1).
+While the app is running it asks the app's live index. Otherwise it
+searches the saved index, and builds one first when there is none.
+.PP
+Every word must appear in the name, in any case. Filters work as in the
+app: ext:pdf, size:>10mb, date:7d, path:projects, regex:^img_\(rsd+,
+content:text (reads inside files, slower) and \-word to leave a word out.
+.SH OPTIONS
+.TP
+.BI \-n " N" "\fR, \fP" \-\-limit " N"
+show at most N results (default 50, 0 to count only)
+.TP
+.BR \-l ", " \-\-long
+show size and modification date
+.TP
+.BI \-d " DIR" "\fR, \fP" \-\-folder " DIR"
+only inside DIR (. for the current folder)
+.TP
+.BI \-k " KIND" "\fR, \fP" \-\-kind " KIND"
+folder, document, image, video, audio, archive or code
+.TP
+.B \-\-json
+one JSON object with every field
+.TP
+.BR \-h ", " \-\-help
+show the help
+.TP
+.B \-\-
+treat the words that follow as words, even when they start with \-
+.SH EXIT STATUS
+0 when something matched, 1 when nothing did.
+.SH EXAMPLES
+.TP
+.B bite invoice ext:pdf
+paths, best matches first
+.TP
+.B bite \-l \-n 20 report date:7d
+with size and date
+.TP
+.B bite \-n 0 ext:mp4
+just the count
+.SH SEE ALSO
+.BR biteverything (1)

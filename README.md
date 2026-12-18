@@ -115,7 +115,7 @@ cargo test --locked --all-targets
 
 This builds the desktop app (`target/release/biteverything`) and the `bite` command-line tool (`target/release/bite`). The desktop app is behind the default `desktop` feature; the search engine alone builds with `cargo build --locked --no-default-features --lib`.
 
-For distributable packages run `bash packaging/linux.sh` or `bash packaging/mac.sh`, or on Windows `./packaging/windows.ps1` in PowerShell with the Windows SDK and Inno Setup 6 installed. Packages go to `dist/`. Signing and notarization are covered in [docs/verification.md](docs/verification.md).
+For distributable packages run `bash packaging/linux.sh` or `bash packaging/mac.sh`. The Linux script packages binaries that are already built, so run `cargo build --locked --release` first (or set `BIN_DIR` to another build folder, such as the cargo-zigbuild output), and install its tools with `sudo apt-get install imagemagick dpkg-dev binutils`. On Windows run `./packaging/windows.ps1` in PowerShell with the Windows SDK and Inno Setup 6 installed. Packages go to `dist/`. Signing and notarization are covered in [docs/verification.md](docs/verification.md).
 
 ### The `bite` command-line tool
 

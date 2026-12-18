@@ -1,0 +1,14 @@
+biteverything (1.0.1) unstable; urgency=medium
+
+  * Add a sidebar of icons that snaps open and closed.
+  * Fit more results in the desktop window.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Wed, 16 Dec 2026 12:00:00 +0000
+
+biteverything (1.0.0) unstable; urgency=medium
+
+  * First stable release.
+  * Event driven quick search shortcut on X11.
+  * Accessibility improvements and checks on every native package.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Tue, 15 Dec 2026 12:00:00 +0000

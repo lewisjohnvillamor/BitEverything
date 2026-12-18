@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lewisjohnvillamor.BitEverything</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>BitEverything</name>
+  <summary>Find files and folders by name as you type</summary>
+  <developer id="io.github.lewisjohnvillamor">
+    <name>BitEverything contributors</name>
+  </developer>
+  <description>
+    <p>
+      BitEverything finds any file on your computer by the part of its name you
+      remember. Results appear as you type, across every folder and drive you
+      choose. The index is kept in memory, saved between launches and kept up
+      to date while the app runs.
+    </p>
+    <p>Searches can narrow results with filters:</p>
+    <ul>
+      <li>ext:, size:, date: and path: filters, -word to leave a word out and "exact phrase"</li>
+      <li>Name patterns with regex:</li>
+      <li>Text inside files with content:</li>
+      <li>A quick search window, and the bite command for terminals and scripts</li>
+    </ul>
+    <p>
+      It has no accounts, analytics or telemetry, and makes no internet
+      connections. The Linux build is in testing.
+    </p>
+  </description>
+  <launchable type="desktop-id">biteverything.desktop</launchable>
+  <provides>
+    <binary>biteverything</binary>
+    <binary>bite</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>FileTools</category>
+  </categories>
+  <keywords>
+    <keyword>search</keyword>
+    <keyword>find</keyword>
+    <keyword>files</keyword>
+    <keyword>locate</keyword>
+  </keywords>
+  <url type="homepage">https://biteverything.pages.dev</url>
+  <url type="bugtracker">https://github.com/lewisjohnvillamor/BitEverything/issues</url>
+  <url type="vcs-browser">https://github.com/lewisjohnvillamor/BitEverything</url>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="1.0.1" date="2026-12-16"/>
+    <release version="1.0.0" date="2026-12-15"/>
+  </releases>
+</component>

@@ -19,7 +19,8 @@ jobs:
             arch: X64
           - os: macos-15-intel
             arch: X64
-          - os: macos-15-intel
+          # Apple silicon, so the ARM64 build is tested where it runs.
+          - os: macos-15
             arch: ARM64
     name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
@@ -66,26 +67,51 @@ jobs:
       - name: Build the Microsoft Store package and install it here
         if: runner.os == 'Windows'
         run: ./packaging/msix.ps1 -Test
-      - if: runner.os != 'Windows' && matrix.arch == 'X64'
-        run: cargo build --locked --release
-      - if: matrix.arch == 'ARM64'
-        name: Cross-compile for Apple silicon
+      - name: Build for macOS
+        if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin
-          cargo build --locked --release --target aarch64-apple-darwin
-          mkdir -p target/release
-          cp target/aarch64-apple-darwin/release/biteverything target/release/biteverything
-          cp target/aarch64-apple-darwin/release/bite target/release/bite
-          lipo target/release/biteverything -verify_arch arm64
+          cargo build --locked --release
+          lipo target/release/biteverything -verify_arch ${{ matrix.arch == 'ARM64' && 'arm64' || 'x86_64' }}
+      - name: Build for Linux with glibc 2.31 and later
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.0 ziglang==0.17.1
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.31
+          newest=$(readelf -VW target/x86_64-unknown-linux-gnu/release/{biteverything,bite} |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Newest glibc symbol version used: $newest"
+          test -n "$newest"
+          dpkg --compare-versions "$newest" le 2.31
       - if: runner.os == 'macOS'
         run: bash packaging/mac.sh
+      - name: Install the Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y imagemagick dpkg-dev binutils desktop-file-utils appstream lintian
       - if: runner.os == 'Linux'
         run: bash packaging/linux.sh
+        env:
+          BIN_DIR: target/x86_64-unknown-linux-gnu/release
+      - name: Check the Linux package metadata
+        if: runner.os == 'Linux'
+        run: |
+          desktop-file-validate packaging/biteverything.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.lewisjohnvillamor.BitEverything.metainfo.xml
+          lintian --fail-on error,warning dist/*.deb
+      - name: Install and start the Linux package on Ubuntu 20.04
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e DEBIAN_FRONTEND=noninteractive ubuntu:20.04 sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends /dist/*.deb xvfb xauth
+            mkdir -p /root/docs && touch /root/docs/hello-report.txt
+            bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a biteverything || status=$?
+            test "$status" -eq 124'
       - name: Exercise desktop platform tests
-        if: matrix.arch == 'X64'
         run: cargo test --locked --release --bin biteverything -- --nocapture
       - name: Check native macOS quick search window
-        if: runner.os == 'macOS' && matrix.arch == 'X64'
+        if: runner.os == 'macOS'
         run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"
       - uses: actions/upload-artifact@v4
         with:

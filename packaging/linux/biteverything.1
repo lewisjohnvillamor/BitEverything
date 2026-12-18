@@ -1,0 +1,66 @@
+.TH BITEVERYTHING 1 "December 2026" "BitEverything @VERSION@" "User Commands"
+.SH NAME
+biteverything \- find files and folders by name as you type
+.SH SYNOPSIS
+.B biteverything
+.RB [ \-\-quick ]
+.SH DESCRIPTION
+.B biteverything
+opens a window that searches the names of files and folders in the
+locations you choose. Results appear as you type. The index is kept in
+memory, saved between launches and updated while the app runs.
+.PP
+One window runs at a time. Starting it again while it runs hands the
+request to the open window.
+.PP
+Every word must appear in the name, in any order and in any case.
+Searches accept these filters:
+.TP
+.B ext:pdf,docx
+names with one of these extensions
+.TP
+.B size:>10mb
+sizes in bytes, KB, MB, GB or TB, in powers of 1024
+.TP
+.BR date:today ", " date:7d
+modified today, or in the last seven days
+.TP
+.B path:projects
+a parent folder whose path contains the word
+.TP
+.B regex:^img_\(rsd+
+names that match a pattern, in any case
+.TP
+.B content:text
+files that contain the text; each candidate is read, so it is slower
+.TP
+.B \-word
+leave out names that contain the word
+.TP
+.B \(dqexact phrase\(dq
+the words together, in this order
+.PP
+Press F1 in the window for search tips and keyboard shortcuts.
+.SH OPTIONS
+.TP
+.B \-\-quick
+open the small quick search window instead of the main window. On
+Wayland, bind this command to a key in your compositor's settings.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/biteverything/settings.json
+settings, by default under
+.IR ~/.config
+.TP
+.I $XDG_CACHE_HOME/biteverything/index.bin
+the saved index, by default under
+.IR ~/.cache
+.SH PRIVACY
+BitEverything makes no internet connections. It listens only on the
+loopback address 127.0.0.1 so that
+.BR bite (1)
+can search its index.
+.SH SEE ALSO
+.BR bite (1)
+.PP
+https://github.com/lewisjohnvillamor/BitEverything
