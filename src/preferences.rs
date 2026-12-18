@@ -15,6 +15,9 @@ pub struct Preferences {
     pub hotkey: String,
     pub saved: Vec<String>,
     pub startup: bool,
+    /// On Linux, closing the window hides it and the app keeps running
+    /// while a global shortcut is set. Off quits on close.
+    pub keep_running: bool,
     pub theme: String,
 }
 impl Default for Preferences {
@@ -26,6 +29,7 @@ impl Default for Preferences {
             hotkey: "Ctrl+Shift+Space".into(),
             saved: vec![],
             startup: false,
+            keep_running: true,
             theme: "System".into(),
         }
     }
@@ -168,11 +172,19 @@ pub fn startup(enabled: bool) -> io::Result<()> {
     if path.contains(['\n', '\r', '"']) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    // macOS runs an app opened from a disk image, or not yet moved out of
+    // Downloads, from a temporary copy that is gone at the next login.
+    #[cfg(target_os = "macos")]
+    if enabled && (path.contains("/AppTranslocation/") || path.starts_with("/Volumes/")) {
+        return Err(io::Error::other(
+            "Move BitEverything to the Applications folder and open it from there, then turn this on.",
+        ));
+    }
     #[cfg(target_os = "linux")]
     let (file, data) = (
         base.config_dir().join("autostart/biteverything.desktop"),
         format!(
-            "[Desktop Entry]\nType=Application\nName=BitEverything\nExec=\"{}\"\n",
+            "[Desktop Entry]\nType=Application\nName=BitEverything\nExec=\"{}\" --background\n",
             path.replace('\\', "\\\\\\\\")
                 .replace('$', "\\\\$")
                 .replace('`', "\\\\`")
@@ -184,7 +196,13 @@ pub fn startup(enabled: bool) -> io::Result<()> {
         base.home_dir()
             .join("Library/LaunchAgents/com.biteverything.search.plist"),
         format!(
-            "<plist version=\"1.0\"><dict><key>Label</key><string>com.biteverything.search</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+                "<plist version=\"1.0\"><dict><key>Label</key><string>com.biteverything.search</string>",
+                "<key>ProgramArguments</key><array><string>{}</string><string>--background</string></array>",
+                "<key>RunAtLoad</key><true/></dict></plist>\n"
+            ),
             path.replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
@@ -200,6 +218,9 @@ pub fn startup(enabled: bool) -> io::Result<()> {
         ),
     );
     if enabled {
+        if fs::read_to_string(&file).is_ok_and(|old| old == data) {
+            return Ok(());
+        }
         fs::create_dir_all(file.parent().unwrap())?;
         fs::write(file, data)
     } else if file.try_exists()? {

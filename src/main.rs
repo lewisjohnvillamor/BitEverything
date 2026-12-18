@@ -72,6 +72,15 @@ struct App {
     prefs: preferences::Preferences,
     options: preferences::Preferences,
     shortcut: preferences::Shortcut,
+    // Whether the global shortcut took. Closing keeps the app running on
+    // Linux only while it did, so there is a way back to the window.
+    hotkey_live: bool,
+    // Set by Ctrl Q, which quits even when closing would only hide.
+    #[cfg(target_os = "linux")]
+    quitting: bool,
+    // A folder dialog open on another thread, and whether it is for an exclusion.
+    #[cfg(target_os = "linux")]
+    picking: Option<(bool, dialogs::Picked)>,
     quick: bool,
     full_size: Vec2,
     drag: Option<PathBuf>,
@@ -159,9 +168,16 @@ impl App {
         let (config, message) = platform::load();
         let query = Query::default();
         let (prefs, unread) = preferences::Preferences::load();
+        // An entry written by an older version starts without --background,
+        // so bring it up to date.
+        #[cfg(unix)]
+        if prefs.startup {
+            let _ = preferences::startup(true);
+        }
         prefs.apply_theme(ctx);
         let mut shortcut = preferences::Shortcut::new(ctx.clone());
         let hotkey = shortcut.set(&prefs.hotkey).err();
+        let hotkey_live = hotkey.is_none() && !prefs.hotkey.is_empty();
         let message = message.or(unread).or(hotkey);
         let worker = Worker::new(
             ctx.clone(),
@@ -184,6 +200,11 @@ impl App {
             options: prefs.clone(),
             prefs,
             shortcut,
+            hotkey_live,
+            #[cfg(target_os = "linux")]
+            quitting: false,
+            #[cfg(target_os = "linux")]
+            picking: None,
             quick: false,
             full_size: vec2(1080., 720.),
             drag: None,
@@ -371,6 +392,11 @@ impl App {
         }
         if key(cmd, Key::Comma) {
             self.settings(ctx);
+        }
+        #[cfg(target_os = "linux")]
+        if key(cmd, Key::Q) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if key(Modifiers::NONE, Key::F1) {
             self.dialog = Some(Dialog::Help)
@@ -748,6 +774,21 @@ impl App {
     }
 }
 
+/// Put the window out of sight while the app keeps running. Wayland and
+/// macOS minimize it, since Wayland cannot hide a window and the macOS
+/// Dock brings back a minimized one with a click.
+#[cfg(unix)]
+fn hide(ctx: &Context) {
+    let wayland = cfg!(target_os = "linux")
+        && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_SOCKET").is_some());
+    if wayland || cfg!(target_os = "macos") {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    } else {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+}
+
 fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
     let width = (max - *x).min(114.);
     if width < 48. {
@@ -798,6 +839,10 @@ impl eframe::App for App {
             || called
             || (self.initial && std::env::args_os().any(|a| a == "--quick"))
         {
+            // The window may have been hidden by closing it or by
+            // --background, and the Linux shortcut only restores it.
+            #[cfg(target_os = "linux")]
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             self.dialog = None;
             self.query = Query::default();
             self.switch_mode(ctx, true);
@@ -805,6 +850,21 @@ impl eframe::App for App {
         #[cfg(windows)]
         if self.initial && tray::active() && std::env::args_os().any(|a| a == "--tray") {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        // Started at sign-in. The index builds while the window stays out of sight.
+        #[cfg(unix)]
+        if self.initial && std::env::args_os().any(|a| a == "--background") {
+            hide(ctx);
+        }
+        #[cfg(target_os = "linux")]
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.prefs.keep_running
+            && self.hotkey_live
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = None;
+            hide(ctx);
         }
         self.initial = false;
         if self.focus || ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab)) {
@@ -910,8 +970,12 @@ fn main() -> eframe::Result {
     let icon = Arc::new(
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),
     );
+    let viewport = ViewportBuilder::default();
+    // Wayland matches the window to packaging/biteverything.desktop by this.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("biteverything");
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        viewport: viewport
             .with_icon(icon.clone())
             .with_inner_size([1080., 720.])
             .with_min_inner_size([780., 520.]),

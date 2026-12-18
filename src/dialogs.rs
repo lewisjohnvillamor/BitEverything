@@ -1,5 +1,52 @@
 use super::*;
 
+/// What a folder dialog on another thread found: a folder, nothing when
+/// the person cancelled, or a message when no dialog could be shown.
+#[cfg(target_os = "linux")]
+pub(super) type Picked = Arc<Mutex<Option<Result<Option<PathBuf>, String>>>>;
+
+/// Ask for a folder with the desktop's dialog. rfd tries the portal and
+/// then zenity. When neither shows anything it returns at once, so try
+/// zenity and kdialog directly before giving up.
+#[cfg(target_os = "linux")]
+fn pick_folder() -> Result<Option<PathBuf>, String> {
+    use std::{os::unix::ffi::OsStrExt, process::Command};
+    let start = Instant::now();
+    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+        return Ok(Some(path));
+    }
+    // A dialog that was shown and then cancelled.
+    if start.elapsed() > Duration::from_millis(700) {
+        return Ok(None);
+    }
+    for (program, args) in [
+        ("zenity", &["--file-selection", "--directory"][..]),
+        ("kdialog", &["--getexistingdirectory"][..]),
+    ] {
+        let Ok(out) = Command::new(program)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        // Both programs exit with 1 when the person cancels. Any other
+        // failure, such as no display, moves on to the next program.
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let name = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+        if !out.status.success() || name.is_empty() {
+            continue;
+        }
+        return Ok(Some(std::ffi::OsStr::from_bytes(name).into()));
+    }
+    Err(
+        "No folder dialog is available on this system. Type the folder path in the box instead."
+            .into(),
+    )
+}
+
 impl App {
     pub(super) fn settings(&mut self, ctx: &Context) {
         self.draft = self.config.clone();
@@ -166,6 +213,8 @@ impl App {
             (format!("{MOD} Shift C"), "Copy path"),
             (format!("{MOD} R"), "Rebuild index"),
             ("Esc".into(), "Clear search, then filters"),
+            #[cfg(target_os = "linux")]
+            ("Ctrl Q".into(), "Quit"),
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized([160., 18.], Label::new(RichText::new(key).font(bold(13.))));
@@ -206,14 +255,60 @@ impl App {
                             |_| {},
                         );
                     } else {
-                        setting(ui, "Launch at sign-in", "Start in the background when you sign in.", toggle_width(), |ui| {
-                            toggle(ui, &mut self.options.startup, "Launch at sign-in");
+                        let (name, about) = if cfg!(target_os = "macos") {
+                            (
+                                "Open at login",
+                                "Starts minimized in the Dock when you log in and keeps the index up to date. Click the Dock icon to show it.",
+                            )
+                        } else if cfg!(target_os = "linux") {
+                            (
+                                "Launch at sign-in",
+                                "Starts with the window out of sight when you sign in and keeps the index up to date. Press the global shortcut or open BitEverything to show it.",
+                            )
+                        } else {
+                            ("Launch at sign-in", "Start in the background when you sign in.")
+                        };
+                        setting(ui, name, about, toggle_width(), |ui| {
+                            toggle(ui, &mut self.options.startup, name);
                         });
                     }
                     divider(ui);
                     setting(ui, "Global shortcut", "Opens quick search from any app. Leave empty for none.", CONTROL, |ui| {
                         field(ui, &mut self.options.hotkey, "None", CONTROL);
                     });
+                    #[cfg(target_os = "linux")]
+                    {
+                        divider(ui);
+                        // Closing hides the window only while a shortcut is registered,
+                        // so the text follows that and not just what is typed.
+                        let typed = self.options.hotkey.trim();
+                        let about = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                            "On Wayland closing the window quits. Bind biteverything --quick in your compositor to open it.".to_owned()
+                        } else if typed.is_empty() {
+                            "Needs a global shortcut, the way back to the window. Without one, closing the window quits.".to_owned()
+                        } else if !self.hotkey_live && typed == self.prefs.hotkey.trim() {
+                            "The global shortcut is not registered, so closing the window quits.".to_owned()
+                        } else {
+                            format!(
+                                "Closing the window hides it and the index stays up to date. Press {} or open BitEverything to show it, and Ctrl Q to quit. Off quits on close.",
+                                self.options.hotkey.trim()
+                            )
+                        };
+                        setting(ui, "Keep running after closing", &about, toggle_width(), |ui| {
+                            toggle(ui, &mut self.options.keep_running, "Keep running after closing");
+                        });
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        divider(ui);
+                        setting(
+                            ui,
+                            "Closing the window",
+                            "Quits BitEverything. The global shortcut works only while it is open.",
+                            0.,
+                            |_| {},
+                        );
+                    }
                     #[cfg(windows)]
                     if tray::active() {
                         divider(ui);
@@ -258,6 +353,8 @@ impl App {
                         },
                     );
                 });
+                #[cfg(target_os = "linux")]
+                self.picked();
                 self.folder_lists(ui);
                 group_heading(ui, "About", "", false);
                 group(ui, |ui| {
@@ -326,6 +423,26 @@ impl App {
         );
 
         close
+    }
+
+    /// Take in the folder a dialog on another thread returned.
+    #[cfg(target_os = "linux")]
+    fn picked(&mut self) {
+        let Some((exclude, slot)) = &self.picking else {
+            return;
+        };
+        let Some(result) = slot.lock().unwrap().take() else {
+            return;
+        };
+        let exclude = *exclude;
+        self.picking = None;
+        match result {
+            Ok(Some(path)) => {
+                self.add(path, exclude);
+            }
+            Ok(None) => {}
+            Err(message) => self.error = message,
+        }
     }
 
     fn folder_lists(&mut self, ui: &mut Ui) {
@@ -522,6 +639,19 @@ impl App {
                     self.input.clear();
                 }
             }
+            // The portal can take a while to answer and blocks while its
+            // dialog is open, so on Linux it is asked from another thread.
+            #[cfg(target_os = "linux")]
+            if browse && self.picking.is_none() {
+                let slot = Picked::default();
+                let (out, ctx) = (slot.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    *out.lock().unwrap() = Some(pick_folder());
+                    ctx.request_repaint();
+                });
+                self.picking = Some((exclude, slot));
+            }
+            #[cfg(not(target_os = "linux"))]
             if browse && let Some(path) = rfd::FileDialog::new().pick_folder() {
                 self.add(path, exclude);
             }
@@ -579,7 +709,8 @@ impl App {
     }
     fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
         if self.options.hotkey != self.prefs.hotkey {
-            self.shortcut.set(&self.options.hotkey)?
+            self.shortcut.set(&self.options.hotkey)?;
+            self.hotkey_live = !self.options.hotkey.is_empty();
         }
         if self.options.startup != self.prefs.startup {
             preferences::startup(self.options.startup).map_err(|e| e.to_string())?
