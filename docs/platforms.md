@@ -4,6 +4,7 @@ Support status, 18 December 2026 (version 1.0.1, CI run 50332237647 at fbbeee9, 
 
 - **Windows 10 and 11, x64:** supported. Installer `.exe` and portable `.zip`, not yet code-signed. A Microsoft Store version is coming soon.
 - **Linux, x64 and ARM64:** supported. AppImage, `.deb` (Ubuntu 20.04+, Debian 11+), `.rpm` (tested on Fedora) and `.tar.gz`, built against glibc 2.31 and needing at most GLIBC_2.30. X11 and Wayland.
+- **Linux app stores:** AUR packages are prepared and the other channels are planned, in [distribution.md](distribution.md).
 - **macOS, Apple silicon and Intel:** preview. `.dmg`, not yet signed or notarized by Apple; signing switches on in CI once the secrets exist ([signing.md](signing.md)).
 
 Plan status, 18 December 2026: the first batch below is done and passed CI on Windows, Ubuntu 24.04, macOS 15 Intel and macOS 15 Apple silicon: L1, L2, L4, L6, L8, L9, L10, L11, M1, M2, M3, M5, M6 (sign-in part) and M8. L5 (the GNOME title bar) and the second batch remain, as do the items that need the owner or a Mac (section B).
@@ -69,7 +70,7 @@ Effort key: XS is under 1 hour, S is about half a day to 1 day, M is 2 to 3 days
 | O6 | `getattrlistbulk` reader; packages (.app etc.) as single items; /Applications default | Benchmark needs a Mac | M each |
 | O7 | SMAppService login item | Mac + objc decision | M |
 | O8 | Native drag on Linux: XDND over x11rb (M) and Wayland (L, winit doesn't expose it); GlobalShortcuts portal; StatusNotifierItem tray | Real GNOME/KDE sessions to verify; scope decision | M–L |
-| O9 | Channels: AUR/COPR/PPA/OBS listings. Flatpak: manifest, CI and the Flathub steps are ready in [flatpak.md](flatpak.md); submitting is the owner's step. | Accounts and maintenance commitment from the owner | - |
+| O9 | Channels: COPR/PPA/OBS listings. AUR: packages and CI are ready in packaging/aur, steps in [distribution.md](distribution.md); the first push is the owner's step. Flatpak: manifest, CI and the Flathub steps are ready in [flatpak.md](flatpak.md); submitting is the owner's step. | Accounts and maintenance commitment from the owner | - |
 | O10 | Whether to ship an optional sysctl.d file raising `max_user_watches` from the .deb | Owner decision: it changes system settings | XS |
 
 ---

@@ -24,6 +24,8 @@ A version with a suffix, such as `1.1.0-beta.1`, is marked as a pre-release.
 
 Each file is attached twice: once with the version in its name, and once under a stable name that stays the same in every release. `SHA256SUMS.txt` lists the checksums of all of them.
 
+For a stable version the release also holds `aur-biteverything-bin.tar.gz` and `aur-biteverything.tar.gz`: the AUR packages with this version and its checksums, ready to push ([distribution.md](distribution.md)).
+
 The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store.
 
 | Download | Stable name | Versioned name |

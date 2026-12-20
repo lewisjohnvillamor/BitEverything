@@ -1,0 +1,130 @@
+name: AUR packages
+# Checks the Arch User Repository packages in packaging/aur: namcap, the
+# committed .SRCINFO against makepkg, the files packaging/aur/update.sh
+# writes for each release, and a full build of the source package. The
+# prebuilt package is built only once a published release has its files.
+# See docs/distribution.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packaging/aur/**'
+      - '.github/workflows/aur.yml'
+permissions:
+  contents: read
+concurrency:
+  group: aur-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source:
+    name: Check both packages and build from source
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: archlinux:base-devel
+    steps:
+      - name: Install the Arch tools
+        run: |
+          pacman -Syu --noconfirm --needed git namcap
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare the committed .SRCINFO files with makepkg
+        run: |
+          chown -R builder .
+          for pkg in biteverything-bin biteverything; do
+            (cd "packaging/aur/$pkg" && su builder -c 'makepkg --printsrcinfo' > "/tmp/$pkg.SRCINFO")
+            if ! diff -u "packaging/aur/$pkg/.SRCINFO" "/tmp/$pkg.SRCINFO"; then
+              echo "::error::packaging/aur/$pkg/.SRCINFO is out of date. Run makepkg --printsrcinfo > .SRCINFO in that folder."
+              exit 1
+            fi
+          done
+      - name: Run namcap on the PKGBUILDs
+        run: |
+          namcap packaging/aur/biteverything-bin/PKGBUILD packaging/aur/biteverything/PKGBUILD | tee namcap.txt
+          if grep -q ' E: ' namcap.txt; then exit 1; fi
+      - name: Write the packages for the version in Cargo.toml
+        run: |
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          version=${version%%-*}
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          su builder -c "bash packaging/aur/update.sh $version SKIP SKIP SKIP /tmp/aur"
+          # The edited .SRCINFO must be what makepkg itself would write.
+          for pkg in biteverything-bin biteverything; do
+            (cd "/tmp/aur/$pkg" && su builder -c 'makepkg --printsrcinfo' > /tmp/expected)
+            diff -u /tmp/expected "/tmp/aur/$pkg/.SRCINFO"
+          done
+      - name: Build the source package from this checkout
+        run: |
+          # The tag archive does not exist yet for a pull request, so pack
+          # the same tree under the name the PKGBUILD looks for.
+          git config --global --add safe.directory "$PWD"
+          git archive --format=tar.gz --prefix="BitEverything-$VERSION/" HEAD \
+            > "/tmp/aur/biteverything/biteverything-$VERSION.tar.gz"
+          chown -R builder /tmp/aur
+          cd /tmp/aur/biteverything
+          su builder -c 'makepkg --syncdeps --noconfirm'
+          namcap ./*.pkg.tar.zst | tee namcap.txt
+          if grep -q ' E: ' namcap.txt; then exit 1; fi
+          pacman -U --noconfirm ./biteverything-[0-9]*.pkg.tar.zst
+          mkdir -p /root/docs && touch /root/docs/hello-report.txt
+          HOME=/root bite -n 5 hello report | grep -q hello-report.txt
+
+  binary:
+    name: Build the prebuilt package from the latest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: archlinux:base-devel
+    env:
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install the Arch tools
+        run: |
+          pacman -Syu --noconfirm --needed git namcap
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find the latest published release
+        id: release
+        run: |
+          # Drafts and pre-releases do not count. With no release yet there
+          # is nothing to install, so the job ends here without failing.
+          # A 404 means no release yet. Any other failure (a rate limit, a
+          # network error) fails the job instead of skipping the build.
+          code=$(curl -sSL -o /tmp/latest.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$REPO/releases/latest")
+          case "$code" in
+            200) tag=$(sed -n 's/^  "tag_name": "\(.*\)",$/\1/p' /tmp/latest.json) ;;
+            404) tag= ;;
+            *) echo "::error::GitHub API returned HTTP $code for the latest release."; exit 1 ;;
+          esac
+          version=${tag#v}
+          base="https://github.com/$REPO/releases/download/$tag"
+          if [ -z "$tag" ] ||
+            ! curl -fsSL -o /tmp/SHA256SUMS.txt "$base/SHA256SUMS.txt" ||
+            ! grep -q " BitEverything-$version-linux-amd64.tar.gz$" /tmp/SHA256SUMS.txt; then
+            echo "::notice::No published release has the Linux tarballs yet, so the prebuilt package is not built."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build and install the prebuilt package
+        if: steps.release.outputs.found == 'true'
+        run: |
+          sum() { awk -v name="$1" '$2 == name || $2 == "*" name {print $1}' /tmp/SHA256SUMS.txt; }
+          chown -R builder .
+          su builder -c "bash packaging/aur/update.sh $VERSION $(sum "BitEverything-$VERSION-linux-amd64.tar.gz") $(sum "BitEverything-$VERSION-linux-arm64.tar.gz") SKIP /tmp/aur"
+          cd /tmp/aur/biteverything-bin
+          su builder -c 'makepkg --syncdeps --noconfirm'
+          namcap ./*.pkg.tar.zst | tee namcap.txt
+          if grep -q ' E: ' namcap.txt; then exit 1; fi
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          mkdir -p /root/docs && touch /root/docs/hello-report.txt
+          HOME=/root bite -n 5 hello report | grep -q hello-report.txt

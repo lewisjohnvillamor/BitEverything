@@ -1,0 +1,56 @@
+# Maintainer: Lewis Villamor <lewisvillamor26 at gmail dot com>
+#
+# Installs the prebuilt Linux tarball from the GitHub Release. The source
+# package is biteverything. Both are generated for each release by
+# .github/workflows/release.yml (see docs/distribution.md).
+
+pkgname=biteverything-bin
+_pkgname=biteverything
+pkgver=1.0.1
+pkgrel=1
+pkgdesc='Find files and folders by name as you type'
+arch=('x86_64' 'aarch64')
+url='https://github.com/lewisjohnvillamor/BitEverything'
+license=('MIT AND OFL-1.1')
+# The binaries link to glibc and libgcc. The window system and OpenGL
+# libraries are opened while running, so they are listed by hand, the same
+# as in the Debian and RPM packages.
+depends=(
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libx11'
+  'libxcursor'
+  'libxi'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxrandr'
+  'xdg-utils'
+)
+optdepends=(
+  'xdg-desktop-portal: native folder picker'
+  'zenity: folder picker when no portal is running'
+  'kdialog: folder picker when no portal is running'
+  'wayland: run natively in a Wayland session'
+  'fontconfig: fallback fonts for scripts and emoji'
+  'glib2: select the file in the file manager with Show in folder'
+  'dragon-drop: drag results out of the window (AUR)'
+)
+provides=("$_pkgname=$pkgver")
+conflicts=("$_pkgname")
+options=('!strip' '!debug')
+source_x86_64=("$pkgname-$pkgver-amd64.tar.gz::$url/releases/download/v$pkgver/BitEverything-$pkgver-linux-amd64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-arm64.tar.gz::$url/releases/download/v$pkgver/BitEverything-$pkgver-linux-arm64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 -t "$pkgdir/usr/bin" bin/biteverything bin/bite
+  install -dm755 "$pkgdir/usr/share"
+  cp -dr --no-preserve=ownership share/applications share/icons share/man share/metainfo "$pkgdir/usr/share/"
+
+  install -Dm644 share/doc/$_pkgname/copyright "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 share/doc/$_pkgname/Inter-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/Inter-OFL.txt"
+  install -Dm644 share/doc/$_pkgname/changelog.gz "$pkgdir/usr/share/doc/$pkgname/changelog.gz"
+}

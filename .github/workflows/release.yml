@@ -84,7 +84,7 @@ jobs:
           pattern: BitEverything-*
           path: dist
           merge-multiple: true
-      - name: Name the files and write checksums
+      - name: Name the files
         run: |
           v="$VERSION"
           ls -l dist
@@ -121,6 +121,32 @@ jobs:
               exit 1 ;;
             esac
           done
+      # Both AUR packages with this version and the sums of these exact
+      # files, so updating the AUR is copy and push (docs/distribution.md).
+      # The AUR tracks stable versions, so pre-releases have none.
+      - name: Write the AUR packages
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "No AUR packages for $VERSION, which is not a stable version."
+            exit 0
+          fi
+          sum() { sha256sum "$1" | cut -d' ' -f1; }
+          # The source package builds from the archive GitHub serves for the tag.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/source.tar.gz" \
+            "https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz"
+          bash packaging/aur/update.sh "$VERSION" \
+            "$(sum "release/BitEverything-$VERSION-linux-amd64.tar.gz")" \
+            "$(sum "release/BitEverything-$VERSION-linux-arm64.tar.gz")" \
+            "$(sum "$RUNNER_TEMP/source.tar.gz")" \
+            "$RUNNER_TEMP/aur"
+          for pkg in biteverything-bin biteverything; do
+            tar -C "$RUNNER_TEMP/aur" -czf "release/aur-$pkg.tar.gz" "$pkg"
+            cat "$RUNNER_TEMP/aur/$pkg/.SRCINFO"
+          done
+      - name: Write checksums
+        run: |
           (cd release && sha256sum -- * > ../SHA256SUMS.txt) && mv SHA256SUMS.txt release/
           cat release/SHA256SUMS.txt
       - name: Write the release notes

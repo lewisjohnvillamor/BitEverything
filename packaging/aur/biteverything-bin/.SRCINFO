@@ -1,0 +1,36 @@
+pkgbase = biteverything-bin
+	pkgdesc = Find files and folders by name as you type
+	pkgver = 1.0.1
+	pkgrel = 1
+	url = https://github.com/lewisjohnvillamor/BitEverything
+	arch = x86_64
+	arch = aarch64
+	license = MIT AND OFL-1.1
+	depends = gcc-libs
+	depends = glibc
+	depends = hicolor-icon-theme
+	depends = libglvnd
+	depends = libx11
+	depends = libxcursor
+	depends = libxi
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = libxrandr
+	depends = xdg-utils
+	optdepends = xdg-desktop-portal: native folder picker
+	optdepends = zenity: folder picker when no portal is running
+	optdepends = kdialog: folder picker when no portal is running
+	optdepends = wayland: run natively in a Wayland session
+	optdepends = fontconfig: fallback fonts for scripts and emoji
+	optdepends = glib2: select the file in the file manager with Show in folder
+	optdepends = dragon-drop: drag results out of the window (AUR)
+	provides = biteverything=1.0.1
+	conflicts = biteverything
+	options = !strip
+	options = !debug
+	source_x86_64 = biteverything-bin-1.0.1-amd64.tar.gz::https://github.com/lewisjohnvillamor/BitEverything/releases/download/v1.0.1/BitEverything-1.0.1-linux-amd64.tar.gz
+	sha256sums_x86_64 = SKIP
+	source_aarch64 = biteverything-bin-1.0.1-arm64.tar.gz::https://github.com/lewisjohnvillamor/BitEverything/releases/download/v1.0.1/BitEverything-1.0.1-linux-arm64.tar.gz
+	sha256sums_aarch64 = SKIP
+
+pkgname = biteverything-bin

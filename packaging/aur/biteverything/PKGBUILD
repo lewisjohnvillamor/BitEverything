@@ -1,0 +1,83 @@
+# Maintainer: Lewis Villamor <lewisvillamor26 at gmail dot com>
+#
+# Builds BitEverything from the source of a release tag, following the Arch
+# Rust package guidelines. The prebuilt package is biteverything-bin. Both
+# are generated for each release by .github/workflows/release.yml (see
+# docs/distribution.md).
+
+pkgname=biteverything
+pkgver=1.0.1
+pkgrel=1
+pkgdesc='Find files and folders by name as you type'
+arch=('x86_64' 'aarch64')
+url='https://github.com/lewisjohnvillamor/BitEverything'
+license=('MIT AND OFL-1.1')
+# The binaries link to glibc and libgcc. The window system and OpenGL
+# libraries are opened while running, so they are listed by hand.
+depends=(
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libx11'
+  'libxcursor'
+  'libxi'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxrandr'
+  'xdg-utils'
+)
+makedepends=('cargo')
+optdepends=(
+  'xdg-desktop-portal: native folder picker'
+  'zenity: folder picker when no portal is running'
+  'kdialog: folder picker when no portal is running'
+  'wayland: run natively in a Wayland session'
+  'fontconfig: fallback fonts for scripts and emoji'
+  'glib2: select the file in the file manager with Show in folder'
+  'dragon-drop: drag results out of the window (AUR)'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+_srcdir="BitEverything-$pkgver"
+
+prepare() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # The index and command line tests. The desktop tests need a display.
+  cargo test --frozen --no-default-features
+}
+
+package() {
+  cd "$_srcdir"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/biteverything target/release/bite
+
+  local id=io.github.lewisjohnvillamor.BitEverything
+  install -Dm644 packaging/biteverything.desktop "$pkgdir/usr/share/applications/biteverything.desktop"
+  install -Dm644 "packaging/linux/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
+  install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/biteverything.svg"
+  install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/biteverything.png"
+
+  local page
+  for page in biteverything bite; do
+    sed "s/@VERSION@/$pkgver/" "packaging/linux/$page.1" > "$page.1"
+    install -Dm644 "$page.1" "$pkgdir/usr/share/man/man1/$page.1"
+  done
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 assets/Inter-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/Inter-OFL.txt"
+}
