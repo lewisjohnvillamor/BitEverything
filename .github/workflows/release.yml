@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to release again, such as v1.0.1
+        description: Tag to release, such as v1.0.2. When it does not exist yet, it is made on the commit this run starts from, if Cargo.toml there has that version.
         type: string
         required: true
 permissions: {}
@@ -22,7 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
+      # Write only to make the tag on a manual run; see the step below.
+      contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
@@ -37,6 +38,27 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Make the tag on a manual run when it does not exist
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$REPO/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            echo "Tag $TAG exists; releasing it again."
+            exit 0
+          fi
+          version=$(gh api "repos/$REPO/contents/Cargo.toml?ref=$SHA" --jq .content | base64 -d | awk -F'"' '/^version =/ {print $2; exit}')
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Cargo.toml at $SHA has version $version, not ${TAG#v}; not making tag $TAG"
+            exit 1
+          fi
+          # A tag made with this token starts no other workflow, so the
+          # release is not built twice.
+          gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" > /dev/null
+          echo "Made tag $TAG on $SHA."
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}

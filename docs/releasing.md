@@ -13,6 +13,8 @@ A release is built by [.github/workflows/release.yml](../.github/workflows/relea
    git push origin v1.0.2
    ```
 
+   Or, without a terminal: open **Actions**, choose **Release**, press **Run workflow** on `main` and enter the tag, such as `v1.0.2`. When the tag does not exist yet, the workflow makes it on the commit it runs from, and only if `Cargo.toml` there has that version.
+
 4. Wait for the **Release** workflow. It stops if the tag is not `v` plus the version in `Cargo.toml`.
 5. Open [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases), check the draft's notes and files, then press **Publish release**.
 
