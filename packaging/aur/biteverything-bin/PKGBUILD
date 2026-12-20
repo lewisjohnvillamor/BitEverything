@@ -6,7 +6,7 @@
 
 pkgname=biteverything-bin
 _pkgname=biteverything
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc='Find files and folders by name as you type'
 arch=('x86_64' 'aarch64')
@@ -42,8 +42,8 @@ conflicts=("$_pkgname")
 options=('!strip' '!debug')
 source_x86_64=("$pkgname-$pkgver-amd64.tar.gz::$url/releases/download/v$pkgver/BitEverything-$pkgver-linux-amd64.tar.gz")
 source_aarch64=("$pkgname-$pkgver-arm64.tar.gz::$url/releases/download/v$pkgver/BitEverything-$pkgver-linux-arm64.tar.gz")
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+sha256sums_x86_64=('e87b12d2ab9f7b3f76caa1c8cf1d5a42df3f6ff5f71ced08c609d93ae34be06c')
+sha256sums_aarch64=('2a7319f2989698f2f6ca0d761fcfa368a73e22af215c99ea782585cf370a687d')
 
 package() {
   install -Dm755 -t "$pkgdir/usr/bin" bin/biteverything bin/bite

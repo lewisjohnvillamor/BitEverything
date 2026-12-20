@@ -62,8 +62,7 @@ modules:
       - type: git
         url: https://github.com/lewisjohnvillamor/BitEverything.git
         tag: v1.0.2
-        # Add the tag's full commit once the tag exists, as Flathub asks:
-        # git rev-parse v1.0.2^{commit}
+        commit: 07625f1f14350978cc23b16f7a717f021732712e
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$

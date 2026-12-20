@@ -6,7 +6,7 @@
 # docs/distribution.md).
 
 pkgname=biteverything
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc='Find files and folders by name as you type'
 arch=('x86_64' 'aarch64')
@@ -38,7 +38,7 @@ optdepends=(
   'dragon-drop: drag results out of the window (AUR)'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('55630a95f7318598fecae299548a5c8d11c397374d0154a10c973d422a1bb80f')
 _srcdir="BitEverything-$pkgver"
 
 prepare() {
