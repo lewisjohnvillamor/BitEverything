@@ -1,3 +1,23 @@
+biteverything (1.0.2) unstable; urgency=medium
+
+  * Linux is supported on x64 and ARM64: AppImage, RPM, Debian package,
+    tarball and a Flatpak that needs no network access.
+  * Name search ignores accents, so resume finds résumé, and matches
+    names however an accent is stored (NFC or NFD).
+  * On Linux and macOS, Asian, Arabic, Hebrew, Thai and emoji names draw
+    with the system's fonts.
+  * On Linux, very large trees stay within half of the inotify watch
+    limit and the rest is checked every minute; the footer offers the
+    command to raise the limit.
+  * Show in folder selects the file on Linux and is Show in Finder with
+    Cmd+Return on a Mac; the Mac quick search default is Cmd+Shift+Space.
+  * A failed open shows a short message.
+  * Symbolic links are listed, not followed, and the app's own folders
+    stay out of the index.
+  * Local tools can ask the running app for folder outlines and surveys.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sun, 20 Dec 2026 12:00:00 +0000
+
 biteverything (1.0.1) unstable; urgency=medium
 
   * Add a sidebar of icons that snaps open and closed.

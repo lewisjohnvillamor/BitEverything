@@ -61,9 +61,9 @@ modules:
       # source-start: CI swaps this block for the checked-out folder.
       - type: git
         url: https://github.com/lewisjohnvillamor/BitEverything.git
-        tag: v1.0.1
+        tag: v1.0.2
         # Add the tag's full commit once the tag exists, as Flathub asks:
-        # git rev-parse v1.0.1^{commit}
+        # git rev-parse v1.0.2^{commit}
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
