@@ -42,7 +42,9 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error::Add the CLOUDFLARE_API_TOKEN repository secret to publish the site."
-            exit 1
+            # The site is also published by hand (site/scripts/publish-kv.mjs),
+            # so without the secret this run only checks that the site builds.
+            echo "::notice::Built the site; not published, since the CLOUDFLARE_API_TOKEN repository secret is not set."
+            exit 0
           fi
           npx --yes wrangler@4 pages deploy dist --project-name biteverything --branch main --commit-hash "$GITHUB_SHA"
