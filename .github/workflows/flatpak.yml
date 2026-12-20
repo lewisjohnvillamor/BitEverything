@@ -55,6 +55,18 @@ jobs:
           flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
             --force-clean --repo=flatpak-repo --install \
             flatpak-build packaging/flatpak/ci.yml
+      - name: Show the AppStream compose report
+        if: failure()
+        run: |
+          # flatpak-builder only says "file-read-error"; the report says which file.
+          find flatpak-build .flatpak-builder -path '*app-info*' -type f 2>/dev/null | head -20
+          for f in $(find flatpak-build .flatpak-builder -name '*.yml.gz' -path '*app-info*' 2>/dev/null); do echo "== $f"; zcat "$f"; done
+          ls -la flatpak-build/files/share/metainfo flatpak-build/files/share/applications flatpak-build/files/share/icons/hicolor/*/apps 2>/dev/null
+          if [ -d flatpak-build/files ]; then
+            appstreamcli compose --verbose --origin=flatpak --result-root=/tmp/compose \
+              --components=io.github.lewisjohnvillamor.BitEverything flatpak-build/files || true
+            find /tmp/compose -type f | head; for f in $(find /tmp/compose -name '*.yml.gz'); do zcat "$f"; done
+          fi
       - name: Lint the build
         # Flathub's own builders copy the screenshots to dl.flathub.org, so
         # the two errors about that are expected anywhere else.
