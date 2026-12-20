@@ -8,7 +8,7 @@ export const GET: APIRoute = () => {
   const pro = TIERS.map((t) => `${t.name} $${t.price}`).join(", ");
   const body = `# BitEverything
 
-> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui. It supports Windows 10 and 11 and Linux (x64 and ARM64); macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple. It listens only on 127.0.0.1, for its bite command-line tool and Pro. On Windows it reads the NTFS file table to index whole drives, and follows the NTFS change journal so a relaunch does not rescan. It has no account or telemetry and makes no internet connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that lets AI assistants search files by name through the Model Context Protocol, limited to folders the user allows.
+> BitEverything is a free, open-source (MIT) app by Lewis Software Solutions that finds files and folders by name as you type, across every drive. It is written in Rust with egui. It supports Windows 10 and 11 and Linux (x64 and ARM64); macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple. It listens only on 127.0.0.1, for its bite command-line tool and Pro. On Windows it reads the NTFS file table to index whole drives, and follows the NTFS change journal so a relaunch does not rescan. It has no account or telemetry and makes no internet connections. BitEverything Pro is a separate paid program (one-time, USD: ${pro}) that gives desktop AI apps folder maps, file search by name, recent changes and, if allowed, document reading through the Model Context Protocol, limited to folders the user allows. It runs no model and works with whichever model the app uses; what the assistant receives goes to that model's provider, and with a local model nothing leaves the computer.
 
 Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files and folders, BitEverything's first full index took 7.1 s versus 17.2 s for Everything 1.4.1.1032, used 128 MiB versus 201 MiB of private memory, and answered searches in ${SEARCH_RANGE.be.lo}-${SEARCH_RANGE.be.hi} ms versus ${SEARCH_RANGE.ev.lo}-${SEARCH_RANGE.ev.hi} ms.
 
@@ -23,7 +23,7 @@ Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files a
 
 ## BitEverything Pro
 
-- [Pro for AI assistants](${u("/pro/")}): What Pro does with Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients; permissions, privacy and setup
+- [Pro for AI assistants](${u("/pro/")}): What Pro gives Claude Desktop, Claude Code, Cursor, VS Code, Codex, Cline, LM Studio and other MCP apps; measured comparison, permissions, privacy, setup and limits
 - [Pricing](${u("/pricing/")}): The free app and the three one-time Pro tiers with users and devices
 
 ## Policies

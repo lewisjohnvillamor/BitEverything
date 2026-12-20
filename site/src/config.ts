@@ -129,10 +129,12 @@ export const TIERS: Tier[] = [
 
 /** What every Pro tier includes. */
 export const PRO_INCLUDES: string[] = [
-  "biteverything-mcp, the Pro program for AI assistants",
-  "File-name search from Claude Desktop, Claude Code, Cursor, VS Code, Codex and other MCP clients",
-  "Only the folders you allow",
-  "Text file reading, only if you turn it on",
+  "biteverything-mcp, the Pro program for desktop AI apps",
+  "Works in Claude Desktop, Claude Code, Cursor, VS Code, Codex, Cline, LM Studio and other MCP apps, with any model",
+  "Search, folder maps, folder summaries and recent changes",
+  "Reads Word, Excel, PowerPoint, CSV, PDF and text files, only if you turn it on",
+  "Reorganizing plans you approve, with undo; nothing is ever deleted",
+  "Only the folders you allow, set per assistant",
   "A local log of every call, without file contents",
   "Works offline after activation",
   "One-time payment, no subscription",
@@ -162,5 +164,7 @@ export const SUPPORTED_ASSISTANTS = [
   "Cursor",
   "VS Code",
   "Codex",
-  "Other MCP clients",
+  "Cline",
+  "LM Studio",
+  "Other MCP apps",
 ];

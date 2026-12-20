@@ -37,19 +37,31 @@ export const HOME_FAQ: Faq[] = [
 export const PRO_FAQ: Faq[] = [
   {
     q: "What does BitEverything Pro do?",
-    a: "Pro is a separate program, biteverything-mcp, that lets AI assistants search files on your PC by name through the Model Context Protocol (MCP). Assistants only see the folders you allow.",
+    a: "Pro is a separate program, biteverything-mcp, that gives desktop AI apps a fast view of your files through the Model Context Protocol (MCP): folder maps, folder summaries, search by name, recent changes and, if you allow it, document reading and reorganizing plans. Assistants only see the folders you allow.",
   },
   {
-    q: "Which AI assistants work with Pro?",
-    a: "Claude Desktop, Claude Code, Cursor, VS Code, Codex and other clients that support the Model Context Protocol.",
+    q: "Which AI apps work with Pro?",
+    a: "Claude Desktop, Claude Code, Cursor, VS Code, Codex, Cline, LM Studio and other apps that support MCP on the same computer. Web and phone chat apps cannot connect to it.",
   },
   {
-    q: "Can an assistant read my files?",
-    a: "Only if you allow it. By default Pro answers with file names and paths in the folders you allow. Reading text files is an option you turn on yourself.",
+    q: "Which AI models work with Pro?",
+    a: "Any model the app uses. Pro runs no model itself. Cline, for example, can use OpenRouter, Anthropic, OpenAI, Gemini or a local model, and LM Studio runs models on your computer. Pro keeps its answers within a token budget, so small local models can use them. What the assistant receives goes to whichever company runs its model; with a local model, nothing leaves your computer.",
+  },
+  {
+    q: "What can an assistant read?",
+    a: "By default, only file names, sizes and dates in the folders you allow. If you turn reading on for an assistant, it can read Word, Excel and PowerPoint files, CSV and TSV, the text of PDFs, and text and code files, as Markdown. For photos, video and audio it gets details only: size, length, date taken and whether there is location data, never the coordinates. Scanned PDFs without text, old .doc, .xls and .ppt files and files that need a password are not read.",
+  },
+  {
+    q: "Can an assistant change my files?",
+    a: "Not by itself. Reorganizing is off by default. If you turn it on for an assistant, it can draft a plan of new folders, moves and renames. Nothing changes until you run biteverything-mcp plan apply in a terminal, and plan undo puts the files back. A plan cannot delete anything.",
   },
   {
     q: "Does Pro send my files anywhere?",
-    a: "Pro itself sends no file names or contents to the publisher. It logs every call locally, without file contents. Online activation sends only the license and a random device identifier to the licensing service, to count devices. What an assistant does with results is governed by that assistant's own policy.",
+    a: "Pro itself sends no file names or contents to the publisher or anyone else, and logs every call on your computer without file contents. What the assistant receives goes to whichever company runs its model, under that company's policy. With a local model, nothing leaves your computer. Online activation sends only the license and a random device identifier to the licensing service, to count devices.",
+  },
+  {
+    q: "How is it different from a filesystem connector?",
+    a: "Pro answers from an index in one call within a token budget. On 1,000,000 files, an overview of every folder took Pro 1 call, 95 ms and about 4,000 tokens. The reference filesystem MCP server (version 2.5.0), which Claude Desktop's Filesystem connector is built on (the bundled version may differ), stopped with an error at 100,000 entries; split by top folder it took 100 calls, 102 s and about 30 million tokens. Pro returns exact totals and the top matches, not every path. Measured on one Linux machine with the folders cached.",
   },
   {
     q: "Is it a subscription?",
@@ -61,7 +73,11 @@ export const PRO_FAQ: Faq[] = [
   },
   {
     q: "Do I need the free app for Pro?",
-    a: "Pro is a separate program. When the free app is running, Pro uses its live index, so answers come from the same up-to-date index you search yourself.",
+    a: "No, Pro can index the allowed folders itself. When the free app is running, Pro uses its live index, so answers come from the same up-to-date index you search yourself.",
+  },
+  {
+    q: "How do I keep my license key out of shell history?",
+    a: "Save the key in a file and run biteverything-mcp activate license.txt, or pipe it to biteverything-mcp activate -.",
   },
   {
     q: "I lost my license key. How do I get it back?",

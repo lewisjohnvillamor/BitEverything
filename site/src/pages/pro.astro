@@ -4,19 +4,57 @@ import PageHeader from "@/components/PageHeader.astro";
 import Faq from "@/components/Faq.astro";
 import Rich from "@/components/Rich.astro";
 import { PRO_FAQ } from "@/data/faq";
-import { ACTIVATE_FROM_FILE, PRO_DOWNLOAD_READY, PRO_DOWNLOAD_URL, SUPPORTED_ASSISTANTS, TIERS } from "@/config";
+import { PRO_DOWNLOAD_READY, PRO_DOWNLOAD_URL, TIERS } from "@/config";
 import { faqPage, proApp } from "@/lib/schema";
 
-const assistants = SUPPORTED_ASSISTANTS.filter((a) => a !== "Other MCP clients");
+// What an assistant can do, grouped like the home page feature list. Each term is a tool
+// name or a short label; text in `backticks` renders in the query motif's monospace.
+const groups: { title: string; note?: string; footnote?: string; items: { term: string; text: string }[] }[] = [
+  {
+    title: "See your folders",
+    items: [
+      { term: "`folder_map`", text: "A Markdown outline of the folders you allow, about 4,000 tokens by default." },
+      { term: "`folder_summary`", text: "One folder: file types, largest and newest files, likely duplicates, empty folders, names that break on other systems." },
+    ],
+  },
+  {
+    title: "Find files",
+    items: [
+      { term: "`search_files`", text: "By name, with filters like `ext:pdf`. Exact totals and the top 50 to 200 matches." },
+      { term: "`recent_changes`", text: "Files changed in a window such as 7 days, by folder. Deletions and renames are not tracked." },
+    ],
+  },
+  {
+    title: "Read documents",
+    note: "Only if you allow it for that assistant.",
+    items: [
+      { term: "`read_file`", text: "Word, Excel, PowerPoint, CSV, PDF text, text and code, as Markdown." },
+    ],
+    footnote: "Photos, video, audio: details only, never coordinates. Not read: scanned PDFs, old Office files, files that need a password.",
+  },
+  {
+    title: "Tidy up",
+    note: "Off by default for every assistant.",
+    items: [
+      { term: "`propose_plan`", text: "The assistant drafts moves, renames and new folders. Nothing changes until you run `biteverything-mcp plan apply`, and `plan undo` puts it back." },
+    ],
+  },
+];
 
-// What an assistant can and cannot reach, as one table instead of feature cards.
-const access = [
-  { k: "Folders", v: "Only the folders you allow." },
-  { k: "File names and paths", v: "Yes, in those folders, from the free app's live index when it runs." },
-  { k: "File contents", v: "Text files only, after you turn reading on." },
+// docs/benchmark-filesystem.md in the Pro repository, 1,000,000 files, medians of 5 runs.
+const bench = [
+  { job: "Overview of every folder", fig: "1 vs 100 calls", proCond: "1 call, 95 ms, about 4,000 tokens", ref: "stops with an error at 100,000 entries. Split by top folder: 100 calls, 102 s, about 30 million tokens." },
+  { job: "Find \u201cinvoice\u201d", fig: "5 ms vs 27 s", proCond: "1 call, 5 ms", ref: "stops with an error. Split by top folder: 100 calls, 27 s." },
+  { job: "Summary of one big folder", fig: "1 vs 1,111 calls", proCond: "1 call, 3 ms, about 600 tokens", ref: "about 300,000 tokens in one call, or 1,111 calls." },
+];
+
+const apps = ["Claude Desktop", "Claude Code", "Cursor", "VS Code", "Codex", "Cline", "LM Studio"];
+
+const control = [
+  { k: "Folders", v: "Only the folders you allow, set per assistant." },
+  { k: "Deleting", v: "Never. A plan can only make folders, move and rename." },
   { k: "Activity log", v: "Every call, on your computer, without file contents." },
-  { k: "Network", v: "Only to activate a license online: the license and a random device identifier. Then it works offline." },
-  { k: "License", v: "An Ed25519-signed key starting `BEPRO-`, checked on your computer." },
+  { k: "Network", v: "Only to activate a license: the key and a random device identifier. Then it works offline." },
 ];
 
 // The real setup procedure: five steps, some with a command to type.
@@ -27,19 +65,25 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
   PRO_DOWNLOAD_READY
     ? { title: "Install biteverything-mcp", body: "For live results, also run the free app.", link: { href: PRO_DOWNLOAD_URL, label: "Download biteverything-mcp" } }
     : { title: "Install biteverything-mcp", body: "The download is coming soon. For live results, also run the free app." },
-  { title: "Activate Pro", code: "biteverything-mcp activate <license>", body: `To keep the key out of shell history, save it in a file and run \`${ACTIVATE_FROM_FILE}\`, or pipe it to \`biteverything-mcp activate -\`.` },
-  { title: "Connect your assistant", code: "biteverything-mcp setup --install claude-desktop", body: "Then restart the assistant and ask it to find a file." },
+  { title: "Activate Pro", code: "biteverything-mcp activate <license>" },
+  { title: "Connect your assistant", code: "biteverything-mcp setup --install claude-desktop", body: "Then restart the assistant and ask it about your files." },
+];
+
+const limits = [
+  { k: "One computer", v: "It works with the files on the computer it runs on." },
+  { k: "Desktop AI apps", v: "It connects over local MCP, so web and phone chat apps cannot use it." },
+  { k: "Names, not meaning", v: "It matches names and details. There is no semantic search." },
 ];
 ---
 <Base
-  title="BitEverything Pro: let AI assistants search files on your PC"
-  description="BitEverything Pro lets Claude, Cursor, VS Code, Codex and other MCP clients search files on your PC by name, only in folders you allow. One-time, from $29."
+  title="BitEverything Pro: a fast map of your files for AI assistants"
+  description="BitEverything Pro gives Claude, Cursor, VS Code, Codex and other desktop AI apps folder maps, file search, recent changes and document reading, only in folders you allow. One-time, from $29."
   path="/pro/"
   crumbs={[{ name: "Pro", path: "/pro/" }]}
   jsonLd={[proApp(), faqPage(PRO_FAQ)]}
 >
-  <PageHeader title="Let your AI assistant find files by name">
-    A separate program, <code class="q">biteverything-mcp</code>, that gives {assistants.join(", ")} and other MCP clients the free app's file-name search. You choose the folders.
+  <PageHeader title="Give your AI assistant a map of your files">
+    A separate program, <code class="q">biteverything-mcp</code>, for desktop AI apps. Folder maps, search and recent changes, only in folders you allow. Documents too, if you turn reading on.
     <Fragment slot="actions">
       <a href="/pricing/?plan=pro" class="btn-primary">Compare Pro tiers, from ${TIERS[0].price}</a>
       <a href="#setup" class="btn-quiet">Read the setup steps</a>
@@ -53,37 +97,90 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
         <dl class="max-w-xl self-start rounded-md border">
           <div class="border-b px-5 py-4">
             <dt class="text-sm text-muted-foreground">You ask</dt>
-            <dd class="mt-1"><code class="q q-caret">find last month's invoices</code></dd>
+            <dd class="mt-1"><code class="q q-caret">what changed in Projects this week</code></dd>
           </div>
           <div class="px-5 py-4">
             <dt class="text-sm text-muted-foreground">The assistant gets</dt>
-            <dd class="mt-1">Paths of matching files, only in folders you allowed.</dd>
+            <dd class="mt-1">Files changed in the last 7 days, grouped by folder, only in folders you allowed.</dd>
           </div>
         </dl>
       </div>
     </section>
 
-    <section aria-labelledby="access-title" class="section">
+    <section aria-labelledby="can-title" class="section">
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-        <div>
-          <h2 id="access-title" class="h2">What an assistant can reach</h2>
+        <h2 id="can-title" class="h2">What an assistant can do</h2>
+        <div class="grid gap-x-12 gap-y-10 md:grid-cols-2">
+          {groups.map((g) => (
+            <div class="border-t-2 border-foreground/80 pt-4">
+              <h3 class="text-lg font-semibold">{g.title}</h3>
+              {g.note && <p class="mt-1 text-sm text-muted-foreground">{g.note}</p>}
+              <dl class="mt-4 space-y-5">
+                {g.items.map((it) => (
+                  <div>
+                    <dt class="font-semibold"><Rich text={it.term} /></dt>
+                    <dd class="mt-1 text-muted-foreground"><Rich text={it.text} /></dd>
+                  </div>
+                ))}
+              </dl>
+              {g.footnote && <p class="mt-3 text-sm text-muted-foreground">{g.footnote}</p>}
+            </div>
+          ))}
         </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="bench-title" class="section">
+      <h2 id="bench-title" class="h2">Fewer calls, fewer tokens</h2>
+      <p class="mt-2 max-w-[40rem]">
+        On 1,000,000 files, against the reference filesystem MCP server, which Claude Desktop's Filesystem connector is built on.
+      </p>
+      <dl class="mt-6 grid gap-x-10 gap-y-8 md:grid-cols-3">
+        {bench.map((b) => (
+          <div class="flex flex-col border-t-2 border-foreground/80 pt-4">
+            <dt class="mt-2 font-semibold">{b.job}</dt>
+            <dd class="order-first text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{b.fig}</dd>
+            <dd class="mt-1">With Pro: {b.proCond}</dd>
+            <dd class="mt-3 border-t pt-3 text-sm text-muted-foreground">Reference server: {b.ref}</dd>
+          </div>
+        ))}
+      </dl>
+      <p class="mt-8 max-w-[44rem] text-sm text-muted-foreground">
+        Pro returns exact totals and the top 50 to 200 matches, not every path. Reference server: <code class="q">@modelcontextprotocol/server-filesystem</code> 2.5.0; Claude Desktop may bundle a different version. One Linux machine, folders already cached, median of 5 runs.
+      </p>
+    </section>
+
+    <section aria-labelledby="models-title" class="section">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="models-title" class="h2">Works with any model</h2>
         <div class="max-w-3xl">
-          <dl class="border-t">
-            {access.map((a) => (
-              <div class="grid gap-1 border-b py-4 sm:grid-cols-[11rem_1fr] sm:gap-4 sm:py-3">
-                <dt class="font-semibold">{a.k}</dt>
-                <dd class="text-muted-foreground"><Rich text={a.v} /></dd>
-              </div>
-            ))}
-          </dl>
+          <p>Pro runs no model. It works in any MCP app on the same computer:</p>
+          <ul class="mt-4 flex flex-wrap gap-x-6 gap-y-2 font-semibold">
+            {apps.map((a) => <li>{a}</li>)}
+            <li class="font-normal text-muted-foreground">and other MCP apps</li>
+          </ul>
+          <p class="mt-4 text-muted-foreground">Cline can use OpenRouter, Anthropic, OpenAI, Gemini or a local model. Answers fit a token budget, so small local models can use them too.</p>
           <div class="note mt-6">
-            <h3 class="font-semibold">Privacy</h3>
+            <h3 class="font-semibold">Where your files go</h3>
             <p class="mt-2 text-muted-foreground">
-              Pro never sends file names or contents to Lewis Software Solutions. Details in the <a href="/privacy/" class="link">privacy policy</a> and the questions below.
+              Pro itself sends no file names or contents over the internet. What the assistant receives, names and any contents you let it read, goes to whichever company runs its model. With a local model, nothing leaves your computer. <a href="/privacy/" class="link">Privacy policy</a>
             </p>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="control-title" class="section">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="control-title" class="h2">You stay in control</h2>
+        <dl class="max-w-3xl border-t">
+          {control.map((a) => (
+            <div class="grid gap-1 border-b py-4 sm:grid-cols-[9rem_1fr] sm:gap-4 sm:py-3">
+              <dt class="font-semibold">{a.k}</dt>
+              <dd class="text-muted-foreground"><Rich text={a.v} /></dd>
+            </div>
+          ))}
+        </dl>
       </div>
     </section>
 
@@ -107,6 +204,20 @@ const steps: { title: string; body?: string; code?: string; link?: { href: strin
       <p class="mt-6 lg:ml-[calc(16rem+3rem)]">
         Lost your key? <a href="/recover/" class="link">Recover it by email</a>.
       </p>
+    </section>
+
+    <section aria-labelledby="limits-title" class="section">
+      <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
+        <h2 id="limits-title" class="h2">What it does not do</h2>
+        <dl class="max-w-3xl border-t">
+          {limits.map((a) => (
+            <div class="grid gap-1 border-b py-4 sm:grid-cols-[11rem_1fr] sm:gap-4 sm:py-3">
+              <dt class="font-semibold">{a.k}</dt>
+              <dd class="text-muted-foreground">{a.v}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </section>
   </div>
 

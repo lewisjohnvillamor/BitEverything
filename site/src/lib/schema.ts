@@ -92,7 +92,7 @@ export function proApp(): JsonLd {
     "@id": PRO_ID,
     name: `${SITE_NAME} Pro`,
     description:
-      "Paid add-on program (biteverything-mcp) that lets AI assistants such as Claude Desktop, Claude Code, Cursor, VS Code and Codex search files on your PC by name through the Model Context Protocol, limited to folders you allow.",
+      "Paid program (biteverything-mcp) that gives desktop AI apps such as Claude Desktop, Claude Code, Cursor, VS Code, Codex, Cline and LM Studio folder maps, file search by name, recent changes and, if allowed, the text of Word, Excel, PowerPoint, CSV and PDF files, through the Model Context Protocol, limited to folders you allow. It works with any model.",
     applicationCategory: "UtilitiesApplication",
     url: abs("/pro/"),
     brand: { "@type": "Brand", name: SITE_NAME },
