@@ -66,7 +66,8 @@ fn child<'a>(n: &'a Node, name: &str) -> &'a Node {
 fn an_outline_sums_every_subtree_to_its_depth() {
     let s = sample();
     let o = report::outline(&s, Path::new("/r"), 1).unwrap();
-    assert_eq!(o.name, "/r");
+    // Compared as paths: Windows spells the root with a backslash.
+    assert_eq!(Path::new(&o.name), Path::new("/r"));
     assert_eq!(o.files, 1 + 6 + 1 + 1 + 2);
     assert_eq!(o.folders, 5);
     assert_eq!(o.own, 1);
