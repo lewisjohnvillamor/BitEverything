@@ -6,9 +6,9 @@ BitEverything runs on Windows 10 and 11 and on Linux (x64 and ARM64). macOS (Int
 
 <a href="https://apps.microsoft.com/detail/9pl00nb221s7?mode=direct"><img src="site/public/badges/microsoft-store-dark.svg" width="176" alt="Get it from Microsoft"></a>
 
-![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
+[![BitEverything on Windows: typing "invoice" lists 50 matching PDFs as you type](docs/media/search.gif)](https://biteverything.pages.dev)
 
-[Watch the tour (47 seconds)](marketing/video/tour-1080.mp4) · [Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
+[Website](https://biteverything.pages.dev) · [Watch the tour (47 seconds)](marketing/video/tour-1080.mp4) · [Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
 
 Published by Lewis Software Solutions. Written in Rust with [egui](https://github.com/emilk/egui).
 

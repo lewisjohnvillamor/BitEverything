@@ -148,7 +148,7 @@
   pre {
     @apply font-mono;
   }
-  /* Hover and focus are the only motion on the site (MOTION 1). */
+  /* Reduced motion: no transitions or animations anywhere; clips check it in script too. */
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
@@ -214,6 +214,116 @@
     width: 100%;
     height: auto;
   }
+  /* A clip of the real app (Clip.astro): the poster image underneath, the video fades in
+     over it once it is actually playing, so a slow or blocked video never shows a blank box. */
+  .clip {
+    position: relative;
+    aspect-ratio: 16 / 9;
+  }
+  .clip img,
+  .clip video {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .clip video {
+    opacity: 0;
+    transition: opacity 200ms ease-out;
+  }
+  .clip[data-playing] video {
+    opacity: 1;
+  }
+  /* The clip, then a row under it: the caption on the left, the play and pause button on
+     the right, outside the frame so it never covers the app's own status bar. */
+  .clip-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 1rem;
+  }
+  .clip-wrap > .clip {
+    grid-column: 1 / -1;
+  }
+  .clip-cap {
+    grid-row: 2;
+    grid-column: 1;
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin-top: 0.5rem;
+  }
+  .clip-toggle {
+    grid-row: 2;
+    grid-column: 2;
+    margin-top: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--foreground);
+    transition: background-color 150ms;
+  }
+  /* A mouse needs less than a thumb. Touch screens of any width keep the 44px target. */
+  @media (min-width: 640px) and (pointer: fine) {
+    .clip-toggle {
+      width: 2.25rem;
+      height: 2.25rem;
+    }
+  }
+  .clip-toggle:hover {
+    background: var(--accent);
+  }
+  .clip-toggle:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .clip-toggle[hidden] {
+    display: none;
+  }
+  .clip-toggle .clip-icon-pause,
+  .clip-toggle[data-on] .clip-icon-play {
+    display: none;
+  }
+  .clip-toggle[data-on] .clip-icon-pause {
+    display: block;
+  }
+  /* Phones: the hero frame turns square and shows its own cut of the search box and first
+     rows (NAME-crop files, native pixels), not the whole window scaled up. */
+  @media (max-width: 639px) {
+    .clip-crop {
+      aspect-ratio: 1;
+    }
+    .clip-crop img,
+    .clip-crop video {
+      object-fit: cover;
+      object-position: left top;
+    }
+  }
+
+  /* Sections fade in as they enter the viewport (MOTION 2). The script adds .reveal-hide only
+     to sections below the fold, and only without reduced motion, so content never hides without JS. */
+  [data-reveal] {
+    transition:
+      opacity 260ms ease-out,
+      transform 260ms ease-out;
+  }
+  .reveal-hide {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  @media print {
+    .reveal-hide {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
   /* On phones a whole app window is too small to read, so show its search box and the
      first results near full size. The full image is one tap away under the crop. */
   @media (max-width: 639px) {

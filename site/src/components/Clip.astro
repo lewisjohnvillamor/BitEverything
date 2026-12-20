@@ -1,0 +1,147 @@
+---
+// A short, silent, looping clip of the real app (public/media, cut from the tour; see
+// site/MEDIA.md), framed like a window. The poster is a real <img> of the clip's result
+// moment, so it is what paints first and what no-JS visitors and crawlers get. The script
+// below attaches the video only when the frame is near the viewport, starts it at that same
+// moment, plays it only while it is on screen, and never starts it by itself when the
+// visitor prefers reduced motion. The play and pause button sits under the frame, beside
+// the caption, so it never covers the app (a loop needs a pause control, WCAG 2.2.2).
+//
+// The default slot is the caption row: give its element the `clip-cap` class. With
+// `figure`, the wrapper is a <figure> and the slot should be a <figcaption class="clip-cap">.
+import Icon from "./Icon.astro";
+
+interface Props {
+  /** Clip name in public/media: search, filters, content, regex, locations, settings. */
+  name: string;
+  /** Short description of what the clip shows, read as the poster's alt text. */
+  label: string;
+  /** What the clip is, for the button's name: "Pause clip: invoice search". */
+  title: string;
+  /** Second of the clip the poster shows; the video starts there too. */
+  at: number;
+  /** The above-the-fold clip: eager poster with high fetch priority. */
+  priority?: boolean;
+  /** Below 640px, show a square cut of the search box and first rows (NAME-crop files). */
+  crop?: boolean;
+  figure?: boolean;
+  class?: string;
+  id?: string;
+  /** Extra attributes for the frame, such as the tabpanel role and labels. */
+  [key: string]: unknown;
+}
+const { name, label, title, at, priority = false, crop = false, figure = false, class: cls = "", id, ...rest } = Astro.props;
+const Wrap = figure ? "figure" : "div";
+---
+<Wrap data-clip={name} data-at={at} data-title={title} class:list={["clip-wrap", cls]}>
+  <div id={id} class:list={["clip shot", crop && "clip-crop bleed"]} {...rest}>
+    <picture>
+      {crop && <source media="(max-width: 639px)" type="image/webp" srcset={`/media/${name}-crop-poster.webp`} width="720" height="720" />}
+      {crop && <source media="(max-width: 639px)" srcset={`/media/${name}-crop-poster.jpg`} width="720" height="720" />}
+      <source type="image/webp" srcset={`/media/${name}-poster.webp`} />
+      <img
+        src={`/media/${name}-poster.jpg`}
+        alt={label}
+        width="1280"
+        height="720"
+        loading={priority ? "eager" : "lazy"}
+        fetchpriority={priority ? "high" : "auto"}
+        decoding={priority ? "sync" : "async"}
+      />
+    </picture>
+    <video muted loop playsinline disablepictureinpicture preload="none" width="1280" height="720" aria-hidden="true" tabindex="-1"></video>
+  </div>
+  <button type="button" class="clip-toggle" data-clip-toggle aria-label={`Play clip: ${title}`} hidden>
+    <Icon name="play" size={18} class="clip-icon-play" />
+    <Icon name="pause" size={18} class="clip-icon-pause" />
+  </button>
+  <slot />
+</Wrap>
+
+<script>
+  type ClipEl = HTMLElement & { _user?: "play" | "pause"; _visible?: boolean };
+
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const webm = document.createElement("video").canPlayType('video/webm; codecs="vp9"') !== "";
+
+  function source(clip: ClipEl, frame: HTMLElement): string {
+    const name = clip.dataset.clip!;
+    const ext = webm ? "webm" : "mp4";
+    // Start where the poster is, so the poster and the first played frame match.
+    const at = `#t=${clip.dataset.at ?? 0}`;
+    if (frame.classList.contains("clip-crop") && window.innerWidth < 640) return `/media/${name}-crop.${ext}${at}`;
+    const px = frame.clientWidth * (window.devicePixelRatio || 1);
+    return `/media/${name}-${px > 720 ? 1280 : 640}.${ext}${at}`;
+  }
+
+  // The button shows what the video is doing, not what the script asked for: if the
+  // browser refuses to play (Low Power Mode, data saver), it still says Play.
+  function label(clip: ClipEl, playing: boolean) {
+    const button = clip.querySelector<HTMLButtonElement>("[data-clip-toggle]")!;
+    button.setAttribute("aria-label", `${playing ? "Pause" : "Play"} clip: ${clip.dataset.title}`);
+    button.toggleAttribute("data-on", playing);
+    clip.querySelector(".clip")!.toggleAttribute("data-playing", playing);
+  }
+
+  function sync(clip: ClipEl) {
+    const frame = clip.querySelector<HTMLElement>(".clip")!;
+    const video = frame.querySelector("video")!;
+    // Plays when on screen and either the visitor pressed play, or nobody pressed pause
+    // and reduced motion is off.
+    const want = !!clip._visible && (clip._user === "play" || (!clip._user && !reduce.matches));
+    if (want) {
+      const src = source(clip, frame);
+      if (video.dataset.src !== src) {
+        video.dataset.src = src;
+        video.src = src;
+      }
+      video.play().catch(() => label(clip, false));
+    } else if (!video.paused) {
+      video.pause();
+    }
+  }
+
+  const clips = Array.from(document.querySelectorAll<ClipEl>("[data-clip]"));
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        const clip = (e.target as HTMLElement).closest<ClipEl>("[data-clip]")!;
+        clip._visible = e.isIntersecting;
+        sync(clip);
+      }
+    },
+    { rootMargin: "100px 0px" },
+  );
+
+  for (const clip of clips) {
+    const frame = clip.querySelector<HTMLElement>(".clip")!;
+    const video = frame.querySelector("video")!;
+    const button = clip.querySelector<HTMLButtonElement>("[data-clip-toggle]")!;
+    button.hidden = false;
+    video.addEventListener("playing", () => label(clip, true));
+    video.addEventListener("pause", () => label(clip, false));
+    video.addEventListener("emptied", () => label(clip, false));
+    button.addEventListener("click", () => {
+      clip._user = video.paused ? "play" : "pause";
+      sync(clip);
+    });
+    // Another clip in the same frame (the query tabs): show its poster, then play it.
+    clip.addEventListener("clip:swap", ((e: CustomEvent<{ name: string; label: string; title: string; at: string }>) => {
+      const { name, label: alt, title, at } = e.detail;
+      Object.assign(clip.dataset, { clip: name, title, at });
+      video.pause();
+      delete video.dataset.src;
+      video.removeAttribute("src");
+      video.load();
+      label(clip, false);
+      const sources = frame.querySelectorAll("source");
+      for (const s of sources) s.srcset = s.srcset.replace(/\/media\/[a-z]+-/, `/media/${name}-`);
+      const img = frame.querySelector("img")!;
+      img.src = `/media/${name}-poster.jpg`;
+      img.alt = alt;
+      sync(clip);
+    }) as EventListener);
+    io.observe(frame);
+  }
+  reduce.addEventListener("change", () => clips.forEach(sync));
+</script>

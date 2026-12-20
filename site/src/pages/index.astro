@@ -3,7 +3,10 @@ import StoreBadge from "@/components/StoreBadge.astro";
 import Base from "@/layouts/Base.astro";
 import Faq from "@/components/Faq.astro";
 import QueryTabs from "@/components/QueryTabs.astro";
-import Rich from "@/components/Rich.astro";
+import Clip from "@/components/Clip.astro";
+import Icon from "@/components/Icon.astro";
+import type { IconName } from "@/lib/icons";
+import FeatureGroup from "@/components/FeatureGroup.astro";
 import { HOME_FAQ } from "@/data/faq";
 import { screenshotUrls } from "@/data/shots";
 import { VOLUMES, SEARCH_RANGE, searchDash } from "@/data/facts";
@@ -12,11 +15,13 @@ import { faqPage, freeApp, tourVideo } from "@/lib/schema";
 
 const screenshots = await screenshotUrls(SITE_URL);
 
-// Grouped by what a person does with the app, as a plain list: no icons, no cards.
+// Grouped by what a person does with the app, as a plain list with one icon per group heading.
 // Text in `backticks` is query syntax and renders in monospace.
-const groups: { title: string; items: { term: string; text: string; code?: string }[] }[] = [
+type Group = { title: string; icon: IconName; items: { term: string; text: string; code?: string }[] };
+const groups: Group[] = [
   {
     title: "Indexing",
+    icon: "drive",
     items: [
       { term: "Reads the NTFS file table", text: "On Windows, run as administrator." },
       { term: "Starts where it left off", text: "On Windows, the NTFS change journal catches up at launch." },
@@ -25,15 +30,18 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
   },
   {
     title: "Searching",
+    icon: "filter",
     items: [
       { term: "Filters", text: "`ext:` `size:` `date:` `path:` `-word` `\"phrase\"`" },
       { term: "`regex:` patterns", text: "With its own engine." },
       { term: "`content:` search", text: "Inside text files, only when you ask." },
       { term: "Ignores accents", text: "`resume` finds résumé." },
+      { term: "One place at a time", text: "Pick a folder under Locations." },
     ],
   },
   {
     title: "Every day",
+    icon: "keyboard",
     items: [
       { term: "Quick search", text: "Ctrl+Shift+Space over any app (Cmd on a Mac). On Wayland, bind `biteverything --quick`." },
       { term: "`bite` on the command line", text: "", code: "bite invoice ext:pdf" },
@@ -42,6 +50,7 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
   },
   {
     title: "Privacy and source",
+    icon: "lock",
     items: [
       { term: "Nothing leaves your computer", text: "No account, no telemetry, no internet." },
       { term: "Open source", text: "MIT licensed, written in Rust." },
@@ -50,12 +59,13 @@ const groups: { title: string; items: { term: string; text: string; code?: strin
 ];
 
 // BitEverything's own measured numbers (docs/headtohead.md, whole volumes). No other engine here.
-const perf = [
-  { value: VOLUMES.rows[0].be, label: "First full index", cond: "warmed disk, administrator" },
-  { value: searchDash(SEARCH_RANGE.be), label: "Searches" },
-  { value: VOLUMES.rows[1].be, label: "Private memory once indexed" },
-  { value: VOLUMES.rows[3].be, label: "Relaunch to a complete index" },
+const perf: { value: string; label: string; icon: IconName; cond?: string }[] = [
+  { value: VOLUMES.rows[0].be, label: "First full index", icon: "drive", cond: "warmed disk, administrator" },
+  { value: searchDash(SEARCH_RANGE.be), label: "Searches", icon: "gauge" },
+  { value: VOLUMES.rows[1].be, label: "Private memory once indexed", icon: "chip" },
+  { value: VOLUMES.rows[3].be, label: "Relaunch to a complete index", icon: "restart" },
 ];
+const [searching, indexing, everyDay, privacy] = [groups[1], groups[0], groups[2], groups[3]];
 ---
 
 <Base
@@ -64,32 +74,40 @@ const perf = [
   path="/"
   jsonLd={[freeApp(screenshots), tourVideo(), faqPage(HOME_FAQ)]}
 >
-  <section aria-labelledby="hero-title" class="wrap pt-10 sm:pt-16">
-    <h1 id="hero-title" class="max-w-3xl text-[2.375rem] font-semibold tracking-tight sm:text-[3.25rem] sm:leading-[1.08]">
-      Find a file by the part of its name you remember
-    </h1>
-    <p class="mt-5 max-w-[38rem] text-lg text-muted-foreground sm:text-xl">
-      Results as you type, across every drive. No account, no internet connection.
-    </p>
-    <div class="mt-8 flex flex-col gap-3 sm:flex-row">
-      <a href="/download/" class="btn-primary" data-os-cta>Download for Windows</a>
-      <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
+  <section aria-labelledby="hero-title" class="wrap pt-8 sm:pt-12 lg:pt-16">
+    <!-- Phones: intro, then the clip and queries, then the details. Desktop: text left, clip right. -->
+    <div class="grid gap-10 lg:grid-cols-[minmax(0,23rem)_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-12 lg:gap-y-0 xl:gap-x-14">
+      <div class="lg:pt-4">
+        <h1 id="hero-title" class="text-[2.375rem] font-semibold tracking-tight sm:text-[3.25rem] sm:leading-[1.08] lg:text-[2.875rem]">
+          Find a file by the part of its name you remember
+        </h1>
+        <p class="mt-5 max-w-[38rem] text-lg text-muted-foreground sm:text-xl lg:text-lg">
+          Results as you type, across every drive. No account, no internet connection.
+        </p>
+        <div class="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap [&>a]:whitespace-nowrap">
+          <a href="/download/" class="btn-primary" data-os-cta><Icon name="download" size={18} /><span data-os-label>Download for Windows</span></a>
+          <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
+        </div>
+        <div class="mt-5 flex items-center gap-3">
+          <StoreBadge />
+          <span class="text-sm text-muted-foreground">Signed by Microsoft, updates itself.</span>
+        </div>
+      </div>
+      <div class="lg:col-start-2 lg:row-span-2 lg:row-start-1">
+        <QueryTabs />
+      </div>
+      <div class="lg:col-start-1 lg:row-start-2 lg:pt-4">
+        <ul class="border-t pt-4 text-sm" aria-label="Systems">
+          <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11</li>
+          <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="terminal" size={18} class="text-muted-foreground" />Linux, x64 and ARM64</li>
+          <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="laptop" size={18} class="text-muted-foreground" /><a class="link" href="/download/#macos">macOS preview</a></li>
+        </ul>
+        <p class="mt-3 text-sm text-muted-foreground">Free and open source (MIT), version {APP_VERSION}.</p>
+      </div>
     </div>
-    <div class="mt-4 flex items-center gap-3">
-      <StoreBadge />
-      <span class="text-sm text-muted-foreground">Signed by Microsoft, updates itself.</span>
-    </div>
-    <p class="mt-6 max-w-[38rem] text-sm text-muted-foreground">
-      <span class="block font-medium text-foreground">Free and open source (MIT), version {APP_VERSION}.</span>
-      <span class="mt-1 block">Windows 10 and 11, Linux (x64 and ARM64), and a <a class="link" href="/download/#macos">macOS preview</a>.</span>
-    </p>
   </section>
 
-  <section aria-labelledby="queries-title" class="wrap mt-12 sm:mt-16">
-    <QueryTabs />
-  </section>
-
-  <section aria-labelledby="perf-title" class="wrap section">
+  <section aria-labelledby="perf-title" class="wrap section" data-reveal>
     <h2 id="perf-title" class="h2">Performance first</h2>
     <p class="mt-2">On 2.46 million files and folders.</p>
     <dl class="mt-6 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4 lg:gap-x-10">
@@ -100,7 +118,9 @@ const perf = [
             {m.cond && <span class="block text-sm text-muted-foreground">{m.cond}</span>}
           </dt>
           {/* The figure reads first on screen; in the markup the label stays first, as a dl needs. */}
-          <dd class="order-first text-3xl font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-4xl xl:text-5xl">{m.value}</dd>
+          <dd class="order-first text-3xl font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-4xl xl:text-5xl">
+            <span class="mb-3 block text-muted-foreground"><Icon name={m.icon} size={24} /></span>{m.value}
+          </dd>
         </div>
       ))}
     </dl>
@@ -109,7 +129,31 @@ const perf = [
     </p>
   </section>
 
-  <section aria-labelledby="tour-title" class="wrap section">
+  <section aria-labelledby="features-title" class="wrap section" data-reveal>
+    <h2 id="features-title" class="h2">What else it does</h2>
+    <div class="mt-8 grid gap-x-12 gap-y-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:items-center">
+      <FeatureGroup group={searching} />
+      <Clip figure class="hidden lg:grid" name="locations" title="Locations" at={2.8} label="BitEverything: picking Pictures under Locations narrows the list to 223 items.">
+        <figcaption class="clip-cap text-sm text-muted-foreground">Pictures, picked under Locations: 223 items.</figcaption>
+      </Clip>
+    </div>
+    <div class="mt-12 grid gap-x-12 gap-y-12 lg:mt-16 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:items-center">
+      <figure class="hidden lg:block">
+        <picture>
+          <source type="image/webp" srcset="/media/still-filters-dark.webp" />
+          <img class="shot block h-auto w-full" src="/media/still-filters-dark.png" width="1200" height="630" loading="lazy" decoding="async" alt="BitEverything in dark mode: report ext:pdf lists four quarterly report PDFs." />
+        </picture>
+        <figcaption class="mt-3 text-sm text-muted-foreground"><code class="q">report ext:pdf</code> in dark mode.</figcaption>
+      </figure>
+      <FeatureGroup group={everyDay} />
+    </div>
+    <div class="mt-12 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:mt-16">
+      <FeatureGroup group={indexing} />
+      <FeatureGroup group={privacy} />
+    </div>
+  </section>
+
+  <section aria-labelledby="tour-title" class="wrap section" data-reveal>
     <h2 id="tour-title" class="h2">The tour, under a minute</h2>
     <figure class="mt-6 max-w-4xl">
       <div class="shot bleed">
@@ -120,7 +164,7 @@ const perf = [
           controls
           muted
           playsinline
-          preload="metadata"
+          preload="none"
           poster="/video/tour-poster.jpg"
           aria-describedby="tour-caption"
         >
@@ -135,30 +179,7 @@ const perf = [
     </figure>
   </section>
 
-  <section aria-labelledby="features-title" class="wrap section">
-    <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
-      <h2 id="features-title" class="h2">What else it does</h2>
-      <div class="grid gap-x-12 gap-y-10 md:grid-cols-2">
-        {groups.map((g) => (
-          <div class="border-t-2 border-foreground/80 pt-4">
-            <h3 class="text-lg font-semibold">{g.title}</h3>
-            <dl class="mt-4 space-y-5">
-              {g.items.map((it) => (
-                <div>
-                  <dt class="font-semibold"><Rich text={it.term} /></dt>
-                  <dd class="mt-1 text-muted-foreground">
-                    <Rich text={it.text} />{it.code && <code class="q">{it.code}</code>}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ))}
-      </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="pro-title" class="wrap section">
+  <section aria-labelledby="pro-title" class="wrap section" data-reveal>
     <div class="grid gap-8 lg:grid-cols-2 lg:items-start lg:gap-14">
       <div>
         <h2 id="pro-title" class="h2">Pro gives your AI assistant a map of your files</h2>
@@ -180,22 +201,24 @@ const perf = [
 
   <Faq items={HOME_FAQ} />
 
-  <section aria-labelledby="get-title" class="wrap section">
+  <section aria-labelledby="get-title" class="wrap section" data-reveal>
     <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
       <div>
         <h2 id="get-title" class="text-xl font-semibold">BitEverything {APP_VERSION} is free</h2>
-        <p class="mt-1 text-muted-foreground">Windows and Linux, plus a macOS preview. No account, no telemetry.</p>
+        <p class="mt-1 text-muted-foreground">No account, no telemetry.</p>
       </div>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap" data-os-cta>Download for Windows</a>
+        <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap" data-os-cta><Icon name="download" size={18} /><span data-os-label>Download for Windows</span></a>
         <StoreBadge />
-        <nav aria-label="Downloads by system" class="flex flex-wrap gap-x-5">
-          <a href="/download/#windows" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Windows</a>
-          <a href="/download/#linux" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Linux</a>
-          <a href="/download/#macos" class="link inline-flex min-h-11 min-w-11 items-center justify-center">macOS preview</a>
-        </nav>
       </div>
     </div>
+    <nav aria-label="Downloads by system" class="mt-6 border-t pt-2">
+      <ul class="flex flex-wrap gap-x-8">
+        <li><a href="/download/#windows" class="link inline-flex min-h-11 items-center gap-2"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11</a></li>
+        <li><a href="/download/#linux" class="link inline-flex min-h-11 items-center gap-2"><Icon name="terminal" size={18} class="text-muted-foreground" />Linux, x64 and ARM64</a></li>
+        <li><a href="/download/#macos" class="link inline-flex min-h-11 items-center gap-2"><Icon name="laptop" size={18} class="text-muted-foreground" />macOS preview</a></li>
+      </ul>
+    </nav>
   </section>
 
   <!-- Names the visitor's system on the download buttons. Without JavaScript they stay "Download for Windows" and still lead to every download. -->
@@ -206,9 +229,34 @@ const perf = [
         : /linux/i.test(p) && !/android/i.test(navigator.userAgent) ? ["Linux", "linux"] : null;
       if (!os) return;
       for (const a of document.querySelectorAll("[data-os-cta]")) {
-        a.textContent = "Download for " + os[0];
+        const label = a.querySelector("[data-os-label]") || a;
+        label.textContent = "Download for " + os[0];
         a.href = "/download/#" + os[1];
       }
     })();
+  </script>
+
+  <script>
+    // MOTION 2 beyond the clips: sections below the fold fade up 8px as they arrive. Skipped
+    // with reduced motion; the script adds the hidden state, so no-JS visitors see everything.
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (!reduce && "IntersectionObserver" in window) {
+      const hidden = Array.from(document.querySelectorAll<HTMLElement>("[data-reveal]")).filter(
+        (el) => el.getBoundingClientRect().top > window.innerHeight,
+      );
+      hidden.forEach((el) => el.classList.add("reveal-hide"));
+      const reveal = new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            if (!e.isIntersecting) continue;
+            e.target.classList.remove("reveal-hide");
+            reveal.unobserve(e.target);
+          }
+        },
+        { rootMargin: "0px 0px -8% 0px" },
+      );
+      hidden.forEach((el) => reveal.observe(el));
+    }
   </script>
 </Base>

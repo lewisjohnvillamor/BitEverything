@@ -1,0 +1,31 @@
+---
+// The site's own icon set (DESIGN.md, Icons and images). 24px grid, 1.75px stroke,
+// round caps and joins, currentColor, no fills except tiny dots. Drawn here, not imported.
+// Decorative by default (aria-hidden); pass `label` when the icon is the only name of something.
+import { ICON_PATHS as paths, type IconName } from "@/lib/icons";
+
+interface Props {
+  name: IconName;
+  /** Rendered size in px; the drawing stays on the 24px grid. */
+  size?: number;
+  class?: string;
+  label?: string;
+}
+const { name, size = 20, class: cls = "", label } = Astro.props;
+---
+<svg
+  class:list={["shrink-0", cls]}
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden={label ? undefined : "true"}
+  role={label ? "img" : undefined}
+  aria-label={label}
+  focusable="false"
+  set:html={paths[name]}
+/>
