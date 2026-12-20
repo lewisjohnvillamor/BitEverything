@@ -178,6 +178,8 @@ jobs:
             index($0, want) == 1 { found = 1; next }
             found && /^ -- / { exit }
             found && /^  \* / { sub(/^  \* /, "- "); print }
+            # A point wrapped onto more lines continues them in its list item.
+            found && /^    [^ ]/ { sub(/^    /, "  "); print }
           ' packaging/linux/changelog > notes.md
           if [ ! -s notes.md ]; then
             echo "- BitEverything $VERSION for Windows, macOS and Linux." > notes.md
