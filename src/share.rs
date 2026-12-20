@@ -5,6 +5,7 @@
 //! this user can read, and every request must carry the secret.
 use crate::{
     index::{Kind, Snapshot},
+    report,
     search::Query,
 };
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,24 @@ pub struct Request {
     /// file holds, so this is asked for, never assumed.
     #[serde(default)]
     pub contents: bool,
+    /// A report on a folder in place of a search. A program from before
+    /// reports ignores this and answers without one.
+    #[serde(default)]
+    pub report: Option<Report>,
+}
+
+/// What a folder holds, from the index alone. See `crate::report`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum Report {
+    /// Its folders to `depth` levels with totals for each, at most `most`
+    /// of them.
+    Outline {
+        folder: PathBuf,
+        depth: usize,
+        most: usize,
+    },
+    /// A survey of its files, naming at most `limit` of each finding.
+    Survey { folder: PathBuf, limit: usize },
 }
 
 fn fifty() -> usize {
@@ -118,6 +137,15 @@ pub struct Reply {
     pub roots: Vec<PathBuf>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Whether the answering program knows reports: false from one made
+    /// before them, which ignores `Request::report`.
+    #[serde(default)]
+    pub reports: bool,
+    /// The report asked for, when one was and the folder is indexed.
+    #[serde(default)]
+    pub outline: Option<report::Node>,
+    #[serde(default)]
+    pub survey: Option<report::Survey>,
 }
 
 pub fn kind(name: &str) -> Option<Kind> {
@@ -144,6 +172,7 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         },
         scanning: snapshot.scanning,
         roots: roots.to_vec(),
+        reports: true,
         ..Reply::default()
     };
     if !request.within.is_empty() {
@@ -151,6 +180,38 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         reply
             .roots
             .retain(|r| request.within.iter().any(|w| w.starts_with(r)));
+    }
+    if let Some(asked) = &request.report {
+        let folder = match asked {
+            Report::Outline { folder, .. } | Report::Survey { folder, .. } => folder,
+        };
+        // `..` would compare as inside an allowed folder while naming one
+        // outside it.
+        let climbs = folder
+            .components()
+            .any(|c| c == std::path::Component::ParentDir);
+        if climbs
+            || (!request.within.is_empty() && !request.within.iter().any(|w| folder.starts_with(w)))
+        {
+            reply.error = Some("that folder is outside the allowed folders".into());
+            return reply;
+        }
+        match asked {
+            Report::Outline {
+                folder,
+                depth,
+                most,
+            } => {
+                reply.outline = report::outline(snapshot, folder, (*depth).min(64)).map(|mut n| {
+                    n.limit((*most).min(1_000_000));
+                    n
+                });
+            }
+            Report::Survey { folder, limit } => {
+                reply.survey = report::survey(snapshot, folder, (*limit).min(10_000));
+            }
+        }
+        return reply;
     }
     let kind = match request.kind.as_deref().map(|k| (k, kind(k))) {
         Some((_, None)) => {

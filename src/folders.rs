@@ -58,14 +58,19 @@ fn bytes(path: &Path) -> &[u8] {
 }
 
 pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
+    path_ref(bytes).to_owned()
+}
+
+/// The path these bytes spell, borrowed.
+pub(crate) fn path_ref(bytes: &[u8]) -> &Path {
     #[cfg(unix)]
     {
-        PathBuf::from(std::os::unix::ffi::OsStrExt::from_bytes(bytes) as &OsStr)
+        Path::new(std::os::unix::ffi::OsStrExt::from_bytes(bytes) as &OsStr)
     }
     #[cfg(not(unix))]
     {
         // Every path here is an exact copy of bytes `as_encoded_bytes` gave.
-        PathBuf::from(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) })
+        Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) })
     }
 }
 
@@ -123,8 +128,8 @@ impl Block {
         self.ids.is_empty()
     }
 
-    /// The path of folder `i` into `into`.
-    fn path_into(&self, i: usize, into: &mut Vec<u8>) {
+    /// The path of folder `i` into `into`, and where the next path starts.
+    fn path_into(&self, i: usize, into: &mut Vec<u8>) -> usize {
         let mut at = self.restarts[i / RESTART] as usize;
         into.clear();
         for _ in i / RESTART * RESTART..=i {
@@ -134,6 +139,7 @@ impl Block {
             into.extend_from_slice(&self.paths[at..at + len]);
             at += len;
         }
+        at
     }
 
     pub fn path(&self, i: usize) -> PathBuf {
@@ -1628,13 +1634,25 @@ impl Folders {
 
 // Walk the live folders of several runs together in path order. Runs are
 // few, so the next is found by looking at each.
-fn walk(runs: &[Run], newest: bool, mut each: impl FnMut(usize, usize, usize, &[u8])) {
+fn walk(runs: &[Run], newest: bool, each: impl FnMut(usize, usize, usize, &[u8])) {
+    walk_within(runs, newest, None, each);
+}
+
+// As `walk`, but only `scope` and the folders beneath it when given.
+fn walk_within(
+    runs: &[Run],
+    newest: bool,
+    scope: Option<&[u8]>,
+    mut each: impl FnMut(usize, usize, usize, &[u8]),
+) {
     struct Cursor {
         run: usize,
         block: usize,
         index: usize,
         path: Vec<u8>,
         at: usize,
+        // The ordinal it stops before.
+        end: usize,
     }
     let advance = |c: &mut Cursor| -> bool {
         let run = &runs[c.run];
@@ -1646,6 +1664,9 @@ fn walk(runs: &[Run], newest: bool, mut each: impl FnMut(usize, usize, usize, &[
                 (c.block, c.index, c.at) = (c.block + 1, 0, 0);
                 c.path.clear();
                 continue;
+            }
+            if run.starts[c.block] + c.index >= c.end {
+                return false;
             }
             let shared = take(&block.paths, &mut c.at);
             let len = take(&block.paths, &mut c.at);
@@ -1659,14 +1680,28 @@ fn walk(runs: &[Run], newest: bool, mut each: impl FnMut(usize, usize, usize, &[
         }
     };
     let mut cursors: Vec<Cursor> = vec![];
-    for run in 0..runs.len() {
+    for (r, run) in runs.iter().enumerate() {
+        let range = match scope {
+            Some(scope) => run.subtree(scope),
+            None => 0..run.total(),
+        };
+        if range.is_empty() {
+            continue;
+        }
+        // Positioned on the range's first folder, decoded, so that the
+        // first advance from there reads the one after it, unless it is dead.
+        let (block, index) = run.locate(range.start);
         let mut c = Cursor {
-            run,
-            block: 0,
-            index: 0,
+            run: r,
+            block,
+            index,
             path: vec![],
             at: 0,
+            end: range.end,
         };
+        if index > 0 {
+            c.at = run.blocks[block].path_into(index - 1, &mut c.path);
+        }
         if advance(&mut c) {
             cursors.push(c);
         }
@@ -1749,6 +1784,23 @@ impl View {
     /// Every live folder in path order, with its path.
     pub fn each(&self, each: impl FnMut(Folder<'_>, &[u8])) {
         merged(&self.runs, each);
+    }
+
+    /// The live folder at `root` and every live folder beneath it, in path
+    /// order, with its path. Only that part of the runs is read.
+    pub fn each_within(&self, root: &Path, mut each: impl FnMut(Folder<'_>, &Path)) {
+        // As held: no trailing separator, no `.` and no doubled separators.
+        let plain: PathBuf = root.components().collect();
+        let runs = &self.runs;
+        walk_within(runs, true, Some(bytes(&plain)), |r, block, index, path| {
+            each(
+                Folder {
+                    block: &runs[r].blocks[block],
+                    index,
+                },
+                path_ref(path),
+            )
+        });
     }
 }
 

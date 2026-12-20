@@ -796,6 +796,17 @@ impl Snapshot {
         }
     }
 
+    /// The folder at `root` and every folder beneath it that can be
+    /// searched, location by location in path order, each with its path.
+    /// Only that part of the index is read, so a small folder of a large
+    /// index is quick. Nothing is visited when nothing at or beneath `root`
+    /// is indexed.
+    pub fn each_within(&self, root: &Path, mut each: impl FnMut(Folder<'_>, &Path)) {
+        for view in &self.views {
+            view.each_within(root, &mut each);
+        }
+    }
+
     /// The folder at `path`.
     pub fn find(&self, path: &Path) -> Option<Folder<'_>> {
         self.views.iter().find_map(|v| v.find(path))

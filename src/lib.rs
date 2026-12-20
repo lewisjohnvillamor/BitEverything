@@ -5,6 +5,7 @@ pub mod map;
 pub mod mft;
 pub mod ntfs;
 pub mod regex;
+pub mod report;
 pub mod search;
 pub mod share;
 pub mod store;
