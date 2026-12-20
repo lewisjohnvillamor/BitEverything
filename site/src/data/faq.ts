@@ -14,7 +14,7 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Which operating systems does it run on?",
-    a: "Windows 10 and 11 (installer or portable ZIP) and Linux on x64 and ARM64 (AppImage, .deb, .rpm or tarball). macOS on Apple silicon and Intel is a preview, not yet notarized by Apple. A Microsoft Store version is coming soon.",
+    a: "Windows 10 and 11 (installer or portable ZIP) and Linux on x64 and ARM64 (AppImage, .deb, .rpm or tarball). macOS on Apple silicon and Intel is a preview, not yet notarized by Apple. Windows users can also get it from the Microsoft Store.",
   },
   {
     q: "How does it index a whole drive so fast?",

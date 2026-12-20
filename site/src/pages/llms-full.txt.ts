@@ -37,7 +37,7 @@ export const GET: APIRoute = () => {
     bullets([
       `Publisher: ${PUBLISHER}`,
       "License: MIT (the app and the bite command-line tool)",
-      "Platforms: Windows 10 and 11, x64 (installer .exe, portable .zip; Microsoft Store version coming soon). Linux, x64 and ARM64 (AppImage, .deb for Ubuntu 20.04+ and Debian 11+, .rpm tested on Fedora, .tar.gz; glibc 2.30 or later, OpenGL, X11 or Wayland). macOS preview, Apple silicon and Intel (.dmg; not yet notarized by Apple, so the first open needs System Settings > Privacy & Security > Open Anyway)",
+      "Platforms: Windows 10 and 11, x64 (installer .exe, portable .zip; or the Microsoft Store: https://apps.microsoft.com/detail/9PL00NB221S7). Linux, x64 and ARM64 (AppImage, .deb for Ubuntu 20.04+ and Debian 11+, .rpm tested on Fedora, .tar.gz; glibc 2.30 or later, OpenGL, X11 or Wayland). macOS preview, Apple silicon and Intel (.dmg; not yet notarized by Apple, so the first open needs System Settings > Privacy & Security > Open Anyway)",
       DOWNLOADS_FROM_RELEASE
         ? `Downloads (direct links to the latest release): ${[...WINDOWS, ...LINUX, ...MAC].flatMap((r) => r.files.map((f) => fileUrl(f.stable))).join(", ")}`
         : `Downloads: no GitHub release yet; builds for every platform are artifacts of the Desktop builds workflow (GitHub sign-in needed): ${DOWNLOAD_URL}`,

@@ -1,0 +1,12 @@
+---
+// Microsoft's own "Get it from Microsoft" badge, unmodified and served from
+// this site (the CSP allows only same-origin images). Dark art on the light
+// theme, light art on the dark theme. 48px tall, so it is a full tap target.
+import { STORE_URL } from "@/config";
+interface Props { class?: string }
+const { class: cls = "" } = Astro.props;
+---
+<a href={STORE_URL} class={`inline-flex shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 ${cls}`} aria-label="Get BitEverything from the Microsoft Store">
+  <img src="/badges/microsoft-store-dark.svg" alt="" width="176" height="48" class="h-12 w-auto dark:hidden" loading="lazy" decoding="async" />
+  <img src="/badges/microsoft-store-light.svg" alt="" width="176" height="48" class="hidden h-12 w-auto dark:block" loading="lazy" decoding="async" />
+</a>

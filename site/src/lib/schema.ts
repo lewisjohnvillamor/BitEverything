@@ -2,6 +2,7 @@ import {
   APP_VERSION,
   CURRENCY,
   GITHUB_URL,
+  STORE_PAGE_URL,
   PUBLISHER,
   DOWNLOAD_URL,
   SITE_NAME,
@@ -61,6 +62,7 @@ export function freeApp(screenshots: string[] = []): JsonLd {
     publisher: { "@id": ORG_ID },
     author: { "@id": ORG_ID },
     codeRepository: GITHUB_URL,
+    sameAs: [STORE_PAGE_URL],
     ...(screenshots.length ? { screenshot: screenshots } : {}),
     offers: {
       "@type": "Offer",

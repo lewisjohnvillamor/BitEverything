@@ -36,6 +36,11 @@ export const PUBLISHER = "Lewis Software Solutions";
 export const GITHUB_URL = "https://github.com/lewisjohnvillamor/BitEverything";
 export const RELEASES_URL = `${GITHUB_URL}/releases/latest`;
 /** The Desktop builds workflow, whose run artifacts hold the builds until a release is published. */
+// The Microsoft Store listing. "mode=direct" opens the Store app on Windows
+// and the web listing elsewhere.
+export const STORE_ID = "9PL00NB221S7";
+export const STORE_PAGE_URL = `https://apps.microsoft.com/detail/${STORE_ID}`;
+export const STORE_URL = `https://apps.microsoft.com/detail/${STORE_ID.toLowerCase()}?mode=direct`;
 export const BUILDS_URL = `${GITHUB_URL}/actions/workflows/desktop.yml`;
 
 /**

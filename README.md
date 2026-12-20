@@ -4,6 +4,8 @@ Find any file on your computer by the part of its name you remember. Results app
 
 BitEverything runs on Windows 10 and 11 and on Linux (x64 and ARM64). macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple.
 
+<a href="https://apps.microsoft.com/detail/9pl00nb221s7?mode=direct"><img src="site/public/badges/microsoft-store-dark.svg" width="176" alt="Get it from Microsoft"></a>
+
 ![BitEverything on Windows: results for "invoice" as you type](docs/screenshots/hero.png)
 
 [Watch the tour (47 seconds)](marketing/video/tour-1080.mp4) · [Download](#download) · [Head-to-head with Everything](docs/headtohead.md) · [Privacy](docs/privacy.md) · [MIT license](LICENSE)
@@ -17,7 +19,7 @@ No release has been published on GitHub yet, so [Releases](https://github.com/le
 | Platform | Package | How to run |
 | --- | --- | --- |
 | Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
-| Windows, Microsoft Store | Store package | Coming soon. |
+| Windows, [Microsoft Store](https://apps.microsoft.com/detail/9PL00NB221S7) | Store package | Install from the Store. Signed by Microsoft and updated by the Store; runs without administrator rights, so the first index reads folders rather than the NTFS file table. |
 | Linux (x64 and ARM64) | AppImage, Debian package, RPM package or tarball | Any distribution: `chmod +x` the `.AppImage` and run it. Ubuntu 20.04+ and Debian 11+: `sudo apt install ./BitEverything-<version>-amd64.deb` (`arm64` on ARM). Fedora and openSUSE: `sudo dnf install ./BitEverything-<version>-x86_64.rpm` or `sudo zypper install ./BitEverything-<version>-x86_64.rpm` (`aarch64` on ARM). Or extract the tarball and run `bin/biteverything`. |
 | macOS (Apple silicon and Intel), preview | Disk image (`.dmg`) | Open the disk image and move BitEverything to Applications. See the first-open steps below. |
 

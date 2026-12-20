@@ -1,4 +1,5 @@
 ---
+import StoreBadge from "@/components/StoreBadge.astro";
 import Base from "@/layouts/Base.astro";
 import Faq from "@/components/Faq.astro";
 import QueryTabs from "@/components/QueryTabs.astro";
@@ -73,6 +74,10 @@ const perf = [
     <div class="mt-8 flex flex-col gap-3 sm:flex-row">
       <a href="/download/" class="btn-primary" data-os-cta>Download for Windows</a>
       <a href="/docs/search/" class="btn-quiet">Read the search syntax</a>
+    </div>
+    <div class="mt-4 flex items-center gap-3">
+      <StoreBadge />
+      <span class="text-sm text-muted-foreground">Signed by Microsoft, updates itself.</span>
     </div>
     <p class="mt-6 max-w-[38rem] text-sm text-muted-foreground">
       <span class="block font-medium text-foreground">Free and open source (MIT), version {APP_VERSION}.</span>
@@ -183,6 +188,7 @@ const perf = [
       </div>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
         <a href="/download/" class="btn-primary shrink-0 whitespace-nowrap" data-os-cta>Download for Windows</a>
+        <StoreBadge />
         <nav aria-label="Downloads by system" class="flex flex-wrap gap-x-5">
           <a href="/download/#windows" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Windows</a>
           <a href="/download/#linux" class="link inline-flex min-h-11 min-w-11 items-center justify-center">Linux</a>
