@@ -184,8 +184,9 @@ impl App {
         let (prefs, unread) = preferences::Preferences::load();
         // An entry written by an older version starts without --background,
         // so bring it up to date.
+        // In Flatpak the desktop's background portal keeps the entry.
         #[cfg(unix)]
-        if prefs.startup {
+        if prefs.startup && biteverything::share::flatpak().is_none() {
             let _ = preferences::startup(true);
         }
         prefs.apply_theme(ctx);
@@ -1031,7 +1032,13 @@ impl eframe::App for App {
             {
                 std::thread::spawn(move || child.wait());
             } else {
-                self.notify("Install dragon-drop for drag support")
+                // The Flatpak sandbox cannot run a dragon-drop installed on
+                // the computer.
+                self.notify(if biteverything::share::flatpak().is_some() {
+                    "Drag is not available in the Flatpak version"
+                } else {
+                    "Install dragon-drop for drag support"
+                })
             }
         }
     }
@@ -1053,9 +1060,11 @@ fn main() -> eframe::Result {
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),
     );
     let viewport = ViewportBuilder::default();
-    // Wayland matches the window to packaging/biteverything.desktop by this.
+    // Wayland matches the window to packaging/biteverything.desktop by
+    // this, or in Flatpak to the desktop file named after the app id.
     #[cfg(target_os = "linux")]
-    let viewport = viewport.with_app_id("biteverything");
+    let viewport = viewport
+        .with_app_id(biteverything::share::flatpak().unwrap_or_else(|| "biteverything".into()));
     let options = eframe::NativeOptions {
         viewport: viewport
             .with_icon(icon.clone())

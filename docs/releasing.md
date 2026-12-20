@@ -55,6 +55,10 @@ https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/<sta
 
 For example, `https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/BitEverything-windows-x64-setup.exe`. Drafts and pre-releases are skipped, so these links work only once a release is published.
 
+## Flatpak
+
+A version tag also runs the Flatpak workflow, which builds the Flathub manifest from the tag and keeps `.flatpak` bundles as workflow artifacts. They are not attached to the release. Flathub builds its own copy once the app is listed there; see [flatpak.md](flatpak.md).
+
 ## Signing
 
 Windows files are not code-signed yet. Mac files are signed and notarized only when the Apple secrets exist; the release workflow passes them to the build. See [signing.md](signing.md).

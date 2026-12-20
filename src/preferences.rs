@@ -175,6 +175,12 @@ impl Shortcut {
     }
 }
 pub fn startup(enabled: bool) -> io::Result<()> {
+    // A Flatpak app cannot write the desktop's autostart folder, so it asks
+    // the background portal, which writes the entry for it.
+    #[cfg(target_os = "linux")]
+    if biteverything::share::flatpak().is_some() {
+        return background(enabled);
+    }
     let base = directories::BaseDirs::new().ok_or(io::ErrorKind::NotFound)?;
     let exe = std::env::current_exe()?;
     let path = exe.to_str().ok_or(io::ErrorKind::InvalidData)?;
@@ -236,5 +242,56 @@ pub fn startup(enabled: bool) -> io::Result<()> {
         fs::remove_file(file)
     } else {
         Ok(())
+    }
+}
+
+/// Ask the desktop's background portal to start the app at sign-in, or to
+/// stop doing so, and wait for its answer. The desktop may ask the person
+/// first, so this waits until they choose, as the folder picker does.
+#[cfg(target_os = "linux")]
+fn background(enabled: bool) -> io::Result<()> {
+    use ashpd::desktop::background::Background;
+    let answer = pollster::block_on(async {
+        Background::request()
+            .reason("Keep the search index up to date from sign-in")
+            .auto_start(enabled)
+            .command(["biteverything", "--background"])
+            .dbus_activatable(false)
+            .send()
+            .await?
+            .response()
+    });
+    match answer {
+        Ok(answer) => granted(enabled, answer.auto_start()),
+        Err(ashpd::Error::Response(_)) => Err(io::Error::other(
+            "Launch at sign-in was not allowed. You can allow it for BitEverything in your desktop's app settings.",
+        )),
+        Err(_) => Err(io::Error::other(
+            "The desktop's background portal did not answer. Start BitEverything from your desktop's startup settings instead.",
+        )),
+    }
+}
+
+/// Whether the portal's answer does what was asked.
+#[cfg(target_os = "linux")]
+fn granted(enabled: bool, auto_start: bool) -> io::Result<()> {
+    if enabled && !auto_start {
+        Err(io::Error::other(
+            "Launch at sign-in was not allowed. You can allow it for BitEverything in your desktop's app settings.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod portal_tests {
+    #[test]
+    fn only_a_granted_start_counts_as_on() {
+        assert!(super::granted(true, true).is_ok());
+        assert!(super::granted(true, false).is_err());
+        assert!(super::granted(false, false).is_ok());
+        // Turning it off cannot fail by the portal keeping it on.
+        assert!(super::granted(false, true).is_ok());
     }
 }

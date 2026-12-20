@@ -69,7 +69,7 @@ Effort key: XS is under 1 hour, S is about half a day to 1 day, M is 2 to 3 days
 | O6 | `getattrlistbulk` reader; packages (.app etc.) as single items; /Applications default | Benchmark needs a Mac | M each |
 | O7 | SMAppService login item | Mac + objc decision | M |
 | O8 | Native drag on Linux: XDND over x11rb (M) and Wayland (L, winit doesn't expose it); GlobalShortcuts portal; StatusNotifierItem tray | Real GNOME/KDE sessions to verify; scope decision | M–L |
-| O9 | Channels: AUR/COPR/PPA/OBS listings. Flatpak skipped (sandbox fits a whole-disk indexer poorly). | Accounts and maintenance commitment from the owner | - |
+| O9 | Channels: AUR/COPR/PPA/OBS listings. Flatpak: manifest, CI and the Flathub steps are ready in [flatpak.md](flatpak.md); submitting is the owner's step. | Accounts and maintenance commitment from the owner | - |
 | O10 | Whether to ship an optional sysctl.d file raising `max_user_watches` from the .deb | Owner decision: it changes system settings | XS |
 
 ---

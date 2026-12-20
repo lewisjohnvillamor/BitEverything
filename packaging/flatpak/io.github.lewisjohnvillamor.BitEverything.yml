@@ -1,0 +1,73 @@
+# Flatpak manifest for Flathub. Build and permissions: docs/flatpak.md.
+app-id: io.github.lewisjohnvillamor.BitEverything
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: biteverything
+finish-args:
+  # The window: Wayland, or X11 where Wayland is missing, drawn with the GPU.
+  # X11 shared memory needs the host's IPC namespace.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # A file name search reads every folder it indexes, so it needs to see the
+  # computer's files: home, other disks under /media, /run/media and /mnt,
+  # and /opt and /srv. Read-only, since the app never changes a file. Its
+  # own settings and index stay in ~/.var/app/<app id>. host also includes
+  # host-os and host-etc, so the computer's /usr and /etc are visible
+  # read-only under /run/host, but the app does not index them: choosing "/"
+  # adds the computer's own folders and skips /run/host, whose paths would
+  # not match the computer's.
+  - --filesystem=host:ro
+  # Show in folder asks the file manager to select the item.
+  - --talk-name=org.freedesktop.FileManager1
+  # No --share=network: the app makes no internet connections. The command
+  # line and other local programs reach the index through a socket in
+  # $XDG_RUNTIME_DIR/app/<app id>, which Flatpak shares with the computer.
+  # Opening files, the folder dialog and starting at sign-in use portals,
+  # which need no permission here.
+modules:
+  - name: biteverything
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/biteverything/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline build --release --locked --bins
+      - install -Dm755 target/release/biteverything -t ${FLATPAK_DEST}/bin
+      - install -Dm755 target/release/bite -t ${FLATPAK_DEST}/bin
+      # The desktop entry, icon and metainfo take the app id as their name.
+      - install -Dm644 packaging/biteverything.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - desktop-file-edit --set-icon=${FLATPAK_ID} --set-key=StartupWMClass --set-value=${FLATPAK_ID}
+        ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 assets/icon.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - for size in 48 64 128 256 512; do mkdir -p ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps;
+        rsvg-convert -w ${size} -h ${size} assets/icon.svg -o ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps/${FLATPAK_ID}.png;
+        done
+      - install -Dm644 packaging/linux/${FLATPAK_ID}.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
+      - sed -i "s|<launchable type=\"desktop-id\">biteverything.desktop<|<launchable type=\"desktop-id\">${FLATPAK_ID}.desktop<|"
+        ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1); for page in biteverything bite; do
+        mkdir -p ${FLATPAK_DEST}/share/man/man1; sed "s/@VERSION@/${version}/" packaging/linux/${page}.1 >${FLATPAK_DEST}/share/man/man1/${page}.1;
+        done
+      - install -Dm644 LICENSE -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
+      - install -Dm644 assets/Inter-OFL.txt -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
+    sources:
+      # source-start: CI swaps this block for the checked-out folder.
+      - type: git
+        url: https://github.com/lewisjohnvillamor/BitEverything.git
+        tag: v1.0.1
+        # Add the tag's full commit once the tag exists, as Flathub asks:
+        # git rev-parse v1.0.1^{commit}
+        x-checker-data:
+          type: git
+          tag-pattern: ^v([\d.]+)$
+      # source-end
+      # Every crate in Cargo.lock, so the build needs no network. Regenerate
+      # with flatpak-cargo-generator.py whenever Cargo.lock changes.
+      - cargo-sources.json

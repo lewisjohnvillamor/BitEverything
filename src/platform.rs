@@ -95,6 +95,238 @@ pub fn drives() -> Vec<PathBuf> {
     }
 }
 
+/// Folders that belong to a Flatpak sandbox itself rather than to the
+/// computer: the runtime, the app, the sandbox's own `/etc` and the
+/// kernel's views of processes and devices. With `host` the computer's
+/// `/usr` and `/etc` are visible at `/run/host`, which "/" skips, since
+/// paths there do not match the computer's.
+#[cfg(target_os = "linux")]
+const SANDBOX: [&str; 13] = [
+    "/app",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/.flatpak-info",
+];
+
+/// Why `path` cannot be a location, when the app runs in Flatpak and the
+/// folder is the sandbox's own.
+pub fn sandbox_only(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if biteverything::share::flatpak().is_some() && in_sandbox(path) {
+        return Some(
+            "This folder belongs to the Flatpak sandbox, not your computer. Choose another folder."
+                .into(),
+        );
+    }
+    let _ = path;
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn in_sandbox(path: &Path) -> bool {
+    SANDBOX.iter().any(|own| path.starts_with(own))
+}
+
+/// The locations that stand for `/` when the app runs in Flatpak. The
+/// sandbox's `/` holds the runtime and the app, so the whole computer is
+/// the computer's folders shown inside it, such as `/home`, `/mnt`,
+/// `/media` and `/run/media`.
+pub fn whole_computer(path: &Path) -> Option<Vec<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    if path == Path::new("/") && biteverything::share::flatpak().is_some() {
+        return Some(computer_folders(path));
+    }
+    let _ = path;
+    None
+}
+
+/// The computer's folders under `root`, a sandbox's `/` or one built for a
+/// test.
+#[cfg(target_os = "linux")]
+fn computer_folders(root: &Path) -> Vec<PathBuf> {
+    // The sandbox's own, by name. `/run` and `/var` are the sandbox's too,
+    // apart from removable disks under /run/media. A home in /var/home,
+    // as on Fedora Silverblue, comes in through the /home link.
+    let own = |name: &std::ffi::OsStr| {
+        SANDBOX
+            .iter()
+            .any(|p| Path::new(p).file_name() == Some(name))
+            || ["run", "var", "tmp"].iter().any(|n| name == *n)
+    };
+    let mut found: Vec<PathBuf> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|item| !own(&item.file_name()))
+        .map(|item| item.path())
+        .chain([root.join("run/media")])
+        // Folders this user can list, under the spelling they are known by.
+        .filter(|path| fs::read_dir(path).is_ok())
+        .map(|path| biteverything::index::real(&path))
+        .collect();
+    found.sort();
+    found.dedup();
+    // Each folder once, not again inside another.
+    let all = found.clone();
+    found.retain(|p| !all.iter().any(|other| other != p && p.starts_with(other)));
+    found
+}
+
+/// The computer's own path for a folder the desktop's folder dialog lent
+/// the sandbox through the document portal, such as
+/// `/run/user/1000/doc/1a2b3c4d/Projects`. Other paths are returned as they
+/// are, as is this one when the portal cannot say.
+#[cfg(target_os = "linux")]
+pub fn lent(path: PathBuf) -> PathBuf {
+    if biteverything::share::flatpak().is_some()
+        && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+        && let Some((id, rest)) = document(&path, Path::new(&runtime))
+    {
+        let mut ask = Command::new("gdbus");
+        ask.args([
+            "call",
+            "--session",
+            "--timeout",
+            "5",
+            "--dest",
+            "org.freedesktop.portal.Documents",
+            "--object-path",
+            "/org/freedesktop/portal/documents",
+            "--method",
+            "org.freedesktop.portal.Documents.GetHostPaths",
+        ]);
+        ask.arg(format!("['{id}']"));
+        if let Ok(out) = ask.stderr(std::process::Stdio::null()).output()
+            && out.status.success()
+            && let Some(host) = bytestring(&String::from_utf8_lossy(&out.stdout))
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let host = PathBuf::from(std::ffi::OsString::from_vec(host));
+            if host.is_absolute() {
+                return host.join(rest);
+            }
+        }
+    }
+    path
+}
+
+/// The document id in a document portal path below `runtime`, and the part
+/// of the path below the lent item.
+#[cfg(target_os = "linux")]
+fn document(path: &Path, runtime: &Path) -> Option<(String, PathBuf)> {
+    let mut parts = path.strip_prefix(runtime.join("doc")).ok()?.components();
+    let id = parts.next()?.as_os_str().to_str()?.to_owned();
+    // The lent item itself, named as on the computer.
+    parts.next()?;
+    let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    plain.then(|| (id, parts.as_path().to_owned()))
+}
+
+/// The first byte string in what gdbus prints, such as
+/// `({'1a2b3c4d': b'/home/a/Projects'},)`. GLib escapes quotes, the
+/// backslash and every byte outside printable ASCII, or lists the bytes
+/// when the string holds no final NUL.
+#[cfg(target_os = "linux")]
+fn bytestring(text: &str) -> Option<Vec<u8>> {
+    let value = text.split_once(": ")?.1.trim_start();
+    if let Some(list) = value.strip_prefix('[') {
+        let mut bytes = vec![];
+        for item in list.split(']').next()?.split(',') {
+            let item = item.trim().trim_start_matches("byte").trim();
+            bytes.push(u8::from_str_radix(item.strip_prefix("0x")?, 16).ok()?);
+        }
+        if bytes.last() == Some(&0) {
+            bytes.pop();
+        }
+        return Some(bytes);
+    }
+    let mut chars = value.strip_prefix('b')?.chars();
+    let quote = chars.next().filter(|q| *q == '\'' || *q == '"')?;
+    let mut bytes = vec![];
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return Some(bytes);
+        }
+        if c != '\\' {
+            let mut utf8 = [0; 4];
+            bytes.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            continue;
+        }
+        let escaped = chars.next()?;
+        bytes.push(match escaped {
+            'b' => 8,
+            'f' => 12,
+            'n' => b'\n',
+            'r' => b'\r',
+            't' => b'\t',
+            'v' => 11,
+            '0'..='7' => {
+                let mut n = escaped.to_digit(8)?;
+                for _ in 0..2 {
+                    let rest = chars.as_str();
+                    match rest.chars().next().and_then(|d| d.to_digit(8)) {
+                        Some(d) => {
+                            n = n * 8 + d;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                u8::try_from(n).ok()?
+            }
+            other if other.is_ascii() => other as u8,
+            _ => return None,
+        });
+    }
+    None
+}
+
+/// Settings as the sandbox can use them: in Flatpak a saved `/` becomes
+/// the computer's folders and the sandbox's own folders are left out, so
+/// a settings file from anywhere never indexes `/usr`, `/app` or `/proc`.
+fn fitted(settings: Settings) -> Settings {
+    #[cfg(target_os = "linux")]
+    if biteverything::share::flatpak().is_some() {
+        return Settings {
+            roots: fit(settings.roots, Path::new("/")),
+            ..settings
+        };
+    }
+    settings
+}
+
+/// `roots` with `root`, the sandbox's `/`, swapped for the computer's
+/// folders under it, and without the sandbox's own folders.
+#[cfg(target_os = "linux")]
+fn fit(roots: Vec<PathBuf>, root: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = vec![];
+    for path in roots {
+        let found = if path == root {
+            computer_folders(root)
+        } else if in_sandbox(&Path::new("/").join(path.strip_prefix(root).unwrap_or(&path))) {
+            vec![]
+        } else {
+            vec![path]
+        };
+        for path in found {
+            if !all.iter().any(|p| path.starts_with(p)) {
+                all.retain(|p| !p.starts_with(&path));
+                all.push(path);
+            }
+        }
+    }
+    all
+}
+
 pub fn load() -> (Settings, Option<String>) {
     let default = Settings {
         roots: home().into_iter().collect(),
@@ -104,7 +336,7 @@ pub fn load() -> (Settings, Option<String>) {
     let default = default.spelled();
     match config().and_then(fs::read) {
         Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(s) => (s.spelled(), None),
+            Ok(s) => (fitted(s.spelled()), None),
             Err(_) => (
                 Settings {
                     roots: vec![],
@@ -418,6 +650,131 @@ mod tests {
             file_uri(Path::new("/tmp/[a],'b'")),
             "file:///tmp/%5Ba%5D%2C%27b%27"
         );
+    }
+
+    #[test]
+    fn the_sandbox_keeps_its_own_folders_out() {
+        for own in [
+            "/app",
+            "/usr",
+            "/usr/share",
+            "/proc/1",
+            "/etc",
+            "/.flatpak-info",
+        ] {
+            assert!(in_sandbox(Path::new(own)), "{own}");
+        }
+        for host in [
+            "/home/a",
+            "/media/a/disk",
+            "/run/media/a",
+            "/mnt",
+            "/run/host/usr",
+            "/var/home/a",
+            "/usrlocal",
+        ] {
+            assert!(!in_sandbox(Path::new(host)), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_whole_computer_is_its_folders_in_the_sandbox() {
+        let root = std::env::temp_dir().join(format!("bit-sandbox-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [
+            "app/bin",
+            "usr/lib",
+            "proc/1",
+            "sys",
+            "dev",
+            "etc",
+            "run/host/usr",
+            "run/media/a/disk",
+            "var/home/a",
+            "tmp",
+            "mnt",
+            "media",
+            "opt",
+            "srv",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        // A home that lives in /var/home, as on Fedora Silverblue.
+        std::os::unix::fs::symlink("var/home", root.join("home")).unwrap();
+        fs::write(root.join(".flatpak-info"), "[Application]\n").unwrap();
+        let root = biteverything::index::real(&root);
+        let found = computer_folders(&root);
+        let mut want: Vec<PathBuf> = ["media", "mnt", "opt", "run/media", "srv", "var/home"]
+            .iter()
+            .map(|p| root.join(p))
+            .collect();
+        want.sort();
+        assert_eq!(found, want);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saved_locations_fit_the_sandbox() {
+        let root = std::env::temp_dir().join(format!("bit-fit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["usr/lib", "proc/1", "home/a/Music", "mnt/disk", "media"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = biteverything::index::real(&root);
+        // A saved "/" becomes the computer's folders; the sandbox's own go.
+        let roots = vec![
+            root.join("usr/lib"),
+            root.join("home/a/Music"),
+            root.clone(),
+            root.join("proc"),
+        ];
+        assert_eq!(
+            fit(roots, &root),
+            vec![root.join("home"), root.join("media"), root.join("mnt")]
+        );
+        // Anything else stays as it was saved.
+        let roots = vec![root.join("home/a"), root.join("mnt/disk")];
+        assert_eq!(fit(roots.clone(), &root), roots);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_lent_folder_is_traced_back_to_the_computer() {
+        let runtime = Path::new("/run/user/1000");
+        assert_eq!(
+            document(Path::new("/run/user/1000/doc/1a2b3c4d/Projects"), runtime),
+            Some(("1a2b3c4d".into(), PathBuf::new()))
+        );
+        assert_eq!(
+            document(
+                Path::new("/run/user/1000/doc/1a2b3c4d/Projects/2026"),
+                runtime
+            ),
+            Some(("1a2b3c4d".into(), PathBuf::from("2026")))
+        );
+        assert_eq!(
+            document(Path::new("/run/user/1000/doc/1a2b3c4d"), runtime),
+            None
+        );
+        assert_eq!(document(Path::new("/home/a/Projects"), runtime), None);
+        assert_eq!(
+            document(Path::new("/run/user/1000/doc/a'b/x"), runtime),
+            None
+        );
+        assert_eq!(
+            bytestring("({'1a2b3c4d': b'/home/a/Projects'},)\n"),
+            Some(b"/home/a/Projects".to_vec())
+        );
+        assert_eq!(
+            bytestring(r#"({'x': b"/home/a/it's \303\251t\303\251 \\ \"q\""},)"#),
+            Some("/home/a/it's été \\ \"q\"".as_bytes().to_vec())
+        );
+        assert_eq!(
+            bytestring("({'x': [byte 0x2f, 0x61, 0xff]},)"),
+            Some(vec![b'/', b'a', 0xff])
+        );
+        assert_eq!(bytestring("(@a{say} {},)"), None);
+        assert_eq!(bytestring("({'x': b'/unterminated},)"), None);
     }
 
     #[test]

@@ -12,3 +12,10 @@ __pycache__/
 
 # Store package downloaded for verification (marketing/store-submission)
 /marketing/store-submission/package/
+
+# Flatpak builds (docs/flatpak.md)
+/flatpak-build/
+/flatpak-repo/
+/.flatpak-builder/
+/packaging/flatpak/ci.yml
+/flatpak-lint-exceptions.json

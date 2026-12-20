@@ -13,7 +13,7 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
     use std::{os::unix::ffi::OsStrExt, process::Command};
     let start = Instant::now();
     if let Some(path) = rfd::FileDialog::new().pick_folder() {
-        return Ok(Some(path));
+        return Ok(Some(platform::lent(path)));
     }
     // A dialog that was shown and then cancelled.
     if start.elapsed() > Duration::from_millis(700) {
@@ -75,6 +75,22 @@ impl App {
             return false;
         }
         let path = biteverything::index::real(&path);
+        if let Some(problem) = platform::sandbox_only(&path) {
+            self.error = problem;
+            return false;
+        }
+        // In Flatpak, "/" is the sandbox's, so it adds the computer's
+        // folders that the sandbox shows.
+        if !exclude && let Some(all) = platform::whole_computer(&path) {
+            let mut added = false;
+            for folder in all {
+                added |= self.add(folder, false);
+            }
+            if added {
+                self.error.clear();
+            }
+            return added;
+        }
         if !exclude && self.draft.excluded.iter().any(|p| path.starts_with(p)) {
             self.error = "Remove the matching exclusion before adding this location.".into();
             return false;

@@ -27,6 +27,24 @@
       connections. The Linux build is in testing.
     </p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/lewisjohnvillamor/BitEverything/main/docs/screenshots/search-light.png</image>
+      <caption>Results appear as you type</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/lewisjohnvillamor/BitEverything/main/docs/screenshots/filters-dark.png</image>
+      <caption>Filters such as ext:pdf narrow the results</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/lewisjohnvillamor/BitEverything/main/docs/screenshots/settings-light.png</image>
+      <caption>Settings for startup, the shortcut and the index</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#8fd0ff</color>
+    <color type="primary" scheme_preference="dark">#0b3a8c</color>
+  </branding>
   <launchable type="desktop-id">biteverything.desktop</launchable>
   <provides>
     <binary>biteverything</binary>
