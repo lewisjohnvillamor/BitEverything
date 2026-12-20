@@ -65,7 +65,9 @@ jobs:
           chown -R builder /tmp/aur
           cd /tmp/aur/biteverything
           su builder -c 'makepkg --syncdeps --noconfirm'
-          namcap ./*.pkg.tar.zst | tee namcap.txt
+          # The -debug package only links into the main one, which namcap,
+          # checking it alone, reports as broken links.
+          namcap $(ls ./*.pkg.tar.zst | grep -v -- '-debug-') | tee namcap.txt
           if grep -q ' E: ' namcap.txt; then exit 1; fi
           pacman -U --noconfirm ./biteverything-[0-9]*.pkg.tar.zst
           mkdir -p /root/docs && touch /root/docs/hello-report.txt
@@ -123,7 +125,9 @@ jobs:
           su builder -c "bash packaging/aur/update.sh $VERSION $(sum "BitEverything-$VERSION-linux-amd64.tar.gz") $(sum "BitEverything-$VERSION-linux-arm64.tar.gz") SKIP /tmp/aur"
           cd /tmp/aur/biteverything-bin
           su builder -c 'makepkg --syncdeps --noconfirm'
-          namcap ./*.pkg.tar.zst | tee namcap.txt
+          # The -debug package only links into the main one, which namcap,
+          # checking it alone, reports as broken links.
+          namcap $(ls ./*.pkg.tar.zst | grep -v -- '-debug-') | tee namcap.txt
           if grep -q ' E: ' namcap.txt; then exit 1; fi
           pacman -U --noconfirm ./*.pkg.tar.zst
           mkdir -p /root/docs && touch /root/docs/hello-report.txt
