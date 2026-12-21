@@ -284,14 +284,16 @@ pub(crate) struct Paths<'a> {
 }
 
 impl Paths<'_> {
-    /// The next path, into `into`, which holds the one before.
-    pub(crate) fn next_into(&mut self, into: &mut Vec<u8>) {
+    /// The next path, into `into`, which holds the one before, and how much
+    /// of it the two share.
+    pub(crate) fn next_into(&mut self, into: &mut Vec<u8>) -> usize {
         let paths = &self.block.paths;
         let shared = take(paths, &mut self.at);
         let len = take(paths, &mut self.at);
         into.truncate(shared);
         into.extend_from_slice(&paths[self.at..self.at + len]);
         self.at += len;
+        shared
     }
 }
 
@@ -805,6 +807,11 @@ impl Run {
 
     pub(crate) fn dead(&self, ordinal: usize) -> bool {
         dead_in(&self.dead, ordinal)
+    }
+
+    /// Whether any folder of these ordinals is marked dead.
+    pub(crate) fn any_dead(&self, ordinals: std::ops::Range<usize>) -> bool {
+        self.live < self.total() && ordinals.into_iter().any(|o| self.dead(o))
     }
 
     fn kill(&mut self, ordinal: usize) -> bool {

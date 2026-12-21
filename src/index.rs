@@ -56,7 +56,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [
+    pub(crate) const ALL: [Kind; 8] = [
         Kind::Other,
         Kind::Folder,
         Kind::Document,
@@ -67,6 +67,9 @@ impl Kind {
         Kind::Code,
     ];
 
+    // Searches for an extension trust the kind kept with an entry, also in a
+    // map file from an earlier launch: a change here needs a new
+    // `KEPT_VERSION` in folders.rs.
     pub fn of(name: &str) -> Self {
         match name.rsplit_once('.').map(|p| p.1).unwrap_or("") {
             "txt" | "pdf" | "md" | "rtf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx"

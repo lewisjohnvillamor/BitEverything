@@ -1,12 +1,15 @@
 use crate::{
-    folders::{Folder, order},
+    folders::{Block, Folder, Paths, order},
     index::{Entry, Kind, Snapshot},
 };
 use memchr::memmem::Finder;
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -381,8 +384,196 @@ pub struct Hit {
     // The snapshot's block and the entry there.
     dir: u32,
     entry: u32,
-    rank: u8,
-    key: u64,
+    // Where the sort puts it, lower first, as far as one number tells.
+    place: u64,
+}
+
+// The order a query asks for, over one snapshot.
+struct Order<'a> {
+    snapshot: &'a Snapshot,
+    sort: Sort,
+    descending: bool,
+}
+
+impl Order<'_> {
+    fn place(&self, block: &Block, e: &Entry, rank: u8) -> u64 {
+        let place = match self.sort {
+            // Newest first among names that match equally well.
+            Sort::Best => u64::from(rank) << 62 | (u64::from(u32::MAX) - e.modified() as u64),
+            Sort::Modified => e.modified() as u64,
+            Sort::Size => u64::from(e.kind() != Kind::Folder) << 63 | e.size(),
+            // The first eight bytes order names unless they are equal.
+            Sort::Name => {
+                let start = e.start as usize;
+                let name = &block.names.as_bytes()[start..start + e.len()];
+                match name.first_chunk::<8>() {
+                    Some(head) => u64::from_be_bytes(*head),
+                    None => {
+                        let mut head = [0; 8];
+                        head[..name.len()].copy_from_slice(name);
+                        u64::from_be_bytes(head)
+                    }
+                }
+            }
+            Sort::Location => 0,
+        };
+        if self.descending { !place } else { place }
+    }
+
+    // Within a run, blocks and the folders in them are in path order and
+    // each folder's entries in name order, so position alone orders by
+    // location. Across runs the paths themselves are compared.
+    fn by_path(&self, a: &Hit, b: &Hit) -> Ordering {
+        let run = |h: &Hit| self.snapshot.shelves[h.dir as usize].run;
+        if run(a) == run(b) {
+            return (a.dir, a.entry).cmp(&(b.dir, b.entry));
+        }
+        let (ad, _) = self.snapshot.resolve(*a);
+        let (bd, _) = self.snapshot.resolve(*b);
+        order(
+            ad.path().as_os_str().as_encoded_bytes(),
+            bd.path().as_os_str().as_encoded_bytes(),
+        )
+    }
+
+    fn compare(&self, a: &Hit, b: &Hit) -> Ordering {
+        // Times and sizes are told whole by their place.
+        if a.place != b.place {
+            return a.place.cmp(&b.place);
+        }
+        let turned = |o: Ordering| if self.descending { o.reverse() } else { o };
+        if self.sort == Sort::Location {
+            let order = turned(self.by_path(a, b));
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        let (ad, ae) = self.snapshot.resolve(*a);
+        let (bd, be) = self.snapshot.resolve(*b);
+        let names = ad.folded(ae).cmp(bd.folded(be));
+        let names = if self.sort == Sort::Name {
+            turned(names)
+        } else {
+            names
+        };
+        names
+            .then_with(|| self.by_path(a, b))
+            .then_with(|| ad.name(ae).cmp(&bd.name(be)))
+    }
+}
+
+// The best hits of one share, and how good a hit has to be to matter.
+struct Page<'a> {
+    order: &'a Order<'a>,
+    limit: usize,
+    batch: usize,
+    hits: Vec<Hit>,
+    cutoff: Option<Hit>,
+    // The place some share holds `limit` hits at or before: one placed
+    // after it is on no page, whichever share finds it.
+    bar: &'a AtomicU64,
+}
+
+impl Page<'_> {
+    // Whether anything placed there can still be on the page.
+    fn wants(&self, place: u64) -> bool {
+        place <= self.bar.load(Relaxed)
+    }
+
+    fn offer(&mut self, hit: Hit) {
+        if !self.wants(hit.place)
+            || self
+                .cutoff
+                .as_ref()
+                .is_some_and(|end| self.order.compare(&hit, end) != Ordering::Less)
+        {
+            return;
+        }
+        self.hits.push(hit);
+        // A prefix of k results is sufficient. After every batch discard
+        // everything beyond the kth element. The cutoff can only improve,
+        // so later candidates behind it never need to enter the buffer.
+        if self.hits.len() == self.batch {
+            let (_, last, _) = self
+                .hits
+                .select_nth_unstable_by(self.limit - 1, |a, b| self.order.compare(a, b));
+            self.bar.fetch_min(last.place, Relaxed);
+            self.cutoff = Some(*last);
+            self.hits.truncate(self.limit);
+        }
+    }
+
+    fn trim(&mut self) {
+        trim(&mut self.hits, self.limit, self.order);
+    }
+}
+
+fn trim(hits: &mut Vec<Hit>, limit: usize, order: &Order<'_>) {
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit, |a, b| order.compare(a, b));
+        hits.truncate(limit);
+    }
+}
+
+// A block's folder paths in turn, folded, tested against each path term.
+// What a path shares with the one before is neither folded nor searched
+// again.
+struct Trail<'a> {
+    terms: &'a [Term],
+    path: Vec<u8>,
+    // The path folded, for as long as it is plain ASCII.
+    folded: Vec<u8>,
+    // Where the first match of each term in `folded` ends.
+    ends: Vec<Option<usize>>,
+}
+
+impl<'a> Trail<'a> {
+    fn new(terms: &'a [Term]) -> Self {
+        Self {
+            terms,
+            path: vec![],
+            folded: vec![],
+            ends: vec![None; terms.len()],
+        }
+    }
+
+    // Take the next path in, and whether every term agrees with it.
+    fn step(&mut self, walk: &mut Paths<'_>) -> bool {
+        let shared = walk.next_into(&mut self.path).min(self.folded.len());
+        self.folded.truncate(shared);
+        let rest = &self.path[shared..];
+        if !rest.is_ascii() {
+            self.folded.clear();
+            self.ends.fill(None);
+            let folded = crate::index::fold(&String::from_utf8_lossy(&self.path));
+            return self.terms.iter().all(|t| {
+                matches!(&t.field, Field::Path(f) if f.find(folded.as_bytes()).is_some() != t.negate)
+            });
+        }
+        self.folded.extend(rest.iter().map(u8::to_ascii_lowercase));
+        let mut all = true;
+        for (t, end) in self.terms.iter().zip(&mut self.ends) {
+            let Field::Path(f) = &t.field else {
+                continue;
+            };
+            let len = f.needle().len();
+            if end.is_none_or(|e| e > shared) {
+                // No match lies within what is shared alone.
+                let from = (shared + 1).saturating_sub(len.max(1));
+                *end = f.find(&self.folded[from..]).map(|at| from + at + len);
+            }
+            all &= end.is_some() != t.negate;
+        }
+        all
+    }
+}
+
+// Whether the name ends in a dot and one of these.
+fn extended(name: &[u8], extensions: &[String]) -> bool {
+    extensions.iter().any(|x| {
+        name.strip_suffix(x.as_bytes())
+            .is_some_and(|stem| stem.last() == Some(&b'.'))
+    })
 }
 
 #[derive(Default)]
@@ -504,9 +695,37 @@ impl Query {
         let (paths, mut terms): (Vec<_>, Vec<_>) = terms
             .into_iter()
             .partition(|t| matches!(t.field, Field::Path(_)));
-        // Scan the longest required literal across each contiguous block.
-        // Reuse each match position as we walk the entry offsets, then test
-        // any remaining terms only on the candidate names.
+        // Fields kept in the entry itself are told before a name is read.
+        terms.sort_by_key(|t| match t.field {
+            Field::Nothing | Field::Size(..) | Field::Date(..) => 0,
+            Field::Extension(..) => 1,
+            Field::Name(_) => 2,
+            _ => 3,
+        });
+        // The kinds a file with one of the wanted extensions can be: its
+        // kind comes from its extension alone.
+        let mut kinds = [true; Kind::ALL.len()];
+        for term in &mut terms {
+            if let Field::Extension(list) = &mut term.field {
+                // What follows the last dot has none in it.
+                list.retain(|x| !x.contains('.'));
+                if !term.negate {
+                    let mut these = [false; Kind::ALL.len()];
+                    for x in list {
+                        these[Kind::of(&format!(".{x}")) as usize] = true;
+                    }
+                    kinds.iter_mut().zip(these).for_each(|(k, t)| *k &= t);
+                }
+            }
+        }
+        if let Some(kind) = self.kind {
+            for (i, k) in kinds.iter_mut().enumerate() {
+                *k &= i == kind as usize;
+            }
+        }
+        // Scan a required literal across each contiguous block: the longest
+        // name term, or else the only extension asked for, dot and all. Any
+        // other terms are tested only on the candidate names.
         let primary = terms
             .iter()
             .enumerate()
@@ -515,83 +734,46 @@ impl Query {
                 _ => None,
             })
             .max_by_key(|(_, len)| *len);
-        let required = primary.map(|(i, _)| match terms.swap_remove(i).field {
-            Field::Name(f) => f,
-            _ => unreachable!(),
+        let extension = terms.iter().find_map(|t| match &t.field {
+            Field::Extension(list) if !t.negate && list.len() == 1 => {
+                Some(Finder::new(format!(".{}", list[0]).as_bytes()).into_owned())
+            }
+            _ => None,
         });
-        // Text a pattern's every match contains finds its candidates as a
-        // name term would; the pattern itself is checked on each.
-        let required = required.or_else(|| {
-            terms.iter().find_map(|t| match &t.field {
-                Field::Regex(r) if !t.negate && !r.literal().is_empty() => {
-                    // Folded as names are, accents and all shed.
-                    let literal = crate::index::fold(r.literal());
-                    Some(Finder::new(literal.as_bytes()).into_owned())
-                }
-                _ => None,
-            })
-        });
-        let key_of = |e: &Entry| -> u64 {
-            let time = |t: i64| (t as u64) ^ (1 << 63);
-            match self.sort {
-                Sort::Best => !time(e.modified()),
-                Sort::Modified => time(e.modified()),
-                Sort::Size => {
-                    u64::from(e.kind() != Kind::Folder) << 63 | e.size().min((1 << 63) - 1)
-                }
-                Sort::Name | Sort::Location => 0,
+        // Whether finding it at the start of a name is a better match.
+        let mut ranks = true;
+        let required = match (primary, extension) {
+            // A letter or two are in most names.
+            (Some((_, len)), Some(x)) if len < 3 && x.needle().len() > len => {
+                ranks = false;
+                Some(x)
             }
+            (Some((i, _)), _) => match terms.remove(i).field {
+                Field::Name(f) => Some(f),
+                _ => unreachable!(),
+            },
+            // Text a pattern's every match contains finds its candidates as a
+            // name term would; the pattern itself is checked on each.
+            (None, x) => terms
+                .iter()
+                .find_map(|t| match &t.field {
+                    Field::Regex(r) if !t.negate && !r.literal().is_empty() => {
+                        // Folded as names are, accents and all shed.
+                        let literal = crate::index::fold(r.literal());
+                        Some(Finder::new(literal.as_bytes()).into_owned())
+                    }
+                    _ => None,
+                })
+                .filter(|f| !f.needle().is_empty())
+                .or_else(|| {
+                    ranks = false;
+                    x
+                }),
         };
-        // Within a run, blocks and the folders in them are in path order and
-        // each folder's entries in name order, so position alone orders by
-        // location. Across runs the paths themselves are compared.
-        let by_path = |a: &Hit, b: &Hit| -> Ordering {
-            let (ra, rb) = (
-                snapshot.shelves[a.dir as usize].run,
-                snapshot.shelves[b.dir as usize].run,
-            );
-            if ra == rb {
-                return (a.dir, a.entry).cmp(&(b.dir, b.entry));
-            }
-            let (ad, _) = snapshot.resolve(*a);
-            let (bd, _) = snapshot.resolve(*b);
-            order(
-                ad.path().as_os_str().as_encoded_bytes(),
-                bd.path().as_os_str().as_encoded_bytes(),
-            )
-        };
-        let compare = |a: &Hit, b: &Hit| -> Ordering {
-            let quick = a.rank.cmp(&b.rank).then(a.key.cmp(&b.key));
-            let quick = if self.descending {
-                quick.reverse()
-            } else {
-                quick
-            };
-            if quick != Ordering::Equal {
-                return quick;
-            }
-            let (ad, ae) = snapshot.resolve(*a);
-            let (bd, be) = snapshot.resolve(*b);
-            let order = match self.sort {
-                Sort::Best => a
-                    .rank
-                    .cmp(&b.rank)
-                    .then_with(|| be.modified().cmp(&ae.modified())),
-                Sort::Name => ad.folded(ae).cmp(bd.folded(be)),
-                Sort::Location => by_path(a, b),
-                Sort::Modified => ae.modified().cmp(&be.modified()),
-                Sort::Size => (ae.kind() != Kind::Folder, ae.size())
-                    .cmp(&(be.kind() != Kind::Folder, be.size())),
-            };
-            let order = if self.descending {
-                order.reverse()
-            } else {
-                order
-            };
-            order
-                .then_with(|| ad.folded(ae).cmp(bd.folded(be)))
-                .then_with(|| by_path(a, b))
-                .then_with(|| ad.name(ae).cmp(&bd.name(be)))
+        let order = Order {
+            snapshot: &snapshot,
+            sort: self.sort,
+            descending: self.descending,
         };
         // Folders a scope or the caller's limits allow: a range of each run,
         // since everything beneath a folder directly follows it.
@@ -623,19 +805,24 @@ impl Query {
             .collect();
         let limit = self.limit;
         let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
-        // A prefix of k results is sufficient. After every batch discard
-        // everything beyond the kth element. The cutoff can only improve,
-        // so later candidates behind it never need to enter the buffer.
+        // Every entry of an allowed folder matches.
+        let every = required.is_none() && terms.is_empty() && kinds == [true; Kind::ALL.len()];
+        let bar = AtomicU64::new(u64::MAX);
         // The best k of all blocks are among the best k of each share of
         // them, so shares can be searched apart and merged exactly.
         let at = |pos: usize| within.map_or(pos, |w| w[pos] as usize);
         let scan = |shelves: std::ops::Range<usize>| -> Option<(usize, Vec<Hit>, Vec<u32>)> {
             let mut total = 0;
             let mut folders = vec![];
-            let mut cutoff = None;
-            let batch = limit.saturating_mul(4).max(256);
-            let mut hits = Vec::new();
-            let mut path = Vec::new();
+            let mut page = Page {
+                order: &order,
+                limit,
+                batch: limit.saturating_mul(4).max(256),
+                hits: vec![],
+                cutoff: None,
+                bar: &bar,
+            };
+            let mut spans: Vec<std::ops::Range<usize>> = vec![];
             for si in shelves.map(at) {
                 let shelf = &snapshot.shelves[si];
                 let block = &*shelf.block;
@@ -653,162 +840,210 @@ impl Query {
                 {
                     continue;
                 }
-                let names = block.names.as_bytes();
-                // The next match of the required term in this block's names.
-                let mut position: Option<usize> = None;
-                let mut exhausted = false;
-                let mut walk = block.paths();
-                'folders: for fi in 0..block.len() {
-                    if exhausted {
-                        break;
-                    }
-                    let ordinal = shelf.start + fi;
-                    if !paths.is_empty() {
-                        walk.next_into(&mut path);
-                    }
-                    if run.dead(ordinal) {
-                        continue;
-                    }
-                    if scoped && !ranges.iter().any(|r| r.contains(&ordinal)) {
-                        continue;
-                    }
-                    let entries = block.range(fi);
-                    if entries.is_empty() {
-                        continue;
-                    }
-                    if !paths.is_empty() {
-                        let folded = crate::index::fold(&String::from_utf8_lossy(&path));
-                        if paths.iter().any(|t| {
-                            matches!(&t.field, Field::Path(f) if f.find(folded.as_bytes()).is_some() == t.negate)
-                        }) {
+                // The entries of folders that can match, those of folders
+                // next to each other as one.
+                spans.clear();
+                let all = !run.any_dead(span.clone())
+                    && (!scoped
+                        || ranges
+                            .iter()
+                            .any(|r| r.start <= span.start && span.end <= r.end));
+                if all && paths.is_empty() {
+                    spans.push(0..block.entries.len());
+                } else {
+                    let mut walk = block.paths();
+                    let mut trail = Trail::new(&paths);
+                    for fi in 0..block.len() {
+                        if !paths.is_empty() && !trail.step(&mut walk) {
                             continue;
                         }
-                    }
-                    if let Some(f) = &required {
-                        let from = block.entries[entries.start].start as usize;
-                        let end = block
-                            .entries
-                            .get(entries.end)
-                            .map_or(names.len(), |e| e.start as usize);
-                        if position.is_none_or(|p| p < from) {
-                            match f.find(&names[from..]) {
-                                Some(offset) => position = Some(from + offset),
-                                None => {
-                                    exhausted = true;
-                                    continue;
-                                }
-                            }
-                        }
-                        // Nothing in this folder: go on to where the match is.
-                        if position.is_some_and(|p| p >= end) {
-                            continue;
-                        }
-                    }
-                    // The folder's path, once a file in it is to be read.
-                    let mut folder: Option<PathBuf> = None;
-                    for ei in entries {
-                        let e = &block.entries[ei];
-                        if ei % 4096 == 0 && cancel() {
-                            return None;
-                        }
-                        if self.kind.is_some_and(|k| k != e.kind()) {
-                            continue;
-                        }
-                        let start = e.start as usize;
-                        let name = &block.names[start..start + e.len()];
-                        let mut rank = 2;
-                        if let Some(f) = &required {
-                            if position.is_none_or(|p| p < start) {
-                                let Some(offset) = f.find(&names[start..]) else {
-                                    exhausted = true;
-                                    continue 'folders;
-                                };
-                                position = Some(start + offset);
-                            }
-                            let pos = position.unwrap();
-                            // A hit spanning names, or in a display-only spelling,
-                            // cannot qualify. Restart at the next folded name.
-                            if pos + f.needle().len() > start + name.len() {
-                                continue;
-                            }
-                            if pos == start {
-                                rank = u8::from(name.len() != f.needle().len());
-                            }
-                        }
-                        let matched = terms.iter().all(|term| {
-                            let found = match &term.field {
-                                // Read last, once everything else agrees.
-                                Field::Content(..) => return true,
-                                Field::Name(f) => {
-                                    let pos = f.find(name.as_bytes());
-                                    if pos == Some(0) && !term.negate {
-                                        rank = rank.min(u8::from(name.len() != f.needle().len()));
-                                    }
-                                    pos.is_some()
-                                }
-                                Field::Size(op, n) => {
-                                    e.kind() != Kind::Folder && e.size().cmp(n) == *op
-                                }
-                                Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
-                                Field::Extension(ext) => {
-                                    e.kind() != Kind::Folder
-                                        && name.rsplit_once('.').is_some_and(|(_, suffix)| {
-                                            ext.iter().any(|s| s == suffix)
-                                        })
-                                }
-                                // A pattern sees accents, which the folded
-                                // name has shed where its own spelling is kept.
-                                Field::Regex(r) if e.case() == crate::index::ORIGINAL => r
-                                    .is_match(&crate::index::canonical(&crate::index::spelled(
-                                        &block.names,
-                                        e,
-                                    ))),
-                                Field::Regex(r) => r.is_match(name),
-                                Field::Nothing => false,
-                                Field::Path(_) => unreachable!(),
-                            };
-                            found != term.negate
-                        });
-                        if !matched {
-                            continue;
-                        }
-                        if reads {
-                            let here = folder.get_or_insert_with(|| block.path(fi));
-                            let file = here.join(&*crate::index::spelled(&block.names, e));
-                            let inside = |needle: &[u8], wide: &[u8], folded: Option<&str>| {
-                                e.kind() != Kind::Folder
-                                    && holds(&file, (needle, wide, folded), &cancel)
-                            };
-                            if !terms.iter().all(|t| match &t.field {
-                                Field::Content(needle, wide, folded) => {
-                                    inside(needle, wide, folded.as_deref()) != t.negate
-                                }
-                                _ => true,
-                            }) {
-                                continue;
-                            }
-                        }
-                        total += 1;
-                        if limit == 0 {
-                            continue;
-                        }
-                        let hit = Hit {
-                            dir: si as u32,
-                            entry: ei as u32,
-                            rank: if self.sort == Sort::Best { rank } else { 0 },
-                            key: key_of(e),
-                        };
-                        if cutoff
-                            .as_ref()
-                            .is_some_and(|end| compare(&hit, end) != Ordering::Less)
+                        let ordinal = shelf.start + fi;
+                        if !all
+                            && (run.dead(ordinal)
+                                || scoped && !ranges.iter().any(|r| r.contains(&ordinal)))
                         {
                             continue;
                         }
-                        hits.push(hit);
-                        if hits.len() == batch {
-                            let (_, last, _) = hits.select_nth_unstable_by(limit - 1, compare);
-                            cutoff = Some(*last);
-                            hits.truncate(limit);
+                        let r = block.range(fi);
+                        match spans.last_mut() {
+                            Some(last) if last.end == r.start => last.end = r.end,
+                            _ => spans.push(r),
+                        }
+                    }
+                }
+                let names = block.names.as_bytes();
+                // Where entry `i`'s name starts, or the names end.
+                let start_of = |i: usize| -> usize {
+                    block
+                        .entries
+                        .get(i)
+                        .map_or(names.len(), |e| e.start as usize)
+                };
+                // The folder last read from, and its path.
+                let mut folder: Option<(usize, PathBuf)> = None;
+                // How well entry `ei` matches the terms still to be tested.
+                let mut test = |e: &Entry, ei: usize, mut rank: u8| -> Option<u8> {
+                    if !kinds[e.kind() as usize] {
+                        return None;
+                    }
+                    let start = e.start as usize;
+                    let name = || &names[start..start + e.len()];
+                    let text = || &block.names[start..start + e.len()];
+                    let matched = terms.iter().all(|term| {
+                        let found = match &term.field {
+                            // Read last, once everything else agrees.
+                            Field::Content(..) => return true,
+                            Field::Name(f) => {
+                                let pos = f.find(name());
+                                if pos == Some(0) && !term.negate {
+                                    rank = rank.min(u8::from(e.len() != f.needle().len()));
+                                }
+                                pos.is_some()
+                            }
+                            Field::Size(op, n) => {
+                                e.kind() != Kind::Folder && e.size().cmp(n) == *op
+                            }
+                            Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
+                            Field::Extension(list) => {
+                                e.kind() != Kind::Folder && extended(name(), list)
+                            }
+                            // A pattern sees accents, which the folded
+                            // name has shed where its own spelling is kept.
+                            Field::Regex(r) if e.case() == crate::index::ORIGINAL => r.is_match(
+                                &crate::index::canonical(&crate::index::spelled(&block.names, e)),
+                            ),
+                            Field::Regex(r) => r.is_match(text()),
+                            Field::Nothing => false,
+                            Field::Path(_) => unreachable!(),
+                        };
+                        found != term.negate
+                    });
+                    if !matched {
+                        return None;
+                    }
+                    if reads {
+                        // The folder's path, once a file in it is to be read.
+                        let fi = block.holder(ei);
+                        if folder.as_ref().is_none_or(|f| f.0 != fi) {
+                            folder = Some((fi, block.path(fi)));
+                        }
+                        let file = folder
+                            .as_ref()?
+                            .1
+                            .join(&*crate::index::spelled(&block.names, e));
+                        let inside = |needle: &[u8], wide: &[u8], folded: Option<&str>| {
+                            e.kind() != Kind::Folder
+                                && holds(&file, (needle, wide, folded), &cancel)
+                        };
+                        if !terms.iter().all(|t| match &t.field {
+                            Field::Content(needle, wide, folded) => {
+                                inside(needle, wide, folded.as_deref()) != t.negate
+                            }
+                            _ => true,
+                        }) {
+                            return None;
+                        }
+                    }
+                    Some(rank)
+                };
+                let hit = |e: &Entry, ei: usize, rank: u8| Hit {
+                    dir: si as u32,
+                    entry: ei as u32,
+                    place: order.place(block, e, rank),
+                };
+                let mut looked = 0;
+                for span in &spans {
+                    if let Some(f) = &required {
+                        let len = f.needle().len();
+                        let end = start_of(span.end);
+                        let mut ei = span.start;
+                        let mut from = start_of(ei);
+                        while ei < span.end
+                            && let Some(offset) = f.find(&names[from..end])
+                        {
+                            let pos = from + offset;
+                            // The entry it is in: the last to start at or
+                            // before it, most often close by.
+                            let mut step = 1;
+                            while ei + step < span.end && start_of(ei + step) <= pos {
+                                ei += step;
+                                step *= 2;
+                            }
+                            let far = (ei + step).min(span.end);
+                            ei += block.entries[ei + 1..far]
+                                .partition_point(|e| e.start as usize <= pos);
+                            let e = &block.entries[ei];
+                            let start = e.start as usize;
+                            // A hit spanning names, or in a display-only spelling,
+                            // cannot qualify. Restart at the next folded name.
+                            if pos + len <= start + e.len() {
+                                let rank = if ranks && pos == start {
+                                    u8::from(e.len() != len)
+                                } else {
+                                    2
+                                };
+                                if let Some(rank) = test(e, ei, rank) {
+                                    total += 1;
+                                    if limit > 0 {
+                                        page.offer(hit(e, ei, rank));
+                                    }
+                                }
+                                looked += 1;
+                                if (reads || looked % 4096 == 0) && cancel() {
+                                    return None;
+                                }
+                            }
+                            ei += 1;
+                            from = start_of(ei);
+                        }
+                    } else if every {
+                        total += span.len();
+                        if limit == 0 {
+                            continue;
+                        }
+                        if self.sort == Sort::Name {
+                            // Each folder is in this order already: once one
+                            // name comes too late, so does the rest.
+                            let mut fi = block.holder(span.start);
+                            while fi < block.len() && block.range(fi).start < span.end {
+                                let r = block.range(fi);
+                                let mut each = |ei: usize| {
+                                    let hit = hit(&block.entries[ei], ei, 2);
+                                    let wanted = page.wants(hit.place);
+                                    if wanted {
+                                        page.offer(hit);
+                                    }
+                                    wanted
+                                };
+                                if self.descending {
+                                    r.rev().all(&mut each);
+                                } else {
+                                    { r }.all(&mut each);
+                                }
+                                fi += 1;
+                            }
+                            continue;
+                        }
+                        let mut wanted = bar.load(Relaxed);
+                        for ei in span.clone() {
+                            let hit = hit(&block.entries[ei], ei, 2);
+                            if hit.place <= wanted {
+                                page.offer(hit);
+                                wanted = bar.load(Relaxed);
+                            }
+                        }
+                    } else {
+                        for ei in span.clone() {
+                            let e = &block.entries[ei];
+                            if (reads || ei % 4096 == 0) && cancel() {
+                                return None;
+                            }
+                            if let Some(rank) = test(e, ei, 2) {
+                                total += 1;
+                                if limit > 0 {
+                                    page.offer(hit(e, ei, rank));
+                                }
+                            }
                         }
                     }
                 }
@@ -816,11 +1051,8 @@ impl Query {
                     folders.push(si as u32);
                 }
             }
-            if hits.len() > limit {
-                hits.select_nth_unstable_by(limit, compare);
-                hits.truncate(limit);
-            }
-            Some((total, hits, folders))
+            page.trim();
+            Some((total, page.hits, folders))
         };
         // Shares of about equal entry counts, more than there are threads so
         // that one slow share does not hold up the rest.
@@ -863,15 +1095,12 @@ impl Query {
         }
         // Select only the visible prefix. More results are requested as the
         // user approaches the end, so broad queries need no full sort.
-        if hits.len() > self.limit {
-            hits.select_nth_unstable_by(self.limit, compare);
-            hits.truncate(self.limit);
-            hits.shrink_to_fit();
-        }
+        trim(&mut hits, limit, &order);
+        hits.shrink_to_fit();
         if cancel() {
             return None;
         }
-        hits.sort_unstable_by(compare);
+        hits.sort_unstable_by(|a, b| order.compare(a, b));
         Some(Results {
             suggestion: None,
             snapshot,
