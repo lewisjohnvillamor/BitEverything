@@ -5,11 +5,12 @@ use biteverything::{
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
     thread,
+    time::Duration,
 };
 
 enum Request {
@@ -17,9 +18,65 @@ enum Request {
     Index(Arc<Snapshot>),
 }
 
+/// Paint the window once for something that came between frames. A plain
+/// request paints twice, the second time only to settle animations, which
+/// new results do not start.
+fn repaint(ctx: &Context) {
+    ctx.request_repaint_after(Duration::from_nanos(1));
+}
+
+/// Where a finished search waits for the window. Only the latest is kept,
+/// since a hidden window may not paint for hours.
+#[derive(Default)]
+struct Tray {
+    page: Mutex<Page>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Page {
+    found: Option<(u64, Results)>,
+    // The window stands in the middle of a frame for the results of this
+    // search, so putting them here is enough to have them painted.
+    awaited: Option<u64>,
+}
+
+impl Tray {
+    /// Hand over the results of search `id`, unless `stale` says that they
+    /// are not wanted any more. Returns whether the window has to be asked
+    /// for a new frame to show them.
+    fn put(&self, id: u64, results: Results, stale: impl Fn() -> bool) -> bool {
+        let mut page = self.page.lock().unwrap();
+        if stale() {
+            return false;
+        }
+        page.found = Some((id, results));
+        if page.awaited == Some(id) {
+            page.awaited = None;
+            self.ready.notify_all();
+            return false;
+        }
+        true
+    }
+
+    /// Wait up to `most` for the results of search `id`.
+    fn wait(&self, id: u64, most: Duration) {
+        let mut page = self.page.lock().unwrap();
+        if page.found.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
+        page.awaited = Some(id);
+        let (mut page, _) = self
+            .ready
+            .wait_timeout_while(page, most, |p| p.awaited.is_some())
+            .unwrap();
+        page.awaited = None;
+    }
+}
+
 pub struct Worker {
     tx: Sender<Request>,
-    latest: Arc<Mutex<Option<(u64, Results)>>>,
+    latest: Arc<Tray>,
     revision: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     indexer: Option<thread::JoinHandle<()>>,
@@ -38,8 +95,7 @@ impl Worker {
         before: Option<thread::JoinHandle<()>>,
     ) -> Self {
         let (tx, requests) = channel();
-        // A hidden tray window may not paint for hours. Keep only its latest page.
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Tray::default());
         let output = latest.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let revision = Arc::new(AtomicU64::new(0));
@@ -151,8 +207,9 @@ impl Worker {
                         page.elapsed = results.elapsed;
                         page
                     });
-                    *output.lock().unwrap() = Some((id, results));
-                    ctx.request_repaint();
+                    if output.put(id, results, || false) {
+                        repaint(&ctx);
+                    }
                     if let Some(mut page) = page {
                         let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
                         // Unless a newer search has begun meanwhile.
@@ -162,10 +219,8 @@ impl Worker {
                         tried = Some(hint.clone());
                         if hint.is_some() {
                             page.suggestion = hint;
-                            let mut out = output.lock().unwrap();
-                            if !cancel() {
-                                *out = Some((id, page));
-                                ctx.request_repaint();
+                            if output.put(id, page, cancel) {
+                                repaint(&ctx);
                             }
                         }
                     }
@@ -197,11 +252,19 @@ impl Worker {
         let id = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.tx.send(Request::Search(id, query));
     }
+    /// Wait up to `most` for the results of the last search submitted, for
+    /// `poll` to take.
+    pub fn wait(&self, most: Duration) {
+        self.latest
+            .wait(self.revision.load(Ordering::Acquire), most);
+    }
     pub fn poll(&self) -> Option<Results> {
         let id = self.revision.load(Ordering::Acquire);
         self.latest
+            .page
             .lock()
             .unwrap()
+            .found
             .take()
             .and_then(|(n, r)| (n == id).then_some(r))
     }
@@ -210,5 +273,39 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn results_in_time_for_the_frame_ask_for_no_other() {
+        let tray = Arc::new(Tray::default());
+        let other = tray.clone();
+        let search = thread::spawn(move || {
+            // Until the window waits for them.
+            while other.page.lock().unwrap().awaited.is_none() {
+                thread::yield_now();
+            }
+            // Results of an earlier search neither end the wait nor paint
+            // by themselves.
+            let earlier = other.put(1, Results::default(), || false);
+            (earlier, other.put(2, Results::default(), || false))
+        });
+        tray.wait(2, Duration::from_secs(60));
+        assert_eq!(tray.page.lock().unwrap().found.as_ref().unwrap().0, 2);
+        assert_eq!(search.join().unwrap(), (true, false));
+        // Results that come between frames ask for one.
+        assert!(tray.put(3, Results::default(), || false));
+        // Results already there are not waited for.
+        tray.wait(3, Duration::from_secs(60));
+        assert!(!tray.put(4, Results::default(), || true));
+        let began = Instant::now();
+        tray.wait(5, Duration::from_millis(5));
+        assert!(began.elapsed() >= Duration::from_millis(5));
+        assert!(tray.put(5, Results::default(), || false));
     }
 }

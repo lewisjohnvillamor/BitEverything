@@ -33,6 +33,7 @@ impl App {
         );
         ui.ctx()
             .accesskit_node_builder(edit.id, |n| n.set_label("Quick search"));
+        self.ask();
         if self.focus {
             edit.request_focus();
             if let Some(mut s) = TextEdit::load_state(ui.ctx(), edit.id) {

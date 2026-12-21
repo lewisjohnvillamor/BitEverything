@@ -78,10 +78,6 @@ impl App {
                     matches!(sort, Sort::Size | Sort::Modified)
                 };
                 self.query.sort = sort;
-                self.query.limit = PAGE;
-                self.waiting = true;
-                self.worker.submit(self.query.clone());
-                self.scroll = Some(0.);
             }
         }
         let area = rect(side + 5., top, w - side - 5., h - top - 42.);
@@ -146,9 +142,7 @@ impl App {
                         self.settings(ui.ctx())
                     } else {
                         self.query = Query::default();
-                        self.worker.submit(self.query.clone());
                         self.focus = true;
-                        self.waiting = true;
                     }
                 }
             }

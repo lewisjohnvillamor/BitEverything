@@ -47,6 +47,10 @@ const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
     ("Code", Icon::Code, Some(Kind::Code)),
 ];
 const TABLE_ROW: f32 = 36.;
+/// How long a frame may wait for the search its keystroke began, about one
+/// refresh of a common display. Results that come within it are painted together with the letter typed, where
+/// they would otherwise take the next frame, a display refresh or two later.
+const WAIT: Duration = Duration::from_millis(16);
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -114,6 +118,8 @@ struct App {
     locations: Vec<(String, Icon, PathBuf)>,
     worker: Worker,
     query: Query,
+    // The query last handed to the worker.
+    asked: Query,
     results: Results,
     loading: bool,
     waiting: bool,
@@ -240,6 +246,7 @@ impl App {
             drives: Arc::default(),
             brand,
             worker,
+            asked: query.clone(),
             query,
             results: Results::default(),
             loading: true,
@@ -276,6 +283,7 @@ impl App {
         let (config, query) = (self.config.clone(), self.query.clone());
         let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
         self.worker = Worker::new(ctx.clone(), config, query, keep, low, fresh, before);
+        self.asked = self.query.clone();
         self.results = Results::default();
         self.selected = 0;
         self.scroll = Some(0.);
@@ -296,6 +304,29 @@ impl App {
             self.results = result;
             self.loading = false;
             self.waiting = false;
+        }
+    }
+
+    /// Search anew if what is asked for has changed, and wait a moment for
+    /// the results, so that this very frame can show them.
+    fn ask(&mut self) {
+        self.asked.limit = self.query.limit;
+        if self.query == self.asked {
+            return;
+        }
+        self.row_focus = false;
+        self.selected = 0;
+        self.scroll = Some(0.);
+        self.query.limit = PAGE;
+        // A search far slower than a frame is not waited for: the letters
+        // typed matter more then.
+        let hopeful = !self.loading && self.results.elapsed < WAIT * 4;
+        self.asked = self.query.clone();
+        self.waiting = true;
+        self.worker.submit(self.query.clone());
+        if hopeful {
+            self.worker.wait(WAIT);
+            self.poll();
         }
     }
 
@@ -555,6 +586,7 @@ impl App {
         );
         ui.ctx()
             .accesskit_node_builder(resp.id, |n| n.set_label("Search files and folders"));
+        self.ask();
         if self.focus {
             resp.request_focus();
             if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
@@ -928,7 +960,6 @@ impl eframe::App for App {
         while let Ok(problem) = self.failed.1.try_recv() {
             self.notify(problem);
         }
-        let mut prev = self.query.clone();
         palette(ctx.theme() == Theme::Dark);
         let called = self
             .called
@@ -979,6 +1010,7 @@ impl eframe::App for App {
                 } else {
                     self.sidebar(ui, h);
                     self.toolbar(ui, w);
+                    self.ask();
                     self.table(ui, w, h);
                     self.footer(ui, w, h);
                 }
@@ -997,15 +1029,8 @@ impl eframe::App for App {
                     }
                     n.set_label(label);
                 });
-                prev.limit = self.query.limit;
-                if self.query != prev {
-                    self.row_focus = false;
-                    self.selected = 0;
-                    self.scroll = Some(0.);
-                    self.query.limit = PAGE;
-                    self.waiting = true;
-                    self.worker.submit(self.query.clone());
-                }
+                // A filter chosen below the search box.
+                self.ask();
 
                 if let Some((msg, start)) = &self.toast
                     && start.elapsed() < Duration::from_secs(4)
