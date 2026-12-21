@@ -262,6 +262,44 @@ const HELD: &[(&str, &str)] = &[
     ("blood", "Documents/Medical/Blood test results.pdf"),
 ];
 
+// Typed as people shorten, or naming the folder a file is in. No name has
+// all of what is typed, so these find nothing without a looser look.
+const LOOSE: &[(&str, &str)] = &[
+    ("qr26", "Documents/Work/Quarterly Report 2026.docx"),
+    ("qr2025", "Documents/Work/Quarterly Report 2025.docx"),
+    ("taxreturn", "Documents/Taxes/2024/Tax return 2024.pdf"),
+    ("tr23", "Documents/Taxes/2023/Tax return 2023.pdf"),
+    ("bankst", "Downloads/bank_statement_2025-10.pdf"),
+    ("homeins", "Documents/House/Home insurance policy.pdf"),
+    ("sfq3", "Documents/Work/SalesForecastQ3.xlsx"),
+    ("seatch", "Documents/Wedding/Seating chart.xlsx"),
+    ("screen1207", "Pictures/Screenshots/Screenshot 1207.png"),
+    (
+        "akd",
+        "Documents/Work/Project Atlas/Atlas kickoff deck.pptx",
+    ),
+    ("coverletter", "Documents/Cover letter.docx"),
+    ("wifipass", "Documents/Notes/wifi password.txt"),
+    ("atlas risks", "Documents/Work/Project Atlas/Risks.docx"),
+    ("atlas readme", "Documents/Work/Project Atlas/README.md"),
+    ("webshop readme", "code/webshop/README.md"),
+    ("webshop config", "code/webshop/src/config.ts"),
+    ("engine main", "code/engine/src/main.rs"),
+    ("engine cargo", "code/engine/Cargo.toml"),
+    ("recipes banana", "Documents/Recipes/Banana bread.txt"),
+    ("wedding list", "Documents/Wedding/Guest list.xlsx"),
+    (
+        "contracts northwind",
+        "Documents/Work/Contracts/Contract Northwind signed.pdf",
+    ),
+    (
+        "house quote",
+        "Documents/House/kitchen-renovation-quote.pdf",
+    ),
+    ("school report", "Documents/School/BioLabReport.docx"),
+    ("code settings", "AppData/Roaming/Code/User/settings.json"),
+];
+
 // Words that name icons, modules, templates and system parts, as real
 // packages do. Many are also what a person calls a document.
 const THINGS: &[&str] = &[
@@ -779,8 +817,8 @@ fn computer() -> Arc<Snapshot> {
 }
 
 // Mean reciprocal ranks not to fall below: tuned, held out, each whole and
-// after three letters.
-const LEAST: [f64; 4] = [0.82, 0.65, 0.78, 0.55];
+// after three letters, and loose.
+const LEAST: [f64; 5] = [0.82, 0.65, 0.78, 0.55, 0.8];
 
 #[derive(Default)]
 struct Score {
@@ -820,6 +858,10 @@ fn place(data: &Arc<Snapshot>, text: &str, meant: &str) -> Option<usize> {
         ..Default::default()
     };
     let found = query.search(data.clone(), || false).unwrap();
+    let found = match found.total {
+        0 => query.loosely(data.clone(), || false).unwrap_or(found),
+        _ => found,
+    };
     found.position(&PathBuf::from(full(meant)))
 }
 
@@ -853,6 +895,19 @@ fn the_file_meant_is_near_the_top() {
             scores.push(score);
         }
     }
+    let mut score = Score::default();
+    for (text, meant) in LOOSE {
+        let at = place(&data, text, meant);
+        if list {
+            println!(
+                "  {text:<20} {:>6}  {meant}",
+                at.map_or(-1, |p| p as i64 + 1)
+            );
+        }
+        score.add(at);
+    }
+    println!("{:<24} {score}", "shortened or by folder");
+    scores.push(score);
     if std::env::var_os("RANKING_NOISE").is_none() {
         for (score, least) in scores.iter().zip(LEAST) {
             assert!(score.mean() >= least, "{score}, was {least}");
@@ -953,4 +1008,44 @@ fn every_term_counts_in_any_order() {
         "/home/me/syntax 2023.pdf",
     ];
     assert_eq!(found, expected);
+}
+
+#[test]
+fn a_looser_look_reads_starts_of_words_and_folders() {
+    let names = [
+        ("/home/me/Work", "Quarterly Report 2026.docx"),
+        ("/home/me/Work", "Quarterly Sales Report 2026.docx"),
+        ("/home/me/Work", "My Quarterly Report 2026.docx"),
+        ("/home/me/Work", "QualityRating2026.xlsx"),
+        ("/home/me/Atlas", "README.md"),
+        ("/home/me/Borealis", "README.md"),
+    ];
+    let mut dirs: BTreeMap<&str, Directory> = BTreeMap::new();
+    for (i, (dir, name)) in names.iter().enumerate() {
+        dirs.entry(dir)
+            .or_insert_with(|| Directory::new(Arc::from(Path::new(dir))))
+            .push(name, false, 1, 1_000_000 - i as i64);
+    }
+    let data = Arc::new(Snapshot::from_dirs(dirs.into_values().collect()));
+    let find = |text: &str| -> Vec<String> {
+        let query = Query {
+            text: text.into(),
+            ..Default::default()
+        };
+        let found = query.loosely(data.clone(), || false);
+        let found = found.unwrap_or_default();
+        assert_eq!(found.total, found.hits.len());
+        (0..found.total)
+            .map(|i| found.path(i).file_name().unwrap().to_str().unwrap().into())
+            .collect()
+    };
+    let exact = ["Quarterly Report 2026.docx", "QualityRating2026.xlsx"];
+    let looser = "Quarterly Sales Report 2026.docx";
+    assert_eq!(find("qr26"), [exact[0], exact[1], looser]);
+    assert_eq!(find("quarep20"), [exact[0], looser]);
+    assert_eq!(find("atlas readme"), ["README.md"]);
+    assert!(find("rq26").is_empty());
+    assert!(find("qr25").is_empty());
+    assert!(find("atlas -readme").is_empty());
+    assert!(find("atlas budget").is_empty());
 }

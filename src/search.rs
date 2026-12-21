@@ -109,6 +109,63 @@ fn starts_word(names: &[u8], e: &Entry, at: usize) -> bool {
     !(a.is_ascii_digit() && b.is_ascii_digit())
 }
 
+// Words an abbreviation may leave out before its last one.
+const LEFT_OUT: usize = 3;
+
+/// Whether `short`, of at most 31 letters and digits, is the starts of words
+/// of the entry's name, in order and from its first word on, as qr26 is of
+/// Quarterly Report 2026, and how many words it leaves out in between. Of a
+/// number the end does as well as the start.
+fn shortens(short: &[u8], names: &[u8], e: &Entry) -> Option<u8> {
+    let start = e.start as usize;
+    let mut name = &names[start..start + e.len()];
+    if name.first() != short.first() {
+        return None;
+    }
+    // An extension is no word of the name.
+    if e.kind() != Kind::Folder
+        && let Some(dot) = memchr::memrchr(b'.', name)
+    {
+        name = &name[..dot];
+    }
+    // How much of `short` the words so far can have used up, a bit for each
+    // length, by how many words were left out.
+    let mut used = [0_u32; LEFT_OUT + 1];
+    used[0] = 1;
+    let mut at = 0;
+    while at < name.len() {
+        let end = (at + 1..name.len())
+            .find(|&i| starts_word(names, e, i))
+            .unwrap_or(name.len());
+        let word = &name[at..end];
+        if !word[0].is_ascii_alphanumeric() {
+            at = end;
+            continue;
+        }
+        let mut next = [0; LEFT_OUT + 1];
+        for (out, &lengths) in used.iter().enumerate() {
+            if at > 0 && out < LEFT_OUT {
+                next[out + 1] |= lengths;
+            }
+            for done in (0..short.len()).filter(|n| lengths >> n & 1 != 0) {
+                let rest = &short[done..];
+                let same = word.iter().zip(rest).take_while(|(a, b)| a == b).count();
+                next[out] |= ((2_u32 << same) - 2) << done;
+                let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+                if digits > 1 && word.ends_with(&rest[..digits]) {
+                    next[out] |= 1 << (done + digits);
+                }
+            }
+        }
+        if let Some(out) = next.iter().position(|n| n >> short.len() & 1 != 0) {
+            return Some(out as u8);
+        }
+        used = next;
+        at = end;
+    }
+    None
+}
+
 /// How well an entry's name fits the terms it was found by, each with the
 /// first place it is at, where that is known already.
 fn fit<'a>(
@@ -527,6 +584,8 @@ pub struct Results {
     pub snapshot: Arc<Snapshot>,
     pub total: usize,
     pub suggestion: Option<String>,
+    /// No name has what was typed. These are what it may have meant.
+    pub loose: bool,
     pub hits: Vec<Hit>,
     pub elapsed: Duration,
     /// Still reading files: `total` and `hits` are what has been found so far.
@@ -621,6 +680,133 @@ impl Query {
         !parse(&self.text)
             .iter()
             .any(|t| matches!(t.field, Field::Content(..) | Field::Date(..)))
+    }
+
+    /// What a query that found nothing may have meant. Several words may name
+    /// the folder too, as `atlas readme` does Atlas/README.md. One word may
+    /// be the starts of words, as `qr26` is of Quarterly Report 2026. None
+    /// when there is nothing like it either.
+    pub fn loosely(
+        &self,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> Option<Results> {
+        let start = Instant::now();
+        let terms: Vec<Finder> = parse(&self.text)
+            .into_iter()
+            .map(|t| match t.field {
+                Field::Name(f) if !t.negate => Some(f),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let short = match &terms[..] {
+            _ if !self.within.is_empty() || terms.len() > 16 => return None,
+            [] => return None,
+            [one] => {
+                let word = one.needle();
+                if !(2..=24).contains(&word.len()) || !word.iter().all(u8::is_ascii_alphanumeric) {
+                    return None;
+                }
+                Some(word)
+            }
+            _ => None,
+        };
+        let order = self.order(&snapshot);
+        let look = |shelves: &std::ops::Range<usize>| -> Option<(usize, Vec<Hit>)> {
+            let (mut total, mut hits) = (0, vec![]);
+            let mut path = Vec::new();
+            for si in shelves.clone() {
+                if cancel() {
+                    return None;
+                }
+                let block = &*snapshot.shelves[si].block;
+                let names = block.names.as_bytes();
+                let mut walk = block.paths();
+                let mut at = 0;
+                for fi in snapshot.live(si, self.scope.as_deref()) {
+                    // The terms the folder's own path has, a bit each.
+                    let mut has = 0_u16;
+                    if short.is_none() {
+                        while at <= fi {
+                            walk.next_into(&mut path);
+                            at += 1;
+                        }
+                        let folded = crate::index::fold(&String::from_utf8_lossy(&path));
+                        for (i, f) in terms.iter().enumerate() {
+                            has |= u16::from(f.find(folded.as_bytes()).is_some()) << i;
+                        }
+                        // No name has them all, so the folder has to help.
+                        if has == 0 {
+                            continue;
+                        }
+                    }
+                    for ei in block.range(fi) {
+                        let e = &block.entries[ei];
+                        if self.kind.is_some_and(|k| k != e.kind()) {
+                            continue;
+                        }
+                        let mut rank = match short {
+                            Some(word) => match shortens(word, names, e) {
+                                Some(skipped) => skipped,
+                                None => continue,
+                            },
+                            None => {
+                                let start = e.start as usize;
+                                let name = &names[start..start + e.len()];
+                                let mut here = 0_u16;
+                                for (i, f) in terms.iter().enumerate() {
+                                    here |= u16::from(f.find(name).is_some()) << i;
+                                }
+                                // The name itself is at least one of them.
+                                if here == 0 || (here | has).count_ones() < terms.len() as u32 {
+                                    continue;
+                                }
+                                let own = terms.iter().enumerate();
+                                let own = own.filter(|(i, _)| here >> i & 1 != 0);
+                                fit(names, e, own.map(|(_, f)| (f, None)))
+                            }
+                        };
+                        if block.noisy(fi) {
+                            rank += NOISY;
+                        }
+                        total += 1;
+                        hits.push(Hit {
+                            dir: si as u32,
+                            entry: ei as u32,
+                            place: order.place(block, e, rank),
+                        });
+                    }
+                }
+                trim(&mut hits, self.limit, &order);
+            }
+            Some((total, hits))
+        };
+        let threads = crate::system::cores();
+        let count = snapshot.shelves.len();
+        let size = count / (threads * 4) + 1;
+        let shares: Vec<_> = (0..count)
+            .step_by(size)
+            .map(|from| from..(from + size).min(count))
+            .collect();
+        let (mut total, mut hits) = (0, vec![]);
+        for part in crate::system::spread(&shares, threads, look) {
+            let (n, found) = part?;
+            total += n;
+            hits.extend(found);
+        }
+        if total == 0 {
+            return None;
+        }
+        hits.sort_unstable_by(|a, b| order.compare(a, b));
+        hits.truncate(self.limit);
+        Some(Results {
+            total,
+            hits,
+            loose: true,
+            elapsed: start.elapsed(),
+            snapshot,
+            ..Results::default()
+        })
     }
 
     /// Whether this query reads inside files, as `content:` asks.
@@ -791,6 +977,7 @@ impl Query {
         Some(Results {
             suggestion: None,
             partial: false,
+            loose: false,
             snapshot,
             total,
             hits,
@@ -1242,6 +1429,7 @@ impl Query {
         Some(Results {
             suggestion: None,
             partial: false,
+            loose: false,
             snapshot,
             total,
             hits,

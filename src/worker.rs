@@ -72,6 +72,15 @@ const REST: Duration = Duration::from_secs(60);
 /// mean reading every file again.
 const KEPT: usize = 100_000;
 
+/// What a query that finds nothing may have meant.
+enum Near {
+    // Close matches, looked for again when the index changes.
+    Loose,
+    // A spelling to try, or none. Looking for one takes longest of all, so
+    // it is kept while the query stands, however the disk changes.
+    Hint(Option<String>),
+}
+
 /// Paint the window once for something that came between frames. A plain
 /// request paints twice, the second time only to settle animations, which
 /// new results do not start.
@@ -232,9 +241,10 @@ impl Worker {
             // The last finished search, for the next keystroke to narrow and
             // for a change on disk to be taken in without searching afresh.
             let mut last: Option<(Query, Results)> = None;
-            // The spelling looked for when it found nothing, and what came
-            // of it: kept while the query stands, however the disk changes.
-            let mut tried: Option<Option<String>> = None;
+            // What came of looking for what was meant when it found nothing.
+            let mut tried: Option<Near> = None;
+            // Whether close matches were the last thing handed over.
+            let mut loose = false;
             // The query given at the start is as good as typed.
             let mut pace = Pace {
                 asked: true,
@@ -298,34 +308,54 @@ impl Worker {
                 };
                 pace.done(began);
                 index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
-                if results.total > 0 || last.as_ref().is_none_or(|(q, _)| *q != query) {
+                let nothing = results.total == 0 && !results.snapshot.scanning;
+                if !nothing
+                    || matches!(tried, Some(Near::Loose))
+                    || last.as_ref().is_none_or(|(q, _)| *q != query)
+                {
                     tried = None;
                 }
-                results.suggestion = tried.clone().flatten();
+                if let Some(Near::Hint(hint)) = &tried {
+                    results.suggestion = hint.clone();
+                }
                 last = Some((query.clone(), results.basis()));
-                // Nothing found shows at once. A spelling to try
-                // follows when one turns up.
-                let empty = results.total == 0 && !results.snapshot.scanning && tried.is_none();
-                let page = empty.then(|| {
+                let near = nothing && tried.is_none();
+                let page = near.then(|| {
                     let mut page = results.basis();
                     page.elapsed = results.elapsed;
                     page
                 });
-                if output.put(id, results, || false) {
-                    repaint(&window);
-                }
-                if let Some(mut page) = page {
-                    let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
-                    // Unless a newer search has begun meanwhile.
-                    if cancel() {
-                        continue;
+                // Nothing found shows at once, and what may have been meant
+                // follows. Close matches on screen stay until then, rather
+                // than blink with every letter.
+                if !(near && loose) {
+                    loose = false;
+                    if output.put(id, results, || false) {
+                        repaint(&window);
                     }
-                    tried = Some(hint.clone());
-                    if hint.is_some() {
-                        page.suggestion = hint;
-                        if output.put(id, page, cancel) {
-                            repaint(&window);
-                        }
+                }
+                let Some(mut page) = page else {
+                    continue;
+                };
+                let found = query.loosely(page.snapshot.clone(), cancel);
+                let hint = match &found {
+                    Some(_) => None,
+                    None => biteverything::filters::suggest(&page.snapshot, &query, cancel),
+                };
+                // Unless a newer search has begun meanwhile.
+                if cancel() {
+                    continue;
+                }
+                pace.done(began);
+                tried = Some(match &found {
+                    Some(_) => Near::Loose,
+                    None => Near::Hint(hint.clone()),
+                });
+                if loose || found.is_some() || hint.is_some() {
+                    loose = found.is_some();
+                    page.suggestion = hint;
+                    if output.put(id, found.unwrap_or(page), cancel) {
+                        repaint(&window);
                     }
                 }
             }

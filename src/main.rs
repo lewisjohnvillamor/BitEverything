@@ -715,7 +715,9 @@ impl App {
         }
         let mut start = x;
         if !compact {
-            let title = if !self.query.text.is_empty() {
+            let title = if self.results.loose && !self.query.text.is_empty() {
+                "Close matches"
+            } else if !self.query.text.is_empty() {
                 "Search results"
             } else {
                 LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
@@ -863,10 +865,11 @@ impl App {
             format!(
                 "{} {}  ·  {status}",
                 number(self.results.total),
-                if self.results.total == 1 {
-                    "result"
-                } else {
-                    "results"
+                match (self.results.loose, self.results.total) {
+                    (true, 1) => "close match",
+                    (true, _) => "close matches",
+                    (_, 1) => "result",
+                    _ => "results",
                 }
             )
         } else {
@@ -1131,7 +1134,12 @@ impl eframe::App for App {
                 ctx.accesskit_node_builder(status.id, |n| {
                     n.set_role(accesskit::Role::Status);
                     n.set_live(accesskit::Live::Polite);
-                    let mut label = format!("{} results", self.results.total);
+                    let kind = if self.results.loose {
+                        "close matches"
+                    } else {
+                        "results"
+                    };
+                    let mut label = format!("{} {kind}", self.results.total);
                     if self.selected < self.results.hits.len() {
                         let (d, e) = self.results.row(self.selected);
                         label.push_str(&format!(", selected {}", d.name(e)));

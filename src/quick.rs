@@ -153,6 +153,8 @@ impl App {
             "Updating"
         } else if self.results.partial {
             "results so far"
+        } else if self.results.loose {
+            "close matches"
         } else {
             "results"
         };
