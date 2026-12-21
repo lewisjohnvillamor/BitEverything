@@ -1777,6 +1777,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     let mut told = s.journal.map_or(0, |j| j.1);
     // Folders the journal reports a change in, by file reference.
     let mut dirty = HashSet::new();
+    // How far the changes are known to be saved.
+    let mut kept = 0;
     let mut looked = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1806,6 +1808,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         }
         if s.proven && !working {
             s.safe = s.journal.map(|j| j.1);
+        }
+        // The names of changes that were saved are let go of here at the next
+        // showing. After a first scan they are every folder there is, which
+        // is worth a showing of its own.
+        let written = hub.saved[index].0.load(Ordering::Relaxed);
+        if written != kept {
+            kept = written;
+            show |= s.tree.dirs.saved(written) >= 4096;
         }
         // A change in how many folders go without a watch is news for the
         // footer, even when nothing else has changed.

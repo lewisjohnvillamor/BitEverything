@@ -41,6 +41,9 @@ const RESTART: usize = 16;
 const CHUNK: usize = 1 << 16;
 // Changes held as folders of their own before they become a run.
 const TABLE: usize = 1 << 16;
+// A table this large, in folders or in entries, is made a run for good when
+// it is next shown. A smaller one is built anew for each showing instead.
+const SHOWN: (usize, usize) = (4096, 1 << 16);
 
 fn separator(b: u8) -> bool {
     b == b'/' || (cfg!(windows) && b == b'\\')
@@ -1729,6 +1732,11 @@ impl Folders {
 
     /// What a snapshot holds of these folders.
     pub fn view(&mut self) -> View {
+        // Kept as a table, everything in it would be held twice, and every
+        // change after a first scan would copy all that the scan had found.
+        if self.table.len() >= SHOWN.0 || self.table_count >= SHOWN.1 {
+            self.flush();
+        }
         let mut runs = self.runs.clone();
         if !self.table.is_empty() {
             let frozen = self.frozen.get_or_insert_with(|| {
@@ -1752,11 +1760,13 @@ impl Folders {
         }
     }
 
-    /// Forget changes a save has written.
-    pub fn saved(&mut self, seq: u64) {
+    /// Forget changes a save has written. Returns how many there were.
+    pub fn saved(&mut self, seq: u64) -> usize {
+        let before = self.log.len();
         if self.log.values().any(|&s| s <= seq) {
             self.log.retain(|_, s| *s > seq);
         }
+        before - self.log.len()
     }
 
     pub fn runs(&self) -> &[Run] {
