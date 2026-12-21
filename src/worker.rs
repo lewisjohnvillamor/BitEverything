@@ -7,15 +7,62 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{Sender, channel},
+        mpsc::{RecvTimeoutError, Sender, channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 enum Request {
     Search(u64, Query),
     Index(Arc<Snapshot>),
+    // The window is on screen again.
+    Look,
+}
+
+/// How often changes to the index are searched and painted while they keep
+/// coming, as from a build that writes thousands of files. The first after a
+/// pause shows at once. What a person types never waits for this.
+const PACE: Duration = Duration::from_millis(500);
+/// The same while nobody can see the window. Often enough that it does not
+/// hold on to much of the index that has since been replaced.
+const UNSEEN: Duration = Duration::from_secs(30);
+
+/// When to search again. This alone decides it.
+#[derive(Default)]
+struct Pace {
+    // A person asked for something new, which waits for nothing.
+    asked: bool,
+    // The index has changed since it was last searched.
+    changed: bool,
+    // When the last search began, and how long it took.
+    last: Option<(Instant, Duration)>,
+}
+
+impl Pace {
+    /// How long until the next search, or None while there is no need of one.
+    fn due(&self, seen: bool) -> Option<Duration> {
+        match self.last {
+            _ if self.asked => Some(Duration::ZERO),
+            _ if !self.changed => None,
+            None => Some(Duration::ZERO),
+            Some((began, took)) => {
+                // A large index that takes long to search is not searched
+                // more than a tenth of the time.
+                let pace = (took * 10)
+                    .min(UNSEEN)
+                    .max(if seen { PACE } else { UNSEEN });
+                Some(pace.saturating_sub(began.elapsed()))
+            }
+        }
+    }
+
+    fn done(&mut self, began: Instant) {
+        *self = Self {
+            last: Some((began, began.elapsed())),
+            ..Self::default()
+        };
+    }
 }
 
 /// Paint the window once for something that came between frames. A plain
@@ -83,6 +130,7 @@ pub struct Worker {
     latest: Arc<Tray>,
     revision: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
+    seen: Arc<AtomicBool>,
     indexer: Option<thread::JoinHandle<()>>,
 }
 
@@ -169,6 +217,8 @@ impl Worker {
         });
         let current = revision.clone();
         let quit = stop.clone();
+        let seen = Arc::new(AtomicBool::new(true));
+        let watched = seen.clone();
         thread::spawn(move || {
             let mut data: Option<Arc<Snapshot>> = None;
             let mut id = 0;
@@ -178,56 +228,87 @@ impl Worker {
             // The spelling looked for when it found nothing, and what came
             // of it: kept while the query stands, however the disk changes.
             let mut tried: Option<Option<String>> = None;
-            while let Ok(first) = requests.recv() {
-                for req in std::iter::once(first).chain(requests.try_iter()) {
+            // The query given at the start is as good as typed.
+            let mut pace = Pace {
+                asked: true,
+                ..Pace::default()
+            };
+            loop {
+                let due = |pace: &Pace| pace.due(watched.load(Ordering::Relaxed));
+                // Before there is an index there is nothing to search.
+                let first = match due(&pace).filter(|_| data.is_some()) {
+                    Some(wait) => requests.recv_timeout(wait),
+                    None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                let first = match first {
+                    Ok(req) => Some(req),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                for req in first.into_iter().chain(requests.try_iter()) {
                     match req {
-                        Request::Index(s) => data = Some(s),
+                        Request::Index(s) => {
+                            data = Some(s);
+                            pace.changed = true;
+                        }
                         Request::Search(n, q) => {
                             id = n;
                             query = q;
+                            pace.asked = true;
                         }
+                        Request::Look => pace.last = None,
                     }
                 }
                 if quit.load(Ordering::Acquire) {
                     break;
                 }
+                let Some(snapshot) = data.clone() else {
+                    continue;
+                };
+                if due(&pace) != Some(Duration::ZERO) {
+                    continue;
+                }
+                let began = Instant::now();
                 index::trace(|| format!("search: begins for {:?}", query.text));
                 let cancel =
                     || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
-                let found = data.clone().and_then(|snapshot| match &last {
+                let found = match &last {
                     Some((q, r)) => query.follow(q, r, snapshot, cancel),
                     None => query.search(snapshot, cancel),
+                };
+                // Given up for a newer one, which is on its way here.
+                let Some(mut results) = found else {
+                    continue;
+                };
+                pace.done(began);
+                index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
+                if results.total > 0 || last.as_ref().is_none_or(|(q, _)| *q != query) {
+                    tried = None;
+                }
+                results.suggestion = tried.clone().flatten();
+                last = Some((query.clone(), results.basis()));
+                // Nothing found shows at once. A spelling to try
+                // follows when one turns up.
+                let empty = results.total == 0 && !results.snapshot.scanning && tried.is_none();
+                let page = empty.then(|| {
+                    let mut page = results.basis();
+                    page.elapsed = results.elapsed;
+                    page
                 });
-                if let Some(mut results) = found {
-                    if results.total > 0 || last.as_ref().is_none_or(|(q, _)| *q != query) {
-                        tried = None;
+                if output.put(id, results, || false) {
+                    repaint(&window);
+                }
+                if let Some(mut page) = page {
+                    let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
+                    // Unless a newer search has begun meanwhile.
+                    if cancel() {
+                        continue;
                     }
-                    results.suggestion = tried.clone().flatten();
-                    index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
-                    last = Some((query.clone(), results.basis()));
-                    // Nothing found shows at once. A spelling to try
-                    // follows when one turns up.
-                    let empty = results.total == 0 && !results.snapshot.scanning && tried.is_none();
-                    let page = empty.then(|| {
-                        let mut page = results.basis();
-                        page.elapsed = results.elapsed;
-                        page
-                    });
-                    if output.put(id, results, || false) {
-                        repaint(&window);
-                    }
-                    if let Some(mut page) = page {
-                        let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
-                        // Unless a newer search has begun meanwhile.
-                        if cancel() {
-                            continue;
-                        }
-                        tried = Some(hint.clone());
-                        if hint.is_some() {
-                            page.suggestion = hint;
-                            if output.put(id, page, cancel) {
-                                repaint(&window);
-                            }
+                    tried = Some(hint.clone());
+                    if hint.is_some() {
+                        page.suggestion = hint;
+                        if output.put(id, page, cancel) {
+                            repaint(&window);
                         }
                     }
                 }
@@ -238,6 +319,7 @@ impl Worker {
             latest,
             revision,
             stop,
+            seen,
             indexer: Some(indexer),
         }
     }
@@ -251,6 +333,14 @@ impl Worker {
     pub fn finish(&mut self) {
         if let Some(indexer) = self.stop() {
             let _ = indexer.join();
+        }
+    }
+
+    /// Say whether anyone can see the window. While nobody can, changes to
+    /// the index are searched only now and then.
+    pub fn show(&self, seen: bool) {
+        if self.seen.swap(seen, Ordering::AcqRel) != seen && seen {
+            let _ = self.tx.send(Request::Look);
         }
     }
 
@@ -285,7 +375,28 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    #[test]
+    fn changes_are_searched_calmly_and_what_is_typed_at_once() {
+        let soon = |d: Option<Duration>, most: Duration| {
+            d.is_some_and(|d| d <= most && d + Duration::from_millis(400) > most)
+        };
+        let now = Some(Duration::ZERO);
+        let mut pace = Pace::default();
+        assert_eq!(pace.due(true), None);
+        pace.changed = true;
+        assert_eq!((pace.due(true), pace.due(false)), (now, now));
+        pace.done(Instant::now());
+        assert_eq!((pace.due(true), pace.due(false)), (None, None));
+        pace.changed = true;
+        assert!(soon(pace.due(true), PACE));
+        assert!(soon(pace.due(false), UNSEEN));
+        // A slow search rests longer before a change brings the next.
+        pace.last = Some((Instant::now(), Duration::from_secs(1)));
+        assert!(soon(pace.due(true), Duration::from_secs(10)));
+        pace.asked = true;
+        assert_eq!((pace.due(true), pace.due(false)), (now, now));
+    }
 
     #[test]
     fn results_in_time_for_the_frame_ask_for_no_other() {

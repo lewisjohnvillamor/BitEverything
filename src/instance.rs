@@ -82,6 +82,7 @@ pub fn serve(listener: UnixListener, ctx: Context) -> Arc<AtomicBool> {
             if line.trim() == "quick" {
                 flag.store(true, Ordering::Release);
             }
+            crate::HIDDEN.store(false, Ordering::Release);
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);

@@ -46,7 +46,12 @@ const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
     ("Archives", Icon::Archive, Some(Kind::Archive)),
     ("Code", Icon::Code, Some(Kind::Code)),
 ];
+/// Whether the app has put its own window out of sight. No system says so
+/// in the same way.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 const TABLE_ROW: f32 = 36.;
+/// How often the footer reads what the app itself takes, while that changes.
+const USAGE: Duration = Duration::from_secs(2);
 /// How long a frame may wait for the search its keystroke began, about one
 /// refresh of a common display. Results that come within it are painted together with the letter typed, where
 /// they would otherwise take the next frame, a display refresh or two later.
@@ -132,8 +137,8 @@ struct App {
     // Why opening an item failed, sent once the opener has run.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     // When the app's own use was last read, its processor time then, and
-    // what the footer shows of it.
-    usage: (Instant, Duration, String),
+    // what the footer shows of it, and how long until it is read again.
+    usage: (Instant, Duration, String, Duration),
 }
 
 /// What is begun before there is a window. Opening one takes the system
@@ -309,6 +314,7 @@ impl App {
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
                 String::new(),
+                USAGE,
             ),
         }
     }
@@ -889,7 +895,7 @@ impl App {
         // use is measured over the last two seconds or so, never less than
         // one, so that a moment's work does not read as all of it.
         let at = self.usage.0.elapsed();
-        if (at >= Duration::from_secs(2) || self.usage.2.is_empty())
+        if (at >= USAGE || self.usage.2.is_empty())
             && let Some((memory, cpu)) = biteverything::usage()
         {
             let memory = format!("Memory {}", platform::bytes(memory));
@@ -898,7 +904,15 @@ impl App {
                 let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
                     / (at.as_secs_f64() * cores as f64);
                 let busy = (busy * 100.).clamp(0., 100.);
-                self.usage = (Instant::now(), cpu, format!("{memory}  ·  CPU {busy:.0}%"));
+                let shown = format!("{memory}  ·  CPU {busy:.0}%");
+                // An idle app is not woken again and again to paint the
+                // same words. Anything that keeps it busy paints anyway.
+                let pause = if shown == self.usage.2 {
+                    (self.usage.3 * 2).min(USAGE * 16)
+                } else {
+                    USAGE
+                };
+                self.usage = (Instant::now(), cpu, shown, pause);
             } else {
                 self.usage.2 = memory;
             }
@@ -908,7 +922,7 @@ impl App {
             .ctx()
             .input(|i| i.focused && i.viewport().minimized != Some(true))
         {
-            ui.ctx().request_repaint_after(Duration::from_secs(2));
+            ui.ctx().request_repaint_after(self.usage.3);
         }
         // Keys drawn as keys, as many as there is room for.
         let mut keys = vec![(OPEN_KEY, "Open")];
@@ -937,15 +951,20 @@ impl App {
     }
 }
 
-/// Put the window out of sight while the app keeps running. Wayland and
-/// macOS minimize it, since Wayland cannot hide a window and the macOS
-/// Dock brings back a minimized one with a click.
+/// Whether putting the window out of sight minimizes it. Wayland cannot hide
+/// a window, and the macOS Dock brings back a minimized one with a click.
+fn minimizes() -> bool {
+    cfg!(target_os = "macos")
+        || cfg!(target_os = "linux")
+            && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+                || std::env::var_os("WAYLAND_SOCKET").is_some())
+}
+
+/// Put the window out of sight while the app keeps running.
 #[cfg(unix)]
 fn hide(ctx: &Context) {
-    let wayland = cfg!(target_os = "linux")
-        && (std::env::var_os("WAYLAND_DISPLAY").is_some()
-            || std::env::var_os("WAYLAND_SOCKET").is_some());
-    if wayland || cfg!(target_os = "macos") {
+    HIDDEN.store(true, Ordering::Release);
+    if minimizes() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     } else {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -1021,6 +1040,7 @@ impl eframe::App for App {
             // --background, and the Linux shortcut only restores it.
             #[cfg(target_os = "linux")]
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            HIDDEN.store(false, Ordering::Release);
             self.dialog = None;
             self.query = Query::default();
             self.switch_mode(ctx, true);
@@ -1045,6 +1065,24 @@ impl eframe::App for App {
             hide(ctx);
         }
         self.initial = false;
+        // A minimized window can come back without the app's doing, and then
+        // takes the focus. One hidden on X11 is only ever shown by the app,
+        // and may yet be told of a focus and a pointer it has already lost.
+        let back = ctx.input(|i| {
+            i.events.iter().any(|e| match e {
+                Event::PointerButton { pressed: true, .. } => true,
+                Event::WindowFocused(true) => minimizes(),
+                _ => false,
+            })
+        });
+        if back {
+            HIDDEN.store(false, Ordering::Release);
+        }
+        let away =
+            HIDDEN.load(Ordering::Acquire) || ctx.input(|i| i.viewport().minimized == Some(true));
+        #[cfg(windows)]
+        let away = away || tray::hidden();
+        self.worker.show(!away);
         if self.focus || ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab)) {
             self.row_focus = false;
         }

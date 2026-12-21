@@ -432,9 +432,21 @@ fn serve_at(
             socket: Some(socket.clone()),
         };
         private(&file, &serde_json::to_vec(&endpoint)?)?;
-        listener.set_nonblocking(true)?;
         let accept = move || listener.accept().map(|(s, _)| s);
-        listen(accept, file, roots, latest, stop, token, Some(socket));
+        let knock = {
+            let socket = socket.clone();
+            move || drop(std::os::unix::net::UnixStream::connect(&socket))
+        };
+        listen(
+            accept,
+            knock,
+            file,
+            roots,
+            latest,
+            stop,
+            token,
+            Some(socket),
+        );
         return Ok(());
     }
     #[cfg(not(unix))]
@@ -447,14 +459,24 @@ fn serve_at(
         socket: None,
     };
     private(&file, &serde_json::to_vec(&endpoint)?)?;
-    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
     let accept = move || listener.accept().map(|(s, _)| s);
-    listen(accept, file, roots, latest, stop, token, None);
+    let knock = move || {
+        drop(TcpStream::connect_timeout(
+            &address,
+            Duration::from_millis(500),
+        ))
+    };
+    listen(accept, knock, file, roots, latest, stop, token, None);
     Ok(())
 }
 
+// `accept` waits for the next asker however long that takes, so an idle app
+// sleeps and a question is heard at once. `knock` ends the wait by asking.
+#[allow(clippy::too_many_arguments)]
 fn listen<S: Line>(
     mut accept: impl FnMut() -> std::io::Result<S> + Send + 'static,
+    knock: impl Fn() + Send + 'static,
     file: PathBuf,
     roots: Vec<PathBuf>,
     latest: Arc<Mutex<Option<Arc<Snapshot>>>>,
@@ -465,12 +487,28 @@ fn listen<S: Line>(
     let mine = token.clone();
     let roots = Arc::new(roots);
     let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (ended, end) = std::sync::mpsc::channel::<()>();
+    let halt = stop.clone();
     std::thread::spawn(move || {
+        // Until the thread below is gone, and `ended` with it.
+        while end.recv_timeout(Duration::from_millis(500))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            if halt.load(Ordering::Relaxed) {
+                knock();
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let _ended = ended;
         while !stop.load(Ordering::Relaxed) {
             let Ok(stream) = accept() else {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             };
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             // A few askers at a time is plenty. More, as someone holding
             // connections open without a word would make, are turned away.
             if open.load(Ordering::Relaxed) >= 32 {

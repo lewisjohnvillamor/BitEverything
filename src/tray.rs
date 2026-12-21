@@ -3,7 +3,7 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
 };
 use windows_sys::{
     Win32::{
@@ -14,6 +14,7 @@ use windows_sys::{
 };
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static RESTART: AtomicU32 = AtomicU32::new(0);
 const CALLBACK: u32 = WM_APP + 238;
 const PROPERTY: *const u16 = w!("BitEverything.Window.1");
@@ -62,12 +63,20 @@ unsafe fn attach(hwnd: HWND) {
             return;
         }
         SetPropW(hwnd, PROPERTY, 1usize as HANDLE);
+        WINDOW.store(hwnd as isize, Ordering::Relaxed);
         RESTART.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
             Ordering::Relaxed,
         );
         update(hwnd, NIM_ADD);
     }
+}
+
+/// Whether the window was put away to the tray.
+pub fn hidden() -> bool {
+    let hwnd = WINDOW.load(Ordering::Relaxed) as HWND;
+    // A null handle is no window, which counts as neither.
+    !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) == 0 }
 }
 
 pub fn active() -> bool {
