@@ -2,7 +2,8 @@
 //! `cargo run --release --no-default-features --example content -- FOLDER -- 'content:word' ...`
 //! `COLD=1` empties the system's file caches before each search (Linux, as
 //! root). `RUNS=n` repeats each. `BLANK=n` adds that many made-up names, so
-//! the folder is a small part of a large index.
+//! the folder is a small part of a large index. `STOP=ms` gives each search up
+//! after that long and prints how long it took to end.
 use biteverything::{
     index::{self, Directory, Settings, Snapshot},
     search::Query,
@@ -82,6 +83,18 @@ fn main() {
                 text: text.clone(),
                 ..Query::default()
             };
+            if let Some(ms) = number("STOP") {
+                let wait = std::time::Duration::from_millis(ms as u64);
+                let begun = std::time::Instant::now();
+                let end = query.search(data.clone(), || begun.elapsed() > wait);
+                let took = begun.elapsed().saturating_sub(wait);
+                println!(
+                    "{text}\t{}\t{:.3}",
+                    end.is_none(),
+                    took.as_secs_f64() * 1000.
+                );
+                continue;
+            }
             // When the first match was there to show.
             let mut first = None;
             let page = query
