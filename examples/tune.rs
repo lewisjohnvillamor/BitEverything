@@ -138,11 +138,13 @@ fn main() {
     if has("--low-memory") {
         biteverything::folders::spill_to(Some(work.clone()));
     }
+    let began = std::time::Instant::now();
     let loaded = store::load(&work.join("index.bin"), true).expect("an index");
     if has("--changes") {
         return changes(loaded.runs(), runs);
     }
     let data = Arc::new(Snapshot::of_runs(loaded.runs()));
+    println!("load\t{:.1}\t0", began.elapsed().as_secs_f64() * 1000.0);
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     for key in ["RssAnon:", "RssFile:"] {
         if let Some(l) = status.lines().find(|l| l.starts_with(key)) {

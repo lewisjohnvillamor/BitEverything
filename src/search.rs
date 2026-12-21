@@ -1,5 +1,5 @@
 use crate::{
-    folders::{Block, Folder, Paths, order},
+    folders::{Block, Folder, Needs, Paths, order},
     index::{Entry, Kind, Snapshot},
 };
 use memchr::memmem::Finder;
@@ -958,6 +958,16 @@ impl Query {
             n => n.saturating_add(SPARE),
         };
         let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
+        // The text a block has to hold somewhere, whole or in pieces.
+        let needs = Needs::of(
+            terms
+                .iter()
+                .filter_map(|t| match &t.field {
+                    Field::Name(f) if !t.negate => Some(f.needle()),
+                    _ => None,
+                })
+                .chain(required.iter().map(Finder::needle)),
+        );
         // Every entry of an allowed folder matches.
         let every = required.is_none() && terms.is_empty() && kinds == [true; Kind::ALL.len()];
         let bar = AtomicU64::new(u64::MAX);
@@ -991,6 +1001,9 @@ impl Query {
                         .iter()
                         .any(|r| r.start < span.end && span.start < r.end)
                 {
+                    continue;
+                }
+                if !needs.may_be_in(block) {
                     continue;
                 }
                 // The entries of folders that can match, those of folders

@@ -115,11 +115,66 @@ pub struct Block {
     pub(crate) names: Text,
     pub(crate) ids: Slab<u64>,
     stamps: Slab<i64>,
+    // Which three bytes in a row its folded names hold, hashed to a bit
+    // each, as `trigrams` tells. Only a block in a mapped file has it: there
+    // it saves reading the names back from the disk. Empty in memory.
+    grams: Slab<u64>,
     // A bit per folder: listed by this process rather than restored.
     fresh: Box<[AtomicU64]>,
 }
 
+// The hash of each three bytes in a row.
+fn trigrams(text: &[u8]) -> impl Iterator<Item = u32> {
+    text.windows(3).map(|w| {
+        (u32::from(w[0]) | u32::from(w[1]) << 8 | u32::from(w[2]) << 16).wrapping_mul(0x9E37_79B1)
+    })
+}
+
+/// What a block has to hold for a name in it to hold every one of some
+/// needles. A set bit may stand for several trigrams, so this can only rule
+/// a block out, never in.
+pub(crate) struct Needs(Vec<u32>);
+
+impl Needs {
+    pub(crate) fn of<'a>(needles: impl Iterator<Item = &'a [u8]>) -> Self {
+        let mut all: Vec<u32> = needles.flat_map(trigrams).collect();
+        all.sort_unstable();
+        all.dedup();
+        Self(all)
+    }
+
+    pub(crate) fn may_be_in(&self, block: &Block) -> bool {
+        let grams = &*block.grams;
+        // The top bits of the hash pick one of a power of two.
+        let shift = 32 - (grams.len() * 64).max(1).ilog2();
+        grams.is_empty()
+            || self.0.iter().all(|h| {
+                let bit = (h >> shift) as usize;
+                grams[bit / 64] >> (bit % 64) & 1 != 0
+            })
+    }
+}
+
 impl Block {
+    // About two bits an entry. More would let hardly fewer blocks through:
+    // most that pass wrongly do hold every trigram, in different names.
+    fn trigrams(&self) -> Vec<u64> {
+        let words = (self.entries.len() / 32)
+            .next_power_of_two()
+            .clamp(16, 1 << 14);
+        let shift = 32 - (words * 64).ilog2();
+        let mut set = vec![0_u64; words];
+        let names = self.names.as_bytes();
+        for e in self.entries.iter() {
+            let start = e.start as usize;
+            for h in trigrams(&names[start..start + e.len()]) {
+                let bit = (h >> shift) as usize;
+                set[bit / 64] |= 1 << (bit % 64);
+            }
+        }
+        set
+    }
+
     pub fn len(&self) -> usize {
         self.ids.len()
     }
@@ -350,11 +405,18 @@ enum Sealed {
 
 // Where a spilled block's arrays are in the file, and its fresh marks.
 struct Layout {
-    at: [(usize, usize); 7],
+    at: [(usize, usize); ARRAYS],
+    // The trigrams, until every block is written: they go together at the
+    // end, so that a search reads them in one sweep.
+    grams: Slab<u64>,
     fresh: Box<[AtomicU64]>,
     // A check over its arrays, for a file kept for later launches.
     sum: u64,
 }
+
+// The arrays of a block in a file, and the bytes an item of each takes.
+const ARRAYS: usize = 8;
+const SIZES: [usize; ARRAYS] = [1, 4, 4, 16, 1, 8, 8, 8];
 
 /// Tests that set where runs go take turns: the place is the process's.
 #[cfg(test)]
@@ -376,9 +438,9 @@ pub fn spilling() -> bool {
 
 // What a kept map file ends with: a mark, its layout's version, the copy
 // it maps, how many blocks, and where their table is. The table gives each
-// block's seven arrays and a check over them.
+// block's arrays and a check over them.
 const KEPT: u64 = u64::from_le_bytes(*b"BitEvMap");
-const KEPT_VERSION: u64 = 2;
+const KEPT_VERSION: u64 = 3;
 
 /// The run a kept map file holds, if it maps the copy `generation` and is
 /// sound. Every name is checked to be text before any is used.
@@ -400,16 +462,17 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
         return None;
     }
     let (count, table) = (usize::try_from(t[3]).ok()?, usize::try_from(t[4]).ok()?);
-    let table = words(table, count.checked_mul(15)?)?;
+    let row = ARRAYS * 2 + 1;
+    let table = words(table, count.checked_mul(row)?)?;
     let end = usize::try_from(t[4]).ok()?;
     let mut layouts = Vec::with_capacity(count);
     for b in 0..count {
-        let mut at = [(0, 0); 7];
+        let mut at = [(0, 0); ARRAYS];
         // Each array whole before the table, on a boundary its items allow.
-        for (k, size) in [1, 4, 4, 16, 1, 8, 8].into_iter().enumerate() {
+        for (k, size) in SIZES.into_iter().enumerate() {
             let (place, len) = (
-                table[b * 15 + k * 2] as usize,
-                table[b * 15 + k * 2 + 1] as usize,
+                table[b * row + k * 2] as usize,
+                table[b * row + k * 2 + 1] as usize,
             );
             if place % size.min(8) != 0 || place.checked_add(len.checked_mul(size)?)? > end {
                 return None;
@@ -417,14 +480,22 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
             at[k] = (place, len);
         }
         let folders = at[5].1;
+        if !at[7].1.is_power_of_two() || at[7].1 > 1 << 14 {
+            return None;
+        }
         if at[2].1 != folders + 1 || at[6].1 != folders || at[1].1 != folders.div_ceil(RESTART) {
             return None;
         }
         let fresh = (0..folders.div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
-        let sum = table[b * 15 + 14];
-        layouts.push(Layout { at, fresh, sum });
+        let sum = table[b * row + ARRAYS * 2];
+        layouts.push(Layout {
+            at,
+            grams: vec![].into(),
+            fresh,
+            sum,
+        });
     }
     // Damage anywhere in a block, which the checks below could miss, shows
     // as a check that no longer matches.
@@ -450,13 +521,12 @@ pub fn open_map(path: &Path, generation: u64) -> Option<Run> {
     Some(Run::new(blocks))
 }
 
-// The bytes of a block's seven arrays, by where each starts and how many
-// items it holds, checked as one.
-fn digest(at: [(usize, usize); 7], bytes: &[u8]) -> u64 {
-    let sizes = [1, 4, 4, 16, 1, 8, 8];
+// The bytes of a block's arrays, by where each starts and how many items it
+// holds, checked as one.
+fn digest(at: [(usize, usize); ARRAYS], bytes: &[u8]) -> u64 {
     combine(
         at.iter()
-            .zip(sizes)
+            .zip(SIZES)
             .map(|(&(place, len), size)| &bytes[place..place + len * size]),
     )
 }
@@ -472,7 +542,8 @@ fn combine<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
 const SPILL_AFTER: usize = 32;
 
 impl Block {
-    fn write(&self, spill: &mut Spill) -> std::io::Result<[(usize, usize); 7]> {
+    // All but the trigrams.
+    fn write(&self, spill: &mut Spill) -> std::io::Result<[(usize, usize); ARRAYS]> {
         Ok([
             (spill.put(&self.paths)?, self.paths.len()),
             (spill.put(&self.restarts)?, self.restarts.len()),
@@ -481,11 +552,12 @@ impl Block {
             (spill.put(self.names.as_bytes())?, self.names.len()),
             (spill.put(&self.ids)?, self.ids.len()),
             (spill.put(&self.stamps)?, self.stamps.len()),
+            (0, 0),
         ])
     }
 
     // The check `digest` takes over the same arrays once written.
-    fn digest(&self) -> u64 {
+    fn digest(&self, grams: &[u64]) -> u64 {
         fn raw<T>(items: &[T]) -> &[u8] {
             // Plain data, as it is written to the file.
             unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, size_of_val(items)) }
@@ -498,12 +570,13 @@ impl Block {
             self.names.as_bytes(),
             raw(&self.ids),
             raw(&self.stamps),
+            raw(grams),
         ];
         combine(parts.into_iter())
     }
 
     fn mapped(map: &Arc<Map>, layout: Layout) -> Block {
-        let [p, r, f, e, n, i, s] = layout.at;
+        let [p, r, f, e, n, i, s, g] = layout.at;
         Block {
             paths: Slab::Mapped(map.clone(), p.0, p.1),
             restarts: Slab::Mapped(map.clone(), r.0, r.1),
@@ -512,6 +585,10 @@ impl Block {
             names: Text::mapped(map.clone(), n.0, n.1),
             ids: Slab::Mapped(map.clone(), i.0, i.1),
             stamps: Slab::Mapped(map.clone(), s.0, s.1),
+            grams: match g.1 {
+                0 => layout.grams,
+                len => Slab::Mapped(map.clone(), g.0, len),
+            },
             fresh: layout.fresh,
         }
     }
@@ -606,6 +683,7 @@ impl Builder {
             names: std::mem::take(&mut self.names).into(),
             ids: std::mem::take(&mut self.ids).into(),
             stamps: std::mem::take(&mut self.stamps).into(),
+            grams: vec![].into(),
             fresh: std::mem::take(&mut self.fresh)
                 .into_iter()
                 .map(AtomicU64::new)
@@ -654,20 +732,47 @@ impl Builder {
                 .iter()
                 .map(|w| AtomicU64::new(w.load(Relaxed)))
                 .collect();
+            let grams = block.trigrams();
             let sum = if self.kept.is_some() {
-                block.digest()
+                block.digest(&grams)
             } else {
                 0
             };
-            *sealed = Sealed::Spilled(Layout { at, fresh, sum });
+            *sealed = Sealed::Spilled(Layout {
+                at,
+                grams: grams.into(),
+                fresh,
+                sum,
+            });
         }
     }
 
     fn finish(mut self) -> Run {
         self.seal();
+        let mut whole = self.done.iter().all(|s| matches!(s, Sealed::Spilled(_)));
+        if let Some(spill) = self.spill.as_mut() {
+            let mut places = vec![];
+            for sealed in &self.done {
+                if let Sealed::Spilled(l) = sealed {
+                    places.push(spill.put(&l.grams).map(|at| (at, l.grams.len())));
+                }
+            }
+            // Those not in the file for sure stay in memory.
+            if spill.flush().is_ok() {
+                let mut places = places.into_iter();
+                for sealed in &mut self.done {
+                    if let Sealed::Spilled(l) = sealed
+                        && let Some(Ok(at)) = places.next()
+                    {
+                        l.at[ARRAYS - 1] = at;
+                    }
+                }
+            } else {
+                whole = false;
+            }
+        }
         // A file kept for later launches ends with the table of its blocks,
         // once every block is in it.
-        let whole = self.done.iter().all(|s| matches!(s, Sealed::Spilled(_)));
         if let (Some((_, generation)), Some(spill)) = (self.kept, self.spill.as_mut())
             && spill.is_kept()
             && whole
@@ -2310,6 +2415,82 @@ mod spilled {
         assert_eq!(folders.by_id(77).unwrap(), Path::new("/s/000077/Leaf"));
         folders.set_fresh(Path::new("/s/000077/Leaf"));
         assert_eq!(folders.fresh(Path::new("/s/000077/Leaf")), Some(true));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    // The trigrams of mapped blocks rule out blocks, and never one that
+    // holds a match.
+    #[test]
+    fn mapped_blocks_are_passed_over_without_losing_matches() {
+        use crate::{index::Snapshot, search::Query};
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seed = 88_172_645_463_325_252_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % n
+        };
+        let words = ["invoice", "Résumé", "日本", "atlas", "x", "Budget", "ab"];
+        let dirs: Vec<Directory> = (0..4000)
+            .map(|i| {
+                let mut d = Directory::new(Arc::from(PathBuf::from(format!("/s/{i:06}"))));
+                for _ in 0..150 {
+                    let (a, b) = (words[next(7)], words[next(7)]);
+                    // Some words in only a few blocks each.
+                    let part = i / 200;
+                    d.push(&format!("{a}{part}q{b}.pdf"), next(9) == 0, 1, 1);
+                }
+                d.push(&format!("only{i}here.txt"), false, 1, 1);
+                d
+            })
+            .collect();
+        let folder = std::env::temp_dir().join(format!("bit-grams-{}", std::process::id()));
+        let held = build(dirs.iter().map(Directory::copy).collect());
+        spill_to(Some(folder.clone()));
+        let mapped = build(dirs);
+        spill_to(None);
+        assert!(held.blocks.iter().all(|b| b.grams.is_empty()));
+        assert!(matches!(mapped.blocks[0].grams, Slab::Mapped(..)));
+        let passed = |text: &str| {
+            let needs = Needs::of([text.as_bytes()].into_iter());
+            mapped.blocks.iter().filter(|b| needs.may_be_in(b)).count()
+        };
+        assert_eq!(passed("wholly absent"), 0);
+        assert_eq!(passed("ab"), mapped.blocks.len());
+        assert!((1..=4).contains(&passed("only1234here")));
+        let (held, mapped) = (
+            Arc::new(Snapshot::of_run(held)),
+            Arc::new(Snapshot::of_run(mapped)),
+        );
+        for text in [
+            "only1234here",
+            "only77",
+            "invoice7q",
+            "résumé12qatlas",
+            "日本3q",
+            "本1",
+            "q",
+            "zzqx",
+            "atlas ext:txt",
+            "ext:txt 99here",
+            "regex:^only12\\d+here",
+            "-invoice only5",
+            "x19qx path:0039",
+        ] {
+            let q = Query {
+                text: text.into(),
+                limit: 100,
+                ..Query::default()
+            };
+            let a = q.search(held.clone(), || false).unwrap();
+            let b = q.search(mapped.clone(), || false).unwrap();
+            assert_eq!(a.total, b.total, "{text}");
+            let paths = |r: &crate::search::Results| -> Vec<PathBuf> {
+                (0..r.hits.len()).map(|i| r.path(i)).collect()
+            };
+            assert_eq!(paths(&a), paths(&b), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
