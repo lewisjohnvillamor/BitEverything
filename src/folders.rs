@@ -321,11 +321,6 @@ impl Block {
                 e
             })
             .collect();
-        for e in &dir.entries {
-            let [a, b] = crate::index::pairs(dir.folded(e).as_bytes());
-            dir.pairs[0] |= a;
-            dir.pairs[1] |= b;
-        }
         dir.id = self.ids[i];
         dir.stamp = self.stamps[i];
         dir.fresh = self.fresh(i).into();

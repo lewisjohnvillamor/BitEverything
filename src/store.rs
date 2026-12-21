@@ -298,9 +298,6 @@ fn decode(
             ORIGINAL => memchr::memchr(0, names.as_bytes().get(end..)?)? + 1,
             _ => return None,
         };
-        let [a, b] = crate::index::pairs(name.as_bytes());
-        dir.pairs[0] |= a;
-        dir.pairs[1] |= b;
         dir.entries
             .push(Entry::new(start, folded, kind, case, size, modified));
         start = end + after;
