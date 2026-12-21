@@ -456,6 +456,27 @@ mod tests {
     }
 }
 
+/// Give memory that was freed, but that the allocator keeps for later, back
+/// to the system. Takes a few milliseconds, so it is for after a lot of work.
+pub fn hand_back() {
+    // Neither call takes or keeps a pointer of ours. The macOS one goes over
+    // every zone when given none, and frees as much as it can when given 0.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe { malloc_trim(0) };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
 /// What this process takes: memory of its own held in RAM, counted as Task
 /// Manager and Activity Monitor count it, and processor time used so far.
 /// Pages of files it maps, as in the low-memory mode, are not its own.

@@ -2011,6 +2011,7 @@ struct Group {
 }
 
 const SAVE_SCANNING: Duration = Duration::from_secs(5 * 60);
+const TIDY: Duration = Duration::from_secs(3);
 const SAVE_SETTLED: Duration = Duration::from_secs(30 * 60);
 
 /// The spelling a folder is known by: links resolved and, on Windows, the
@@ -2129,14 +2130,7 @@ pub fn run(
     }
     // Loading freed many small pieces across threads. Hand them back, so
     // the app holds what the index takes and no more.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // Takes and keeps no pointers.
-        unsafe { malloc_trim(0) };
-    }
+    system::hand_back();
     // A folder listed under different exclusions has to be listed again.
     let forced: Vec<PathBuf> = saved
         .excluded
@@ -2211,8 +2205,17 @@ pub fn run(
         // while the file still holds what the settings no longer cover.
         let (mut written, mut since, mut first, mut failed) = (0, Instant::now(), true, false);
         let (mut began, mut positions) = (Some(Instant::now()), 0);
+        // A scan and a save leave many small pieces of memory behind, on a
+        // first scan as much as the index itself. They are handed back a
+        // moment later, once whoever shows results has let go of the index
+        // as it was before.
+        let mut littered = false;
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(TICK / 2);
+            if littered && since.elapsed() >= TIDY {
+                littered = false;
+                system::hand_back();
+            }
             let Some(path) = &cache else {
                 continue;
             };
@@ -2239,6 +2242,7 @@ pub fn run(
             }
             failed = ledger.save(path, &settings, &snapshot, &stop).is_err();
             since = Instant::now();
+            littered = !snapshot.scanning;
             if !failed {
                 // What is written need not be logged any more.
                 for (i, (view, parked)) in snapshot.views.iter().zip(&snapshot.parked).enumerate() {

@@ -373,8 +373,10 @@ impl App {
         self.scroll = Some(0.);
         self.query.limit = PAGE;
         // A search far slower than a frame is not waited for: the letters
-        // typed matter more then.
-        let hopeful = !self.loading && self.results.elapsed < WAIT * 4;
+        // typed matter more then. Nor is the list of everything, which the
+        // shortcut asks for while its window has yet to appear.
+        let hopeful =
+            !self.loading && !self.query.text.is_empty() && self.results.elapsed < WAIT * 4;
         self.asked = self.query.clone();
         self.waiting = true;
         self.worker.submit(self.query.clone());
