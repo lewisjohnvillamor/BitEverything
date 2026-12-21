@@ -855,7 +855,7 @@ pub fn trace(what: impl FnOnce() -> String) {
             .filter(|v| !v.is_empty())
             .map(|_| Instant::now())
     }) {
-        eprintln!("[{:7.2} s] {}", start.elapsed().as_secs_f64(), what());
+        eprintln!("[{:9.4} s] {}", start.elapsed().as_secs_f64(), what());
     }
 }
 

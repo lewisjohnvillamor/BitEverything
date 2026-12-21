@@ -14,7 +14,7 @@ mod tray;
 mod worker;
 
 use biteverything::{
-    index::{Kind, Settings},
+    index::{Kind, Settings, trace},
     search::{PAGE, Query, Results, Sort},
 };
 use design::*;
@@ -172,7 +172,9 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, logo: &IconData, listener: Option<Listener>) -> Self {
         let ctx = &cc.egui_ctx;
+        trace(|| "window: made".into());
         design::setup(ctx);
+        trace(|| "window: fonts and style set".into());
         #[cfg(unix)]
         let called = listener.map(|l| instance::serve(l, ctx.clone()));
         #[cfg(not(unix))]
@@ -194,6 +196,7 @@ impl App {
         let hotkey = shortcut.set(&prefs.hotkey).err();
         let hotkey_live = hotkey.is_none() && !prefs.hotkey.is_empty();
         let message = message.or(unread).or(hotkey);
+        trace(|| "window: settings read, shortcut set".into());
         let worker = Worker::new(
             ctx.clone(),
             config.clone(),
@@ -908,6 +911,19 @@ impl eframe::App for App {
         self.worker.finish();
     }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        trace(|| {
+            let typed = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Text(_) | Event::Key { pressed: true, .. }))
+                    .count()
+            });
+            format!(
+                "window: frame {} begins, {typed} keys, because {:?}",
+                ctx.cumulative_pass_nr(),
+                ctx.repaint_causes()
+            )
+        });
         self.poll();
         while let Ok(problem) = self.failed.1.try_recv() {
             self.notify(problem);
@@ -1041,10 +1057,19 @@ impl eframe::App for App {
                 })
             }
         }
+        trace(|| {
+            format!(
+                "window: frame laid out, {} of {} results for {:?}",
+                self.results.hits.len(),
+                self.results.total,
+                self.query.text
+            )
+        });
     }
 }
 
 fn main() -> eframe::Result {
+    trace(|| "window: program began".into());
     #[cfg(windows)]
     if tray::activate_existing() {
         return Ok(());

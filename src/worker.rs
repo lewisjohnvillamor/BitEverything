@@ -129,6 +129,7 @@ impl Worker {
                 if quit.load(Ordering::Acquire) {
                     break;
                 }
+                index::trace(|| format!("search: begins for {:?}", query.text));
                 let cancel =
                     || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
                 let found = data.clone().and_then(|snapshot| match &last {
@@ -140,6 +141,7 @@ impl Worker {
                         tried = None;
                     }
                     results.suggestion = tried.clone().flatten();
+                    index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
                     last = Some((query.clone(), results.basis()));
                     // Nothing found shows at once. A spelling to try
                     // follows when one turns up.
