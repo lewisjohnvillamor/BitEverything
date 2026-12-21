@@ -862,9 +862,10 @@ pub struct Run {
     // Folders and entries not marked dead.
     live: usize,
     count: usize,
-    // Folders by id, when a journal names them that way: sorted pairs of id
-    // and ordinal.
-    ids: Option<Arc<[(u64, u32)]>>,
+    // Folders by id, when a journal names them that way: the low half of
+    // each id, which on NTFS is its place in the file table and tells nearly
+    // all apart, above the folder's ordinal, sorted. The block has the rest.
+    ids: Option<Arc<[u64]>>,
 }
 
 impl Run {
@@ -1075,7 +1076,7 @@ impl Run {
         let mut ids = Vec::with_capacity(self.total());
         for (b, block) in self.blocks.iter().enumerate() {
             for i in 0..block.len() {
-                ids.push((block.ids[i], (self.starts[b] + i) as u32));
+                ids.push(block.ids[i] << 32 | (self.starts[b] + i) as u64);
             }
         }
         ids.sort_unstable();
@@ -1084,12 +1085,13 @@ impl Run {
 
     fn by_id(&self, id: u64) -> Option<usize> {
         let ids = self.ids.as_ref()?;
-        let from = ids.partition_point(|&(i, _)| i < id);
+        let low = id & u64::from(u32::MAX);
+        let from = ids.partition_point(|&i| i >> 32 < low);
         ids[from..]
             .iter()
-            .take_while(|&&(i, _)| i == id)
-            .map(|&(_, o)| o as usize)
-            .find(|&o| !self.dead(o))
+            .take_while(|&&i| i >> 32 == low)
+            .map(|&i| i as u32 as usize)
+            .find(|&o| !self.dead(o) && self.id_at(o) == id)
     }
 
     pub(crate) fn blocks(&self) -> &[Arc<Block>] {
@@ -2487,5 +2489,26 @@ mod spilled {
             assert_eq!(paths(&a), paths(&b), "{text}");
         }
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    // A reused file record keeps its number under a new sequence.
+    #[test]
+    fn ids_alike_in_their_low_half_are_told_apart() {
+        let dirs = (0..300_u64)
+            .map(|i| {
+                let mut d = Directory::new(Arc::from(PathBuf::from(format!("/s/{i:03}"))));
+                d.id = (i % 3 + 1) << 48 | (i / 3);
+                d
+            })
+            .collect();
+        let folders = Folders::from_run(build(dirs), true);
+        for i in 0..300_u64 {
+            let id = (i % 3 + 1) << 48 | (i / 3);
+            assert_eq!(
+                folders.by_id(id).unwrap(),
+                PathBuf::from(format!("/s/{i:03}"))
+            );
+            assert!(!folders.has_id(id | 1 << 60));
+        }
     }
 }
