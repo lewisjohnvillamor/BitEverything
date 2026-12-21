@@ -116,9 +116,8 @@ impl App {
             }
         });
         self.offset = out.state.offset.y;
-        if next && !self.waiting && self.query.limit <= self.results.hits.len() {
-            self.query.limit = self.query.limit.saturating_mul(2);
-            self.worker.submit(self.query.clone());
+        if next {
+            self.more();
         }
         if open {
             self.action(ui.ctx(), Action::Open)
@@ -152,6 +151,8 @@ impl App {
         p.hline(0. ..=w, h - 38., Stroke::new(1_f32, line()));
         let status = if self.results.snapshot.scanning {
             "Updating"
+        } else if self.results.partial {
+            "results so far"
         } else {
             "results"
         };

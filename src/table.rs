@@ -290,9 +290,8 @@ impl App {
         if let Some(a) = action {
             self.action(ui.ctx(), a)
         }
-        if next && !self.waiting && self.query.limit <= self.results.hits.len() {
-            self.query.limit = self.query.limit.saturating_mul(2);
-            self.worker.submit(self.query.clone());
+        if next {
+            self.more();
         }
     }
 }

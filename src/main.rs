@@ -348,7 +348,10 @@ impl App {
 
     fn poll(&mut self) {
         if let Some(result) = self.worker.poll() {
-            if !self.waiting && self.selected < self.results.hits.len() {
+            // While a search inside files goes on, the top row stays chosen
+            // unless the user picked it.
+            let top = self.results.partial && self.selected == 0 && !self.row_focus;
+            if !self.waiting && !top && self.selected < self.results.hits.len() {
                 self.selected = result
                     .position(&self.results.path(self.selected))
                     .unwrap_or(0);
@@ -383,6 +386,19 @@ impl App {
         if hopeful {
             self.worker.wait(WAIT);
             self.poll();
+        }
+    }
+
+    /// Ask for a longer page, near the end of this one.
+    fn more(&mut self) {
+        let shown = self.results.hits.len();
+        if !self.waiting
+            && !self.results.partial
+            && self.query.limit <= shown
+            && shown < self.results.total
+        {
+            self.query.limit = shown.saturating_mul(2);
+            self.worker.submit(self.query.clone());
         }
     }
 
@@ -802,6 +818,8 @@ impl App {
         let s = &self.results.snapshot;
         let (color, status) = if self.loading || s.scanning {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
+        } else if self.results.partial || self.waiting && self.query.reads_contents() {
+            (blue(), "Reading files…".into())
         } else if s.watch_failed {
             (
                 rgb(0xc77512),

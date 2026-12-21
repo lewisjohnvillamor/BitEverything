@@ -47,16 +47,16 @@ impl Pace {
             _ if !self.changed => None,
             None => Some(Duration::ZERO),
             Some((began, took)) => {
-                // A large index that takes long to search is not searched
-                // more than a tenth of the time.
-                let pace = (took * 10)
-                    .min(UNSEEN)
-                    .max(if seen { PACE } else { UNSEEN });
+                // What takes long is not done more than a tenth of the time:
+                // a large index, or files read for what is inside them, which
+                // would keep the disk busy for as long as the query stands.
+                let pace = (took * 10).min(REST).max(if seen { PACE } else { UNSEEN });
                 Some(pace.saturating_sub(began.elapsed()))
             }
         }
     }
 
+    /// A search that began then is done.
     fn done(&mut self, began: Instant) {
         *self = Self {
             last: Some((began, began.elapsed())),
@@ -64,6 +64,13 @@ impl Pace {
         };
     }
 }
+
+/// The longest a search inside files rests before a change to the index has
+/// them read again.
+const REST: Duration = Duration::from_secs(60);
+/// How many matches inside files are kept for scrolling. A longer page would
+/// mean reading every file again.
+const KEPT: usize = 100_000;
 
 /// Paint the window once for something that came between frames. A plain
 /// request paints twice, the second time only to settle animations, which
@@ -272,10 +279,19 @@ impl Worker {
                 index::trace(|| format!("search: begins for {:?}", query.text));
                 let cancel =
                     || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
-                let found = match &last {
-                    Some((q, r)) => query.follow(q, r, snapshot, cancel),
-                    None => query.search(snapshot, cancel),
+                let mut query = query.clone();
+                if query.reads_contents() {
+                    query.limit = query.limit.max(KEPT);
+                }
+                // Made again for a change, it leaves the whole page there
+                // until it is done.
+                let mut show = |page: Results| {
+                    if pace.asked && output.put(id, page, cancel) {
+                        repaint(&window);
+                    }
                 };
+                let before = last.as_ref().map(|(q, r)| (q, r));
+                let found = query.search_live(before, snapshot, cancel, &mut show);
                 // Given up for a newer one, which is on its way here.
                 let Some(mut results) = found else {
                     continue;
