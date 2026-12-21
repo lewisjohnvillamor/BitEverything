@@ -110,8 +110,12 @@ impl Worker {
         thread::spawn(move || {
             let mut data: Option<Arc<Snapshot>> = None;
             let mut id = 0;
-            // The last finished search, for the next keystroke to narrow.
+            // The last finished search, for the next keystroke to narrow and
+            // for a change on disk to be taken in without searching afresh.
             let mut last: Option<(Query, Results)> = None;
+            // The spelling looked for when it found nothing, and what came
+            // of it: kept while the query stands, however the disk changes.
+            let mut tried: Option<Option<String>> = None;
             while let Ok(first) = requests.recv() {
                 for req in std::iter::once(first).chain(requests.try_iter()) {
                     match req {
@@ -127,19 +131,19 @@ impl Worker {
                 }
                 let cancel =
                     || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
-                let earlier = last.as_ref().filter(|(q, r)| {
-                    data.as_ref().is_some_and(|s| Arc::ptr_eq(s, &r.snapshot)) && query.narrows(q)
+                let found = data.clone().and_then(|snapshot| match &last {
+                    Some((q, r)) => query.follow(q, r, snapshot, cancel),
+                    None => query.search(snapshot, cancel),
                 });
-                let found = match (earlier, &data) {
-                    (Some((_, r)), _) => query.refine(r, cancel),
-                    (None, Some(snapshot)) => query.search(snapshot.clone(), cancel),
-                    (None, None) => None,
-                };
-                if let Some(results) = found {
+                if let Some(mut results) = found {
+                    if results.total > 0 || last.as_ref().is_none_or(|(q, _)| *q != query) {
+                        tried = None;
+                    }
+                    results.suggestion = tried.clone().flatten();
                     last = Some((query.clone(), results.basis()));
                     // Nothing found shows at once. A spelling to try
                     // follows when one turns up.
-                    let empty = results.total == 0 && !results.snapshot.scanning;
+                    let empty = results.total == 0 && !results.snapshot.scanning && tried.is_none();
                     let page = empty.then(|| {
                         let mut page = results.basis();
                         page.elapsed = results.elapsed;
@@ -147,16 +151,20 @@ impl Worker {
                     });
                     *output.lock().unwrap() = Some((id, results));
                     ctx.request_repaint();
-                    if let Some(mut page) = page
-                        && let Some(hint) =
-                            biteverything::filters::suggest(&page.snapshot, &query, cancel)
-                    {
-                        page.suggestion = Some(hint);
-                        let mut out = output.lock().unwrap();
+                    if let Some(mut page) = page {
+                        let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
                         // Unless a newer search has begun meanwhile.
-                        if !cancel() {
-                            *out = Some((id, page));
-                            ctx.request_repaint();
+                        if cancel() {
+                            continue;
+                        }
+                        tried = Some(hint.clone());
+                        if hint.is_some() {
+                            page.suggestion = hint;
+                            let mut out = output.lock().unwrap();
+                            if !cancel() {
+                                *out = Some((id, page));
+                                ctx.request_repaint();
+                            }
                         }
                     }
                 }

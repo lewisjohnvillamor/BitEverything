@@ -50,6 +50,81 @@ fn read_bytes() -> f64 {
         / 1048576.0
 }
 
+// A query left standing while one folder at a time changes on disk: what each
+// change costs when everything is searched again, and when only what changed
+// is, with the time all threads took as well.
+fn changes(runs: Vec<biteverything::folders::Run>, times: usize) {
+    let mut folders = biteverything::folders::Folders::from_runs(runs, false);
+    let first = Snapshot::of_view(folders.view());
+    let mut paths = vec![];
+    let mut n = 0;
+    first.each(|f| {
+        if n % 1001 == 0 {
+            paths.push(f.path());
+        }
+        n += 1;
+    });
+    drop(first);
+    let cpu = || -> f64 {
+        let text = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        let after = text.rsplit_once(')').map_or("", |t| t.1);
+        let f: Vec<f64> = after
+            .split_whitespace()
+            .map(|w| w.parse().unwrap_or(0.0))
+            .collect();
+        f.get(11).unwrap_or(&0.0) * 10.0 + f.get(12).unwrap_or(&0.0) * 10.0
+    };
+    for (label, text, sort, descending) in [
+        ("empty best", "", Sort::Best, false),
+        ("empty date", "", Sort::Modified, true),
+        ("letter e name", "e", Sort::Name, false),
+        ("word lib", "lib", Sort::Best, false),
+        ("ext:png", "ext:png", Sort::Best, false),
+        ("miss", "zzqx", Sort::Best, false),
+    ] {
+        let q = Query {
+            text: text.into(),
+            sort,
+            descending,
+            ..Default::default()
+        };
+        for follow in [false, true] {
+            let data = Arc::new(Snapshot::of_view(folders.view()));
+            let mut last = q.search(data, || false).unwrap();
+            let mut took = vec![];
+            let mut used = 0.0;
+            for i in 0..times {
+                let mut dir = folders.get(&paths[i % paths.len()]).unwrap().copy();
+                dir.push(
+                    &format!("fresh-{i}.tmp"),
+                    false,
+                    1,
+                    1_900_000_000 + i as i64,
+                );
+                folders.insert(Arc::new(dir));
+                let data = Arc::new(Snapshot::of_view(folders.view()));
+                let from = cpu();
+                let r = if follow {
+                    q.follow(&q, &last, data, || false).unwrap()
+                } else {
+                    q.search(data, || false).unwrap()
+                };
+                used += cpu() - from;
+                took.push(r.elapsed.as_secs_f64() * 1000.0);
+                last = r;
+            }
+            took.sort_by(f64::total_cmp);
+            println!(
+                "{label} {}\t{:.3}\t{}\t{:.2}",
+                if follow { "follow" } else { "afresh" },
+                took[took.len() / 2],
+                last.total,
+                used / times as f64
+            );
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let work = PathBuf::from(&args[1]);
@@ -64,6 +139,9 @@ fn main() {
         biteverything::folders::spill_to(Some(work.clone()));
     }
     let loaded = store::load(&work.join("index.bin"), true).expect("an index");
+    if has("--changes") {
+        return changes(loaded.runs(), runs);
+    }
     let data = Arc::new(Snapshot::of_runs(loaded.runs()));
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     for key in ["RssAnon:", "RssFile:"] {
@@ -71,6 +149,21 @@ fn main() {
             let kb: f64 = l.split_whitespace().nth(1).unwrap().parse().unwrap();
             println!("{key}\t{:.1}\t0", kb / 1024.0);
         }
+    }
+    if value("--only").is_none_or(|o| "suggest".contains(o.as_str())) {
+        let q = Query {
+            text: "qqjjzzxx".into(),
+            ..Default::default()
+        };
+        let mut times: Vec<f64> = (0..runs)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                biteverything::filters::suggest(&data, &q, || false);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("suggest\t{:.3}\t0\t0", times[times.len() / 2]);
     }
     for (label, text, sort, descending) in [
         ("miss", "zzqx", Sort::Best, false),

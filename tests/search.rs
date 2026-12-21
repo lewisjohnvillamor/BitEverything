@@ -501,6 +501,110 @@ fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
     assert!(!q("inv").narrows(&q("invoice")));
     assert!(!q("invoice").narrows(&q("-txt")));
     assert!(!q("invoice").narrows(&q("")));
+    assert!(q("invoice ext:pdf").narrows(&q("inv ext:txt,pdf")));
+    assert!(!q("invoice ext:pdf,txt").narrows(&q("inv ext:pdf")));
+    assert!(q("path:data -x").narrows(&q("path:dat -x1")));
+    assert!(!q("path:data -x1").narrows(&q("path:dat -x")));
+    assert!(!q("date:3d a").narrows(&q("date:3d")));
+}
+
+// One query after another over folders that keep changing: each answer taken
+// from the one before is the answer a search of everything gives.
+#[test]
+fn following_changes_finds_exactly_what_searching_afresh_does() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let words = ["invoice", "Report", "atlas", "café", "budget", "x", "notes"];
+    let mut listing = |folder: u64| {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/f{folder:05}"))));
+        for _ in 0..next(40) {
+            let word = |r: u64| words[r as usize];
+            let name = format!("{}-{}{}.pdf", word(next(7)), next(4096), word(next(7)));
+            dir.push(&name, next(9) == 0, next(500), next(500) as i64);
+        }
+        Arc::new(dir)
+    };
+    let mut folders = biteverything::folders::Folders::with_ids(false);
+    for folder in 0..20_000 {
+        folders.insert(listing(folder));
+    }
+    folders.compact();
+    let texts = [
+        "",
+        "inv",
+        "invoice",
+        "invoice-123",
+        "invoice-1234x",
+        "1234x",
+        "x",
+        "-atlas",
+        "ext:pdf",
+        "path:f0",
+        "path:f0 rep",
+        "path:f0 report-77",
+        "zzz",
+        "size:>498 rep",
+        "é",
+    ];
+    let mut earlier: Vec<Option<(Query, biteverything::search::Results)>> = vec![];
+    for step in 0..60_u64 {
+        for _ in 0..step % 4 * step % 90 {
+            // Now and then a folder goes, comes, or changes within its page.
+            let folder = step * 7919 % 21_000 + step % 5;
+            if step % 3 == 0 {
+                folders.remove(Path::new(&format!("/data/f{folder:05}")), |_, _| {});
+            }
+            folders.insert(listing(folder));
+        }
+        if step % 5 == 4 {
+            // Whole stretches of names at the top of many pages.
+            for folder in 0..step * 4 {
+                folders.remove(Path::new(&format!("/data/f{folder:05}")), |_, _| {});
+            }
+        }
+        if step == 30 {
+            folders.flush();
+        }
+        let data = Arc::new(Snapshot::of_view(folders.view()));
+        let sorts = [
+            Sort::Best,
+            Sort::Name,
+            Sort::Location,
+            Sort::Modified,
+            Sort::Size,
+        ];
+        for (chain, sort) in sorts.into_iter().enumerate() {
+            for (scope, stays) in [(None, false), (Some("/data/f00077"), true), (None, true)] {
+                let at = chain * 3 + usize::from(stays) + usize::from(scope.is_some());
+                let text = texts[if stays {
+                    chain
+                } else {
+                    (step as usize + chain) % texts.len()
+                }];
+                let q = Query {
+                    text: text.into(),
+                    sort,
+                    descending: chain % 2 == 1,
+                    scope: scope.map(PathBuf::from),
+                    limit: [1, 50, 2000][step as usize / 25],
+                    ..Query::default()
+                };
+                let full = q.search(data.clone(), || false).unwrap();
+                earlier.resize_with(15, || None);
+                let found = match &earlier[at] {
+                    Some((was, r)) => q.follow(was, r, data.clone(), || false).unwrap(),
+                    None => q.search(data.clone(), || false).unwrap(),
+                };
+                assert_eq!(page(&found), page(&full), "{text:?} {sort:?} step {step}");
+                earlier[at] = Some((q, found.basis()));
+            }
+        }
+    }
 }
 
 #[test]

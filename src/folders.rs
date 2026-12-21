@@ -814,6 +814,29 @@ impl Run {
         self.live < self.total() && ordinals.into_iter().any(|o| self.dead(o))
     }
 
+    /// Whether the same of `len` folders are marked dead here from `at` and
+    /// in `other` from `there`.
+    pub(crate) fn same_dead(&self, at: usize, other: &Run, there: usize, len: usize) -> bool {
+        let clean = |run: &Run| run.live == run.total();
+        if clean(self) && clean(other) {
+            return true;
+        }
+        if at == there {
+            // Marks not touched since are shared.
+            let chunks = at / CHUNK..(at + len).div_ceil(CHUNK);
+            if chunks
+                .into_iter()
+                .all(|c| match (self.dead.get(c), other.dead.get(c)) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                })
+            {
+                return true;
+            }
+        }
+        (0..len).all(|i| self.dead(at + i) == other.dead(there + i))
+    }
+
     fn kill(&mut self, ordinal: usize) -> bool {
         if self.dead(ordinal) {
             return false;

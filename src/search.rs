@@ -5,6 +5,7 @@ use crate::{
 use memchr::memmem::Finder;
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -462,6 +463,10 @@ impl Order<'_> {
     }
 }
 
+// What one share of the blocks holds: how many hits, the best of them, and
+// its blocks with a match, each with how many.
+type Share = (usize, Vec<Hit>, Vec<(u32, u32)>);
+
 // The best hits of one share, and how good a hit has to be to matter.
 struct Page<'a> {
     order: &'a Order<'a>,
@@ -583,16 +588,25 @@ pub struct Results {
     pub suggestion: Option<String>,
     pub hits: Vec<Hit>,
     pub elapsed: Duration,
-    // The blocks holding at least one match, in index order.
-    folders: Vec<u32>,
+    // The next best hits after the page, up to SPARE of them, so that a
+    // page still fills when a change takes some of its hits away.
+    spare: Vec<Hit>,
+    // The blocks holding at least one match, in index order, and how many
+    // each holds.
+    folders: Vec<(u32, u32)>,
 }
 
+const SPARE: usize = 256;
+
 impl Results {
-    /// What a later, narrower search can start from: the snapshot and the
-    /// blocks that held a match, without the page of results.
+    /// What a later search can start from, whether narrower or the same one
+    /// over a later snapshot.
     pub fn basis(&self) -> Results {
         Results {
             snapshot: self.snapshot.clone(),
+            total: self.total,
+            hits: self.hits.clone(),
+            spare: self.spare.clone(),
             folders: self.folders.clone(),
             ..Results::default()
         }
@@ -635,28 +649,35 @@ impl Query {
         {
             return false;
         }
-        let words = |text: &str| -> Option<Vec<Vec<u8>>> {
-            parse(text)
-                .into_iter()
-                .map(|t| match t.field {
-                    Field::Name(f) if !t.negate => Some(f.needle().to_vec()),
-                    _ => None,
+        let (was, now) = (parse(&earlier.text), parse(&self.text));
+        let holds = |a: &Finder, b: &Finder| a.find(b.needle()).is_some();
+        !was.is_empty()
+            && was.iter().all(|w| {
+                now.iter().any(|n| {
+                    if w.negate != n.negate {
+                        return false;
+                    }
+                    // Leaving out names with `ab` leaves out those with `abc`.
+                    let (wide, narrow) = if w.negate { (n, w) } else { (w, n) };
+                    match (&wide.field, &narrow.field) {
+                        (Field::Name(a), Field::Name(b)) => holds(a, b),
+                        (Field::Path(a), Field::Path(b)) => holds(a, b),
+                        (Field::Extension(a), Field::Extension(b)) => {
+                            b.iter().all(|x| a.contains(x))
+                        }
+                        (Field::Size(a, x), Field::Size(b, y)) => a == b && x == y,
+                        _ => false,
+                    }
                 })
-                .collect()
-        };
-        let now: Vec<_> = parse(&self.text)
-            .into_iter()
-            .filter_map(|t| match t.field {
-                Field::Name(f) if !t.negate => Some(f.needle().to_vec()),
-                _ => None,
             })
-            .collect();
-        words(&earlier.text).is_some_and(|was| {
-            !was.is_empty()
-                && was
-                    .iter()
-                    .all(|w| now.iter().any(|n| memchr::memmem::find(n, w).is_some()))
-        })
+    }
+
+    // Whether the same names answer it until a block changes. Files are
+    // read afresh, and `date:` counts back from now.
+    fn settles(&self) -> bool {
+        !parse(&self.text)
+            .iter()
+            .any(|t| matches!(t.field, Field::Content(..) | Field::Date(..)))
     }
 
     /// Whether this query reads inside files, as `content:` asks.
@@ -679,9 +700,141 @@ impl Query {
     pub fn refine(&self, earlier: &Results, cancel: impl Fn() -> bool + Sync) -> Option<Results> {
         // Where most folders matched, going through the list costs more
         // than the few folders it leaves out.
-        let within =
-            Some(&earlier.folders[..]).filter(|w| w.len() * 2 < earlier.snapshot.shelves.len());
-        self.search_within(earlier.snapshot.clone(), within, cancel)
+        let within = (earlier.folders.len() * 2 < earlier.snapshot.shelves.len())
+            .then(|| earlier.folders.iter().map(|f| f.0).collect::<Vec<_>>());
+        self.search_within(earlier.snapshot.clone(), within.as_deref(), cancel)
+    }
+
+    /// Search `snapshot` after `was` gave `earlier`, over the same snapshot
+    /// or one before it. What is known of blocks both hold is used again:
+    /// for the same query only blocks that changed are searched, and for one
+    /// that narrows it those and the blocks that held a match.
+    pub fn follow(
+        &self,
+        was: &Query,
+        earlier: &Results,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> Option<Results> {
+        let same = self == was && self.settles();
+        if !same && !self.narrows(was) {
+            return self.search_within(snapshot, None, cancel);
+        }
+        if Arc::ptr_eq(&snapshot, &earlier.snapshot) {
+            return self.refine(earlier, cancel);
+        }
+        let start = Instant::now();
+        let old = &*earlier.snapshot;
+        let places: HashMap<*const Block, usize> = old
+            .shelves
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (Arc::as_ptr(&s.block), i))
+            .collect();
+        let mut found = vec![0; old.shelves.len()];
+        for &(shelf, n) in &earlier.folders {
+            found[shelf as usize] = n;
+        }
+        // Where each earlier block is now, if its folders still are what
+        // they were, and the blocks to search.
+        let mut now = vec![None; old.shelves.len()];
+        let mut folders = vec![];
+        let mut search = vec![];
+        let mut total = 0;
+        for (i, shelf) in snapshot.shelves.iter().enumerate() {
+            let known = places
+                .get(&Arc::as_ptr(&shelf.block))
+                .copied()
+                .filter(|&o| {
+                    let at = &old.shelves[o];
+                    let (a, b) = (
+                        &old.runs[at.run as usize],
+                        &snapshot.runs[shelf.run as usize],
+                    );
+                    now[o].is_none() && a.same_dead(at.start, b, shelf.start, shelf.block.len())
+                });
+            match known {
+                Some(o) => {
+                    now[o] = Some(i as u32);
+                    if found[o] > 0 {
+                        total += found[o] as usize;
+                        folders.push((i as u32, found[o]));
+                        if !same {
+                            search.push(i as u32);
+                        }
+                    }
+                }
+                None => search.push(i as u32),
+            }
+        }
+        if search.len() * 2 >= snapshot.shelves.len() && snapshot.shelves.len() > 8 {
+            return self.search_within(snapshot, None, cancel);
+        }
+        let fresh = self.search_within(snapshot.clone(), Some(&search), &cancel)?;
+        if !same {
+            return Some(Results {
+                elapsed: start.elapsed(),
+                ..fresh
+            });
+        }
+        let order = self.order(&snapshot);
+        // The earlier hits still there, in the order they were.
+        let kept: Vec<Hit> = earlier
+            .hits
+            .iter()
+            .chain(&earlier.spare)
+            .filter_map(|h| {
+                let dir = now[h.dir as usize]?;
+                Some(Hit { dir, ..*h })
+            })
+            .collect();
+        let whole = earlier.total == earlier.hits.len() + earlier.spare.len();
+        let last = kept.last().copied();
+        total += fresh.total;
+        let mut hits = kept;
+        hits.extend(fresh.hits);
+        hits.extend(fresh.spare);
+        hits.sort_unstable_by(|a, b| order.compare(a, b));
+        if !whole {
+            // Hits that were on no earlier page come after the last of those
+            // that were: up to it, nothing is missing.
+            let sure = last.map_or(0, |last| {
+                hits.partition_point(|h| order.compare(h, &last) != Ordering::Greater)
+            });
+            hits.truncate(sure);
+            if hits.len() < self.limit.min(total) {
+                return self.search_within(snapshot, None, cancel);
+            }
+        }
+        folders.extend(fresh.folders);
+        folders.sort_unstable();
+        let spare = self.split(&mut hits);
+        Some(Results {
+            suggestion: None,
+            snapshot,
+            total,
+            hits,
+            spare,
+            elapsed: start.elapsed(),
+            folders,
+        })
+    }
+
+    fn order<'a>(&self, snapshot: &'a Snapshot) -> Order<'a> {
+        Order {
+            snapshot,
+            sort: self.sort,
+            descending: self.descending,
+        }
+    }
+
+    // Cut sorted hits to the page, and give the few after it.
+    fn split(&self, hits: &mut Vec<Hit>) -> Vec<Hit> {
+        let mut spare = hits.split_off(hits.len().min(self.limit));
+        spare.truncate(SPARE);
+        spare.shrink_to_fit();
+        hits.shrink_to_fit();
+        spare
     }
 
     fn search_within(
@@ -770,11 +923,7 @@ impl Query {
                     x
                 }),
         };
-        let order = Order {
-            snapshot: &snapshot,
-            sort: self.sort,
-            descending: self.descending,
-        };
+        let order = self.order(&snapshot);
         // Folders a scope or the caller's limits allow: a range of each run,
         // since everything beneath a folder directly follows it.
         let mut roots: Vec<&Path> = self.within.iter().map(PathBuf::as_path).collect();
@@ -803,7 +952,11 @@ impl Query {
             .iter()
             .map(|run| roots.iter().map(|r| run.subtree_of(r)).collect())
             .collect();
-        let limit = self.limit;
+        // A few more than the page, unless only the count is asked for.
+        let limit = match self.limit {
+            0 => 0,
+            n => n.saturating_add(SPARE),
+        };
         let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
         // Every entry of an allowed folder matches.
         let every = required.is_none() && terms.is_empty() && kinds == [true; Kind::ALL.len()];
@@ -811,7 +964,7 @@ impl Query {
         // The best k of all blocks are among the best k of each share of
         // them, so shares can be searched apart and merged exactly.
         let at = |pos: usize| within.map_or(pos, |w| w[pos] as usize);
-        let scan = |shelves: std::ops::Range<usize>| -> Option<(usize, Vec<Hit>, Vec<u32>)> {
+        let scan = |shelves: std::ops::Range<usize>| -> Option<Share> {
             let mut total = 0;
             let mut folders = vec![];
             let mut page = Page {
@@ -1048,7 +1201,7 @@ impl Query {
                     }
                 }
                 if total > before {
-                    folders.push(si as u32);
+                    folders.push((si as u32, (total - before) as u32));
                 }
             }
             page.trim();
@@ -1096,16 +1249,17 @@ impl Query {
         // Select only the visible prefix. More results are requested as the
         // user approaches the end, so broad queries need no full sort.
         trim(&mut hits, limit, &order);
-        hits.shrink_to_fit();
         if cancel() {
             return None;
         }
         hits.sort_unstable_by(|a, b| order.compare(a, b));
+        let spare = self.split(&mut hits);
         Some(Results {
             suggestion: None,
             snapshot,
             total,
             hits,
+            spare,
             elapsed: start.elapsed(),
             folders,
         })
