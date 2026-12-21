@@ -816,9 +816,11 @@ impl App {
         let y = h - 20.;
         p.hline(side..=w, h - 41., Stroke::new(1_f32, line()));
         let s = &self.results.snapshot;
+        // The count of the search before says nothing of this one.
+        let stale = self.waiting && self.query.reads_contents();
         let (color, status) = if self.loading || s.scanning {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
-        } else if self.results.partial || self.waiting && self.query.reads_contents() {
+        } else if self.results.partial || stale {
             (blue(), "Reading files…".into())
         } else if s.watch_failed {
             (
@@ -853,6 +855,7 @@ impl App {
         };
         let status = if !self.prefs.sidebar_expanded
             && !self.loading
+            && !stale
             && (!self.query.text.is_empty()
                 || self.query.scope.is_some()
                 || self.query.kind.is_some())
