@@ -24,7 +24,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
@@ -124,6 +124,120 @@ pub struct Block {
     grams: Slab<u64>,
     // A bit per folder: listed by this process rather than restored.
     fresh: Box<[AtomicU64]>,
+    // A bit per folder: one of `noisy` ones. Found when first asked for.
+    noise: OnceLock<Box<[u64]>>,
+}
+
+/// Follows paths in order and tells which lie where programs, not people,
+/// keep files: packages, build output, caches, the system's own folders.
+#[derive(Default)]
+struct Noise {
+    // Up to where in the path a part decided, and what it decided.
+    decided: usize,
+    noisy: bool,
+}
+
+impl Noise {
+    /// Whether `path` is noisy, of which the first `shared` bytes are those
+    /// of the path asked about before.
+    fn next(&mut self, path: &[u8], shared: usize) -> bool {
+        let ends = |at: usize| path.get(at).is_none_or(|&b| separator(b));
+        let mut at = if self.decided > 0 && (self.decided > shared || !ends(self.decided)) {
+            *self = Self::default();
+            0
+        } else {
+            // The part that starts at or before the change.
+            path[..shared.min(path.len())]
+                .iter()
+                .rposition(|&b| separator(b))
+                .map_or(0, |p| p + 1)
+                .max(self.decided)
+        };
+        while at < path.len() {
+            let end = path[at..]
+                .iter()
+                .position(|&b| separator(b))
+                .map_or(path.len(), |n| at + n);
+            if let Some(noisy) = judge(&path[..at], &path[at..end]) {
+                (self.decided, self.noisy) = (end, noisy);
+            }
+            at = end + 1;
+        }
+        self.noisy
+    }
+}
+
+// Whether a folder named `part` in `before`, which ends in a separator,
+// holds what programs keep, or, inside such a place, what people do.
+fn judge(before: &[u8], part: &[u8]) -> Option<bool> {
+    let is = |name: &str| part.eq_ignore_ascii_case(name.as_bytes());
+    let any = |names: &[&str]| names.iter().any(|n| is(n));
+    // The folder holding this one.
+    let parent = || {
+        let inner = &before[..before.len().saturating_sub(1)];
+        let from = inner.iter().rposition(|&b| separator(b));
+        &inner[from.map_or(0, |p| p + 1)..]
+    };
+    let under = |name: &str| parent().eq_ignore_ascii_case(name.as_bytes());
+    // Directly in a drive such as C: or at the top of a Unix system.
+    let top = || matches!(before, [b'/'] | [_, b':', _]);
+    // A Mac's Library, for everyone or for one person.
+    let library = || {
+        part == b"Library"
+            && (top()
+                || before.starts_with(b"/Users/")
+                    && before.iter().filter(|&&b| separator(b)).count() == 3)
+    };
+    // Hidden by its name, as tools and settings are on Unix, .git anywhere.
+    let noisy = part.len() > 1 && part[0] == b'.' && part != b".."
+        || any(&[
+            "node_modules",
+            "__pycache__",
+            "site-packages",
+            "venv",
+            "cache",
+            "caches",
+            "code cache",
+            "winsxs",
+            "$recycle.bin",
+        ])
+        || any(&["local", "locallow", "roaming"]) && under("AppData")
+        || any(&["debug", "release"]) && under("target")
+        || is("contents") && parent().ends_with(b".app")
+        || library()
+        || top()
+            && any(&[
+                "windows",
+                "program files",
+                "program files (x86)",
+                "programdata",
+                "system",
+                "usr",
+                "var",
+                "etc",
+                "opt",
+                "lib",
+                "lib32",
+                "lib64",
+                "bin",
+                "sbin",
+                "boot",
+                "dev",
+                "proc",
+                "sys",
+                "run",
+                "snap",
+                "nix",
+            ]);
+    if noisy {
+        return Some(true);
+    }
+    // Shortcuts to programs, iCloud and other synced files on a Mac, and on
+    // Linux drives plugged in and homes that lie there.
+    let own = any(&["start menu", "mobile documents", "cloudstorage"])
+        || before == b"/run/" && part == b"media"
+        || before == b"/var/" && part == b"home";
+    own.then_some(false)
 }
 
 // The hash of each three bytes in a row.
@@ -176,6 +290,32 @@ impl Block {
             }
         }
         set
+    }
+
+    /// Whether folder `i` lies where programs, not people, keep files.
+    pub(crate) fn noisy(&self, i: usize) -> bool {
+        let bits = self.noise.get_or_init(|| {
+            let mut bits = vec![0_u64; self.len().div_ceil(64)];
+            let mut state = Noise::default();
+            let mut path = Vec::new();
+            let mut at = 0;
+            for i in 0..self.len() {
+                let shared = take(&self.paths, &mut at);
+                let len = take(&self.paths, &mut at);
+                let rest = &self.paths[at..at + len];
+                // A path written out whole still starts as the last one did.
+                let same = match shared {
+                    0 => path.iter().zip(rest).take_while(|(a, b)| a == b).count(),
+                    n => n,
+                };
+                path.truncate(shared);
+                path.extend_from_slice(rest);
+                at += len;
+                bits[i / 64] |= u64::from(state.next(&path, same)) << (i % 64);
+            }
+            bits.into()
+        });
+        bits[i / 64] >> (i % 64) & 1 != 0
     }
 
     pub fn len(&self) -> usize {
@@ -588,6 +728,7 @@ impl Block {
                 len => Slab::Mapped(map.clone(), g.0, len),
             },
             fresh: layout.fresh,
+            noise: OnceLock::new(),
         }
     }
 }
@@ -686,6 +827,7 @@ impl Builder {
                 .into_iter()
                 .map(AtomicU64::new)
                 .collect(),
+            noise: OnceLock::new(),
         };
         self.last.clear();
         self.done.push(Sealed::Held(Arc::new(block)));
@@ -1991,6 +2133,56 @@ mod tests {
         d.id = id;
         d.stamp = id as i64 * 3;
         d
+    }
+
+    #[test]
+    fn where_programs_keep_files_is_noisy() {
+        let places = [
+            ("/", false),
+            ("/etc/fonts", true),
+            ("/home/me", false),
+            ("/home/me/.config/app", true),
+            ("/home/me/code/app", false),
+            ("/home/me/code/app/node_modules", true),
+            ("/home/me/code/app/node_modules/a/b", true),
+            ("/home/me/code/app/node_modules2", false),
+            ("/home/me/code/app/src", false),
+            ("/home/me/code/target", false),
+            ("/home/me/code/target/debug/deps", true),
+            ("/home/me/code/target/practice", false),
+            ("/home/me/code/usr", false),
+            ("/Library/Fonts", true),
+            ("/Users/me/Documents/Library", false),
+            ("/Users/me/Library/Caches/x", true),
+            (
+                "/Users/me/Library/Mobile Documents/com~apple~CloudDocs",
+                false,
+            ),
+            ("/Users/me/Library/Preferences", true),
+            (
+                "C:/ProgramData/Microsoft/Windows/Start Menu/Programs",
+                false,
+            ),
+            ("C:/ProgramData/Microsoft/Windows/Templates", true),
+            ("C:/Users/me/AppData/Local/App", true),
+            ("C:/Users/me/Local/App", false),
+            ("/run/media/me/Stick/Photos", false),
+            ("/run/user/1000", true),
+            ("/var/home/me/Documents", false),
+            ("/var/home/me/.cache/x", true),
+            ("/var/lib/app", true),
+            ("C:/Windows/System32", true),
+            ("C:/Work/Windows", false),
+        ];
+        // Alike whether asked about alone or after any others.
+        for skip in 1..places.len() {
+            let mut dirs: Vec<_> = places.iter().step_by(skip).collect();
+            dirs.sort_by(|a, b| order(a.0.as_bytes(), b.0.as_bytes()));
+            let run = build(dirs.iter().map(|(p, _)| dir(p, &[], 1)).collect());
+            for (i, (path, noisy)) in dirs.iter().enumerate() {
+                assert_eq!(run.blocks()[0].noisy(i), *noisy, "{path}");
+            }
+        }
     }
 
     #[test]

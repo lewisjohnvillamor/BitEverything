@@ -72,6 +72,98 @@ struct Term {
     negate: bool,
 }
 
+// How well a name fits what was typed, best first: nothing else in it,
+// nothing but an extension, every term a word of it, every term at least
+// the start of a word, or merely inside. Within each the newest go first.
+// A name where programs keep files is put behind by NOISY, so that even an
+// exact one there does not hide a word of the person's own.
+const WHOLE: u8 = 0;
+const BASE: u8 = 1;
+const WORDS: u8 = 2;
+const STARTS: u8 = 3;
+const INSIDE: u8 = 4;
+const NOISY: u8 = 4;
+
+/// Whether a word of the entry's name starts at byte `at` of it: after
+/// anything but a letter or digit, where letters and digits meet, or at a
+/// capital in the name's own spelling, as in InvoiceTable.
+fn starts_word(names: &[u8], e: &Entry, at: usize) -> bool {
+    let start = e.start as usize;
+    let name = &names[start..start + e.len()];
+    if at == 0 {
+        return true;
+    }
+    let (a, b) = (name[at - 1], name[at]);
+    if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() {
+        // Capitals are marked a bit per letter after the folded name.
+        let upper = |i: usize| names[start + name.len() + i / 7] >> (i % 7) & 1 != 0;
+        return e.case() == crate::index::MASK
+            && upper(at)
+            && (!upper(at - 1)
+                || name.get(at + 1).is_some_and(u8::is_ascii_lowercase) && !upper(at + 1));
+    }
+    // Chinese, Japanese and Korean have no spaces to go by.
+    if !a.is_ascii() || !b.is_ascii() {
+        return a.is_ascii() && !a.is_ascii_alphanumeric() || matches!(b, 0xe3..=0xed);
+    }
+    !(a.is_ascii_digit() && b.is_ascii_digit())
+}
+
+/// How well an entry's name fits the terms it was found by, each with the
+/// first place it is at, where that is known already.
+fn fit<'a>(
+    names: &[u8],
+    e: &Entry,
+    terms: impl Iterator<Item = (&'a Finder<'static>, Option<usize>)>,
+) -> u8 {
+    let start = e.start as usize;
+    let name = &names[start..start + e.len()];
+    let (mut first, mut words) = (false, true);
+    // The length of the terms with one character between them.
+    let mut joined = 0;
+    for (f, mut known) in terms {
+        let len = f.needle().len();
+        joined += len + usize::from(joined > 0);
+        // The first place that is the start of a word. A letter or two match
+        // too much to look any further than the first place at all.
+        let mut from = 0;
+        let at = loop {
+            let next = known
+                .take()
+                .or_else(|| name.get(from..).and_then(|rest| f.find(rest)));
+            let Some(next) = next else {
+                return INSIDE;
+            };
+            if starts_word(names, e, from + next) {
+                break from + next;
+            }
+            if len < 3 {
+                return INSIDE;
+            }
+            from += next + 1;
+        };
+        first |= at == 0;
+        words &= at + len == name.len() || starts_word(names, e, at + len);
+    }
+    if joined == 0 {
+        return INSIDE;
+    }
+    if first && joined == name.len() {
+        return WHOLE;
+    }
+    // Nothing but an extension after them, .tar.gz being one.
+    let extension = |end: &[u8]| !end.strip_prefix(b"tar.").unwrap_or(end).contains(&b'.');
+    if first
+        && e.kind() != Kind::Folder
+        && name.get(joined) == Some(&b'.')
+        && extension(&name[joined + 1..])
+    {
+        return BASE;
+    }
+    // So few letters are hardly a word yet.
+    if words || joined < 3 { WORDS } else { STARTS }
+}
+
 fn parse(text: &str) -> Vec<Term> {
     let mut quoted = false;
     text.split(|c: char| {
@@ -146,6 +238,11 @@ pub struct Hit {
     place: u64,
 }
 
+// Among names that fit equally well the newest go first.
+fn best(rank: u8, e: &Entry) -> u64 {
+    u64::from(rank) << 32 | (u64::from(u32::MAX) - e.modified() as u64)
+}
+
 // The order a query asks for, over one snapshot.
 struct Order<'a> {
     snapshot: &'a Snapshot,
@@ -156,8 +253,7 @@ struct Order<'a> {
 impl Order<'_> {
     fn place(&self, block: &Block, e: &Entry, rank: u8) -> u64 {
         let place = match self.sort {
-            // Newest first among names that match equally well.
-            Sort::Best => u64::from(rank) << 62 | (u64::from(u32::MAX) - e.modified() as u64),
+            Sort::Best => best(rank, e),
             Sort::Modified => e.modified() as u64,
             Sort::Size => u64::from(e.kind() != Kind::Folder) << 63 | e.size(),
             // The first eight bytes order names unless they are equal.
@@ -270,6 +366,91 @@ impl Page<'_> {
 
     fn trim(&mut self) {
         trim(&mut self.hits, self.limit, self.order);
+    }
+}
+
+// What tells how well a name fits.
+struct Fits<'a> {
+    order: &'a Order<'a>,
+    // Where every name fits alike.
+    plain: bool,
+    // The term that found the name, if it is one, and the other ones.
+    required: Option<&'a Finder<'static>>,
+    others: Vec<&'a Finder<'static>>,
+}
+
+// The same over one block, of which most matches are behind the page long
+// before all is known of them.
+struct Fitted<'a> {
+    fits: &'a Fits<'a>,
+    block: &'a Block,
+    shelf: u32,
+    // The folder last asked about, by its entries, and whether it is noisy.
+    folder: (std::ops::Range<usize>, bool),
+}
+
+impl<'a> Fitted<'a> {
+    fn new(fits: &'a Fits<'a>, block: &'a Block, shelf: u32) -> Self {
+        Self {
+            fits,
+            block,
+            shelf,
+            folder: (0..0, false),
+        }
+    }
+
+    fn hit(&self, ei: usize, rank: u8) -> Hit {
+        Hit {
+            dir: self.shelf,
+            entry: ei as u32,
+            place: self
+                .fits
+                .order
+                .place(self.block, &self.block.entries[ei], rank),
+        }
+    }
+
+    // Offer the page entry `ei`, in whose name the required term is first
+    // found at byte `at`.
+    fn offer(&mut self, page: &mut Page<'_>, ei: usize, at: Option<usize>) {
+        let fits = self.fits;
+        if fits.plain {
+            return page.offer(self.hit(ei, INSIDE));
+        }
+        let e = &self.block.entries[ei];
+        // Each step only ever makes a match worse, which the other way
+        // around rules nothing out.
+        let behind =
+            |page: &Page<'_>, rank: u8| !fits.order.descending && !page.wants(best(rank, e));
+        let names = self.block.names.as_bytes();
+        let least = match (fits.required, at) {
+            (None, _) if fits.others.is_empty() => INSIDE,
+            (Some(f), Some(at)) if at > 0 && fits.others.is_empty() => {
+                if f.needle().len() < 3 && behind(page, INSIDE) && !starts_word(names, e, at) {
+                    return;
+                }
+                WORDS
+            }
+            _ => WHOLE,
+        };
+        if behind(page, least) {
+            return;
+        }
+        let first = fits.required.iter().map(|f| (*f, at));
+        let others = fits.others.iter().map(|f| (*f, None));
+        let mut rank = fit(names, e, first.chain(others));
+        // The folder is asked about last: that is the only part not at hand.
+        if behind(page, rank) {
+            return;
+        }
+        if !self.folder.0.contains(&ei) {
+            let fi = self.block.holder(ei);
+            self.folder = (self.block.range(fi), self.block.noisy(fi));
+        }
+        if self.folder.1 {
+            rank += NOISY;
+        }
+        page.offer(self.hit(ei, rank));
     }
 }
 
@@ -693,7 +874,7 @@ impl Query {
             }
             _ => None,
         });
-        // Whether finding it at the start of a name is a better match.
+        // Whether where it is in a name tells how well the name fits.
         let mut ranks = true;
         let required = match (primary, extension) {
             // A letter or two are in most names.
@@ -724,6 +905,19 @@ impl Query {
                 }),
         };
         let order = self.order(&snapshot);
+        let fits = Fits {
+            order: &order,
+            // With nothing typed, the newest come first wherever they are.
+            plain: self.sort != Sort::Best || self.text.trim().is_empty(),
+            required: required.as_ref().filter(|_| ranks),
+            others: terms
+                .iter()
+                .filter_map(|t| match &t.field {
+                    Field::Name(f) if !t.negate => Some(f),
+                    _ => None,
+                })
+                .collect(),
+        };
         // Folders a scope or the caller's limits allow: a range of each run,
         // since everything beneath a folder directly follows it.
         let mut roots: Vec<&Path> = self.within.iter().map(PathBuf::as_path).collect();
@@ -855,25 +1049,19 @@ impl Query {
                         .get(i)
                         .map_or(names.len(), |e| e.start as usize)
                 };
-                // How well entry `ei` matches the terms still to be tested.
-                let test = |e: &Entry, mut rank: u8| -> Option<u8> {
+                // Whether an entry agrees with the terms still to be tested.
+                let test = |e: &Entry| -> bool {
                     if !kinds[e.kind() as usize] {
-                        return None;
+                        return false;
                     }
                     let start = e.start as usize;
                     let name = || &names[start..start + e.len()];
                     let text = || &block.names[start..start + e.len()];
-                    let matched = terms.iter().all(|term| {
+                    terms.iter().all(|term| {
                         let found = match &term.field {
                             // Read later, once everything else agrees.
                             Field::Content(..) => return true,
-                            Field::Name(f) => {
-                                let pos = f.find(name());
-                                if pos == Some(0) && !term.negate {
-                                    rank = rank.min(u8::from(e.len() != f.needle().len()));
-                                }
-                                pos.is_some()
-                            }
+                            Field::Name(f) => f.find(name()).is_some(),
                             Field::Size(op, n) => {
                                 e.kind() != Kind::Folder && e.size().cmp(n) == *op
                             }
@@ -891,17 +1079,9 @@ impl Query {
                             Field::Path(_) => unreachable!(),
                         };
                         found != term.negate
-                    });
-                    if !matched {
-                        return None;
-                    }
-                    Some(rank)
+                    })
                 };
-                let hit = |e: &Entry, ei: usize, rank: u8| Hit {
-                    dir: si as u32,
-                    entry: ei as u32,
-                    place: order.place(block, e, rank),
-                };
+                let mut fitted = Fitted::new(&fits, block, si as u32);
                 let mut looked = 0;
                 for span in &spans {
                     if let Some(f) = &required {
@@ -928,15 +1108,10 @@ impl Query {
                             // A hit spanning names, or in a display-only spelling,
                             // cannot qualify. Restart at the next folded name.
                             if pos + len <= start + e.len() {
-                                let rank = if ranks && pos == start {
-                                    u8::from(e.len() != len)
-                                } else {
-                                    2
-                                };
-                                if let Some(rank) = test(e, rank) {
+                                if test(e) {
                                     total += 1;
                                     if most > 0 {
-                                        page.offer(hit(e, ei, rank));
+                                        fitted.offer(&mut page, ei, Some(pos - start));
                                     }
                                 }
                                 looked += 1;
@@ -959,7 +1134,7 @@ impl Query {
                             while fi < block.len() && block.range(fi).start < span.end {
                                 let r = block.range(fi);
                                 let mut each = |ei: usize| {
-                                    let hit = hit(&block.entries[ei], ei, 2);
+                                    let hit = fitted.hit(ei, INSIDE);
                                     let wanted = page.wants(hit.place);
                                     if wanted {
                                         page.offer(hit);
@@ -977,7 +1152,7 @@ impl Query {
                         }
                         let mut wanted = bar.load(Relaxed);
                         for ei in span.clone() {
-                            let hit = hit(&block.entries[ei], ei, 2);
+                            let hit = fitted.hit(ei, INSIDE);
                             if hit.place <= wanted {
                                 page.offer(hit);
                                 wanted = bar.load(Relaxed);
@@ -989,10 +1164,10 @@ impl Query {
                             if ei % 4096 == 0 && cancel() {
                                 return None;
                             }
-                            if let Some(rank) = test(e, 2) {
+                            if test(e) {
                                 total += 1;
                                 if most > 0 {
-                                    page.offer(hit(e, ei, rank));
+                                    fitted.offer(&mut page, ei, None);
                                 }
                             }
                         }

@@ -520,8 +520,13 @@ fn following_changes_finds_exactly_what_searching_afresh_does() {
         seed % n
     };
     let words = ["invoice", "Report", "atlas", "café", "budget", "x", "notes"];
+    // Some where programs keep files, whose matches go last.
+    let place = |folder: u64| {
+        let noisy = if folder % 3 == 1 { ".cache/" } else { "" };
+        PathBuf::from(format!("/data/{noisy}f{folder:05}"))
+    };
     let mut listing = |folder: u64| {
-        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/data/f{folder:05}"))));
+        let mut dir = Directory::new(Arc::from(place(folder)));
         for _ in 0..next(40) {
             let word = |r: u64| words[r as usize];
             let name = format!("{}-{}{}.pdf", word(next(7)), next(4096), word(next(7)));
@@ -557,14 +562,14 @@ fn following_changes_finds_exactly_what_searching_afresh_does() {
             // Now and then a folder goes, comes, or changes within its page.
             let folder = step * 7919 % 21_000 + step % 5;
             if step % 3 == 0 {
-                folders.remove(Path::new(&format!("/data/f{folder:05}")), |_, _| {});
+                folders.remove(&place(folder), |_, _| {});
             }
             folders.insert(listing(folder));
         }
         if step % 5 == 4 {
             // Whole stretches of names at the top of many pages.
             for folder in 0..step * 4 {
-                folders.remove(Path::new(&format!("/data/f{folder:05}")), |_, _| {});
+                folders.remove(&place(folder), |_, _| {});
             }
         }
         if step == 30 {

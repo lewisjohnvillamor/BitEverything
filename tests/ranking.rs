@@ -18,10 +18,14 @@ use biteverything::{
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
-const NOW: i64 = 1_766_000_000;
+// Files are as old as they are said to be whenever this runs.
+static NOW: LazyLock<i64> = LazyLock::new(|| {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() as i64
+});
 const DAY: i64 = 86_400;
 
 // What the person keeps: where it is, and how many days ago it changed.
@@ -483,7 +487,7 @@ impl Rng {
     }
     // A time between `from` and `to` days ago, to the second.
     fn ago(&mut self, from: i64, to: i64) -> i64 {
-        NOW - from * DAY - (self.next() % ((to - from) * DAY) as u64) as i64
+        *NOW - from * DAY - (self.next() % ((to - from) * DAY) as u64) as i64
     }
 }
 
@@ -496,11 +500,8 @@ fn put(tree: &mut Tree, path: &str, folder: bool, time: i64) {
         .entry(dir.to_owned())
         .or_default()
         .insert(name.to_owned(), (folder, time));
-    let newer = old.is_none_or(|(_, t)| t < time);
-    if old.is_some() && !newer {
-        tree.get_mut(dir)
-            .unwrap()
-            .insert(name.to_owned(), old.unwrap());
+    if let Some(old) = old.filter(|&(_, was)| was >= time) {
+        tree.get_mut(dir).unwrap().insert(name.to_owned(), old);
         return;
     }
     if dir.contains('/') {
@@ -639,7 +640,7 @@ fn noise(tree: &mut Tree) {
         "C:/Program Files/Microsoft Office/root/Office16/EXCEL.EXE",
         "C:/Program Files/Microsoft Office/root/Office16/WINWORD.EXE",
     ] {
-        put(tree, exe, false, NOW - 9 * DAY);
+        put(tree, exe, false, *NOW - 9 * DAY);
     }
     // What programs write all day.
     for app in [
@@ -681,7 +682,7 @@ fn noise(tree: &mut Tree) {
     // The rest of what is the person's own.
     for i in 0..5000 {
         let year = 2017 + i / 580;
-        let time = NOW - (2026 - year as i64) * 365 * DAY + r.ago(0, 300) - NOW;
+        let time = r.ago(0, 300) - (2026 - year as i64) * 365 * DAY;
         let place = r.of(&["Phone", "Camera", "Holiday", "Home"]);
         let path = format!("{ME}/Pictures/{year}/{place}/IMG_{:04}.jpg", 1000 + i);
         put(tree, &path, false, time);
@@ -732,7 +733,7 @@ fn real(tree: &mut Tree, list: &Path) {
         };
         let time = time.split('.').next().and_then(|t| t.parse().ok());
         // A machine set up within hours: spread what is new over some months.
-        let late = NOW - path.len() as i64 * DAY / 2;
+        let late = *NOW - path.len() as i64 * DAY / 2;
         if path.len() > 1 {
             left.push((path.into(), kind == "d", late.min(time.unwrap_or(0))));
         }
@@ -757,7 +758,7 @@ fn computer() -> Arc<Snapshot> {
             &mut tree,
             &full(path),
             false,
-            NOW - days * DAY + i as i64 * 60,
+            *NOW - days * DAY + i as i64 * 60,
         );
     }
     let mut dirs: Vec<Directory> = tree
@@ -779,7 +780,7 @@ fn computer() -> Arc<Snapshot> {
 
 // Mean reciprocal ranks not to fall below: tuned, held out, each whole and
 // after three letters.
-const LEAST: [f64; 4] = [0.25, 0.07, 0.11, 0.04];
+const LEAST: [f64; 4] = [0.82, 0.65, 0.78, 0.55];
 
 #[derive(Default)]
 struct Score {
@@ -857,4 +858,99 @@ fn the_file_meant_is_near_the_top() {
             assert!(score.mean() >= least, "{score}, was {least}");
         }
     }
+}
+
+#[test]
+fn a_short_page_is_the_start_of_the_whole_order() {
+    let data = computer();
+    for text in [
+        "", "r", "re", "report", "con", "tax 2024", "a js", "ext:pdf", "-a e",
+    ] {
+        for descending in [false, true] {
+            let paths = |limit: usize| -> Vec<PathBuf> {
+                let query = Query {
+                    text: text.into(),
+                    limit,
+                    descending,
+                    ..Default::default()
+                };
+                let found = query.search(data.clone(), || false).unwrap();
+                let shown = found.hits.len().min(3000);
+                (0..shown).map(|i| found.path(i)).collect()
+            };
+            let whole = paths(usize::MAX);
+            for limit in [1, 60, 3000] {
+                let page = paths(limit);
+                assert!(
+                    whole.starts_with(&page) && page.len() == limit.min(whole.len()),
+                    "{text:?} {limit} {descending}"
+                );
+            }
+        }
+    }
+}
+
+/// What a search finds in `names`, each older than the one before it.
+fn order(names: &[(&str, &str)], text: &str) -> Vec<String> {
+    let mut dirs: BTreeMap<&str, Directory> = BTreeMap::new();
+    for (i, (dir, name)) in names.iter().enumerate() {
+        dirs.entry(dir)
+            .or_insert_with(|| Directory::new(Arc::from(Path::new(dir))))
+            .push(name, false, 1, 1_000_000 - i as i64);
+    }
+    let data = Arc::new(Snapshot::from_dirs(dirs.into_values().collect()));
+    let query = Query {
+        text: text.into(),
+        ..Default::default()
+    };
+    let found = query.search(data, || false).unwrap();
+    (0..found.hits.len())
+        .map(|i| found.path(i).display().to_string().replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn whole_names_then_words_then_starts_of_words_then_anywhere() {
+    let found = order(
+        &[
+            ("/home/me", "unreported.txt"),
+            ("/home/me/app/node_modules/x", "report"),
+            ("/home/me", "SalesReporting.xlsx"),
+            ("/home/me", "Q3 report-final.docx"),
+            ("/home/me", "BigReport2.docx"),
+            ("/home/me", "Report.pdf"),
+            ("/home/me", "report"),
+            ("/home/me/.cache/y", "unreported"),
+        ],
+        "report",
+    );
+    let expected = [
+        "/home/me/report",
+        "/home/me/Report.pdf",
+        "/home/me/Q3 report-final.docx",
+        "/home/me/BigReport2.docx",
+        "/home/me/SalesReporting.xlsx",
+        "/home/me/unreported.txt",
+        "/home/me/app/node_modules/x/report",
+        "/home/me/.cache/y/unreported",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn every_term_counts_in_any_order() {
+    let found = order(
+        &[
+            ("/home/me", "syntax 2023.pdf"),
+            ("/home/me", "2023 my tax return.pdf"),
+            ("/home/me", "tax 2023.pdf"),
+        ],
+        "tax 2023",
+    );
+    let expected = [
+        "/home/me/tax 2023.pdf",
+        "/home/me/2023 my tax return.pdf",
+        "/home/me/syntax 2023.pdf",
+    ];
+    assert_eq!(found, expected);
 }
