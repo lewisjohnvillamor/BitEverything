@@ -1,4 +1,5 @@
 use crate::{
+    content::{Needle, Reader},
     folders::{Block, Folder, Needs, Paths, order},
     index::{Entry, Kind, Snapshot},
 };
@@ -8,8 +9,8 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -60,248 +61,10 @@ enum Field {
     Size(Ordering, u64),
     Date(i64, i64),
     Regex(crate::regex::Regex),
-    // Text inside the file: its ASCII letters lowered, the same as UTF-16
-    // spells it, and, where it has other letters, folded as names are.
-    Content(Vec<u8>, Vec<u8>, Option<String>),
+    // Text inside the file.
+    Content(Box<Needle>),
     // A pattern that does not compile matches nothing.
     Nothing,
-}
-
-// Files larger than this are not read for their contents.
-const CONTENT_LIMIT: u64 = 64 << 20;
-
-// Whether the file at `path` holds `needle`, with ASCII letters in any case.
-// Only a regular file is read, never a link, pipe or device: a pipe or
-// device can block a read for ever, and a link can lead out of the folders
-// a search may see. Read a piece at a time, so a large file costs no more
-// memory than a small one, and given up as soon as `cancel` says.
-fn holds(
-    path: &Path,
-    (needle, wide, folded): (&[u8], &[u8], Option<&str>),
-    cancel: &dyn Fn() -> bool,
-) -> bool {
-    use std::io::Read;
-    let Ok(before) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !before.is_file() || before.len() > CONTENT_LIMIT {
-        return false;
-    }
-    // A file kept only in the cloud, such as an iCloud Drive, Dropbox or
-    // OneDrive placeholder, would be downloaded by reading it.
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::macos::fs::MetadataExt;
-        const SF_DATALESS: u32 = 0x4000_0000;
-        if before.st_flags() & SF_DATALESS != 0 {
-            return false;
-        }
-    }
-    let mut open = std::fs::OpenOptions::new();
-    open.read(true);
-    #[cfg(unix)]
-    {
-        // Not through a link swapped in since, and never waiting on a pipe.
-        const NOFOLLOW: i32 = if cfg!(target_os = "macos") {
-            0x100
-        } else {
-            0o400000
-        };
-        const NONBLOCK: i32 = if cfg!(target_os = "macos") {
-            0x4
-        } else {
-            0o4000
-        };
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, NOFOLLOW | NONBLOCK);
-    }
-    let Ok(mut file) = open.open(path) else {
-        return false;
-    };
-    // Still the regular file looked at, not something put in its place.
-    let Ok(now) = file.metadata() else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if now.dev() != before.dev() || now.ino() != before.ino() {
-            return false;
-        }
-    }
-    if !now.is_file() || now.len() > CONTENT_LIMIT {
-        return false;
-    }
-    if let Some(folded) = folded {
-        return holds_text(&mut file, folded, cancel);
-    }
-    let mut buffer = vec![0_u8; 1 << 16];
-    let mut kept = 0;
-    // How far into the file the buffer starts, for UTF-16 alignment.
-    let mut offset = 0_u64;
-    let mut wider = None;
-    loop {
-        if cancel() {
-            return false;
-        }
-        let Ok(n) = file.read(&mut buffer[kept..]) else {
-            return false;
-        };
-        // At the end, the tail kept from the last piece is looked at once
-        // more, for a match held back there.
-        let last = n == 0;
-        if last && kept == 0 {
-            return false;
-        }
-        let end = kept + n;
-        // Text saved as UTF-16, as Windows often does, starts with its mark.
-        let wide_text = *wider.get_or_insert_with(|| buffer[..end].starts_with(&[0xff, 0xfe]));
-        let want = if wide_text { wide } else { needle };
-        if wide_text {
-            // Only code units whose high byte is nothing are ASCII: lower
-            // those alone, so other characters are left as they are.
-            let first = kept + ((offset + kept as u64) % 2) as usize;
-            for unit in buffer[first..end].chunks_exact_mut(2) {
-                if unit[1] == 0 {
-                    unit[0].make_ascii_lowercase();
-                }
-            }
-        } else {
-            buffer[kept..end].make_ascii_lowercase();
-        }
-        let mut from = 0;
-        while let Some(at) = memchr::memmem::find(&buffer[from..end], want) {
-            let at = from + at;
-            from = at + 1;
-            // In UTF-16, a match starts on a code unit.
-            if wide_text && !(offset + at as u64).is_multiple_of(2) {
-                continue;
-            }
-            // A letter a combining accent follows is another letter: e and
-            // U+0301 is é, which cafe does not find. Until the next two
-            // bytes are read, the match waits in the tail kept below.
-            let after = &buffer[at + want.len()..end];
-            if after.len() < 2 && !last {
-                continue;
-            }
-            if !accented(needle, after, wide_text) {
-                return true;
-            }
-        }
-        if last {
-            return false;
-        }
-        // A match may straddle two pieces: keep the tail of this one, with
-        // a byte or two more for an accent after it, an even number of
-        // bytes for UTF-16, already lowered.
-        let mut keep = (want.len() + 1).min(end);
-        if wide_text && keep % 2 == 1 && keep < end {
-            keep += 1;
-        }
-        buffer.copy_within(end - keep..end, 0);
-        offset += (end - keep) as u64;
-        kept = keep;
-        if kept == buffer.len() {
-            return false;
-        }
-    }
-}
-
-// Whether `after`, the bytes after a match of the ASCII `needle`, starts
-// with a combining accent that makes one letter with the needle's last.
-fn accented(needle: &[u8], after: &[u8], wide: bool) -> bool {
-    let (Some(&letter), [a, b, ..]) = (needle.last(), after) else {
-        return false;
-    };
-    let code = if wide {
-        u32::from(u16::from_le_bytes([*a, *b]))
-    } else if matches!(a, 0xcc | 0xcd) && b & 0xc0 == 0x80 {
-        u32::from(a & 0x1f) << 6 | u32::from(b & 0x3f)
-    } else {
-        return false;
-    };
-    char::from_u32(code)
-        .filter(|c| ('\u{300}'..='\u{36f}').contains(c))
-        .is_some_and(|mark| crate::index::compose(char::from(letter), mark).is_some())
-}
-
-// The same for text with letters beyond ASCII: each piece of the file is
-// decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
-// and folded in case and composed, so é finds É, and finds é written as e
-// and a combining accent. Slower, so used only for such text.
-fn holds_text(file: &mut std::fs::File, folded: &str, cancel: &dyn Fn() -> bool) -> bool {
-    use std::io::Read;
-    let mut raw = vec![0_u8; 1 << 16];
-    // Bytes of a character cut off at the end of the last piece.
-    let mut pending: Vec<u8> = vec![];
-    // The last few characters of text already searched: a match may
-    // straddle two pieces. A folded character comes from at most a letter
-    // and a few accents, so a match spans no more than four times its own
-    // characters.
-    let mut carry = String::new();
-    let keep = folded.chars().count() * 4;
-    let mut wide = None;
-    loop {
-        if cancel() {
-            return false;
-        }
-        let Ok(n) = file.read(&mut raw) else {
-            return false;
-        };
-        if n == 0 {
-            // What was held back from the last piece is searched alone.
-            return crate::index::canonical(&carry).contains(folded);
-        }
-        pending.extend_from_slice(&raw[..n]);
-        let wide_text = *wide.get_or_insert_with(|| pending.starts_with(&[0xff, 0xfe]));
-        let mut text = std::mem::take(&mut carry);
-        if wide_text {
-            let mut whole = pending.len() / 2 * 2;
-            // The first half of a pair waits for the second.
-            if whole >= 2
-                && (0xd800..0xdc00).contains(&u16::from_le_bytes([
-                    pending[whole - 2],
-                    pending[whole - 1],
-                ]))
-            {
-                whole -= 2;
-            }
-            let units = pending[..whole]
-                .chunks_exact(2)
-                .map(|u| u16::from_le_bytes([u[0], u[1]]));
-            text.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')));
-            pending.drain(..whole);
-        } else {
-            // Up to the last whole character, which may be cut off however
-            // the bytes before it read. What is not UTF-8 at all, as in a
-            // binary file, is passed over.
-            let len = pending.len();
-            let lead = (len.saturating_sub(3)..len)
-                .rev()
-                .find(|&i| pending[i] & 0xc0 != 0x80);
-            let whole = match lead.map(|i| (i, pending[i])) {
-                Some((i, 0xc0..=0xdf)) if len - i < 2 => i,
-                Some((i, 0xe0..=0xef)) if len - i < 3 => i,
-                Some((i, 0xf0..=0xf7)) if len - i < 4 => i,
-                _ => len,
-            };
-            text.push_str(&String::from_utf8_lossy(&pending[..whole]));
-            pending.drain(..whole);
-        }
-        // The last letter and any combining accents after it wait for the
-        // next piece: an accent there may join it, and e and U+0301 is é,
-        // which cafe does not find.
-        let held = text
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !('\u{300}'..='\u{36f}').contains(&c))
-            .map_or(0, |(i, _)| i);
-        if crate::index::canonical(&text[..held]).contains(folded) {
-            return true;
-        }
-        let skip = text.chars().count().saturating_sub(keep);
-        let tail = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
-        carry = text.split_off(tail.min(held));
-    }
 }
 
 struct Term {
@@ -339,14 +102,8 @@ fn parse(text: &str) -> Vec<Term> {
             .map(|_| &rest[8..])
             .filter(|t| !t.is_empty())
         {
-            // Lowered as the file's bytes are, ASCII letters alone, so the
-            // exact text typed is always found.
-            let lower = text.to_ascii_lowercase();
-            let wide = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            let needle = lower.into_bytes();
-            let folded = (!text.is_ascii()).then(|| crate::index::canonical(text));
             return Some(Term {
-                field: Field::Content(needle, wide, folded),
+                field: Field::Content(Box::new(Needle::new(text))),
                 negate: negated,
             });
         }
@@ -466,6 +223,9 @@ impl Order<'_> {
 // What one share of the blocks holds: how many hits, the best of them, and
 // its blocks with a match, each with how many.
 type Share = (usize, Vec<Hit>, Vec<(u32, u32)>);
+
+// Where a search inside files hands what it has found so far.
+type Show<'a> = Option<&'a mut dyn FnMut(Results)>;
 
 // The best hits of one share, and how good a hit has to be to matter.
 struct Page<'a> {
@@ -588,6 +348,8 @@ pub struct Results {
     pub suggestion: Option<String>,
     pub hits: Vec<Hit>,
     pub elapsed: Duration,
+    /// Still reading files: `total` and `hits` are what has been found so far.
+    pub partial: bool,
     // The next best hits after the page, up to SPARE of them, so that a
     // page still fills when a change takes some of its hits away.
     spare: Vec<Hit>,
@@ -692,17 +454,26 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
-        self.search_within(snapshot, None, cancel)
+        self.search_within(snapshot, None, cancel, None)
     }
 
     /// Search again where an earlier search over the same snapshot found
     /// matches, for a query that `narrows` it: no other folder can match.
     pub fn refine(&self, earlier: &Results, cancel: impl Fn() -> bool + Sync) -> Option<Results> {
+        self.refine_live(earlier, cancel, None)
+    }
+
+    fn refine_live(
+        &self,
+        earlier: &Results,
+        cancel: impl Fn() -> bool + Sync,
+        show: Show<'_>,
+    ) -> Option<Results> {
         // Where most folders matched, going through the list costs more
         // than the few folders it leaves out.
         let within = (earlier.folders.len() * 2 < earlier.snapshot.shelves.len())
             .then(|| earlier.folders.iter().map(|f| f.0).collect::<Vec<_>>());
-        self.search_within(earlier.snapshot.clone(), within.as_deref(), cancel)
+        self.search_within(earlier.snapshot.clone(), within.as_deref(), cancel, show)
     }
 
     /// Search `snapshot` after `was` gave `earlier`, over the same snapshot
@@ -716,12 +487,38 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
+        self.follow_live(Some((was, earlier)), snapshot, cancel, None)
+    }
+
+    /// The same as `follow`, or as `search` with no search before it, but a
+    /// search that reads inside files hands `show` what it has found so far
+    /// a few times a second until it is done.
+    pub fn search_live(
+        &self,
+        before: Option<(&Query, &Results)>,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+        show: &mut dyn FnMut(Results),
+    ) -> Option<Results> {
+        self.follow_live(before, snapshot, cancel, Some(show))
+    }
+
+    fn follow_live(
+        &self,
+        before: Option<(&Query, &Results)>,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+        show: Show<'_>,
+    ) -> Option<Results> {
+        let Some((was, earlier)) = before else {
+            return self.search_within(snapshot, None, cancel, show);
+        };
         let same = self == was && self.settles();
         if !same && !self.narrows(was) {
-            return self.search_within(snapshot, None, cancel);
+            return self.search_within(snapshot, None, cancel, show);
         }
         if Arc::ptr_eq(&snapshot, &earlier.snapshot) {
-            return self.refine(earlier, cancel);
+            return self.refine_live(earlier, cancel, show);
         }
         let start = Instant::now();
         let old = &*earlier.snapshot;
@@ -768,9 +565,9 @@ impl Query {
             }
         }
         if search.len() * 2 >= snapshot.shelves.len() && snapshot.shelves.len() > 8 {
-            return self.search_within(snapshot, None, cancel);
+            return self.search_within(snapshot, None, cancel, show);
         }
-        let fresh = self.search_within(snapshot.clone(), Some(&search), &cancel)?;
+        let fresh = self.search_within(snapshot.clone(), Some(&search), &cancel, show)?;
         if !same {
             return Some(Results {
                 elapsed: start.elapsed(),
@@ -803,7 +600,8 @@ impl Query {
             });
             hits.truncate(sure);
             if hits.len() < self.limit.min(total) {
-                return self.search_within(snapshot, None, cancel);
+                // Only names are settled, so there is nothing to show yet.
+                return self.search_within(snapshot, None, cancel, None);
             }
         }
         folders.extend(fresh.folders);
@@ -811,6 +609,7 @@ impl Query {
         let spare = self.split(&mut hits);
         Some(Results {
             suggestion: None,
+            partial: false,
             snapshot,
             total,
             hits,
@@ -842,6 +641,7 @@ impl Query {
         snapshot: Arc<Snapshot>,
         within: Option<&[u32]>,
         cancel: impl Fn() -> bool + Sync,
+        show: Show<'_>,
     ) -> Option<Results> {
         let start = Instant::now();
         let terms = parse(&self.text);
@@ -958,6 +758,16 @@ impl Query {
             n => n.saturating_add(SPARE),
         };
         let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
+        // What a file holds is looked at once a share of the names is done.
+        // Until then none can be let go.
+        let most = if reads { usize::MAX } else { limit };
+        // A folder holds no text.
+        if terms
+            .iter()
+            .any(|t| matches!(t.field, Field::Content(..)) && !t.negate)
+        {
+            kinds[Kind::Folder as usize] = false;
+        }
         // The text a block has to hold somewhere, whole or in pieces.
         let needs = Needs::of(
             terms
@@ -979,8 +789,8 @@ impl Query {
             let mut folders = vec![];
             let mut page = Page {
                 order: &order,
-                limit,
-                batch: limit.saturating_mul(4).max(256),
+                limit: most,
+                batch: most.saturating_mul(4).max(256),
                 hits: vec![],
                 cutoff: None,
                 bar: &bar,
@@ -1045,10 +855,8 @@ impl Query {
                         .get(i)
                         .map_or(names.len(), |e| e.start as usize)
                 };
-                // The folder last read from, and its path.
-                let mut folder: Option<(usize, PathBuf)> = None;
                 // How well entry `ei` matches the terms still to be tested.
-                let mut test = |e: &Entry, ei: usize, mut rank: u8| -> Option<u8> {
+                let test = |e: &Entry, mut rank: u8| -> Option<u8> {
                     if !kinds[e.kind() as usize] {
                         return None;
                     }
@@ -1057,7 +865,7 @@ impl Query {
                     let text = || &block.names[start..start + e.len()];
                     let matched = terms.iter().all(|term| {
                         let found = match &term.field {
-                            // Read last, once everything else agrees.
+                            // Read later, once everything else agrees.
                             Field::Content(..) => return true,
                             Field::Name(f) => {
                                 let pos = f.find(name());
@@ -1086,29 +894,6 @@ impl Query {
                     });
                     if !matched {
                         return None;
-                    }
-                    if reads {
-                        // The folder's path, once a file in it is to be read.
-                        let fi = block.holder(ei);
-                        if folder.as_ref().is_none_or(|f| f.0 != fi) {
-                            folder = Some((fi, block.path(fi)));
-                        }
-                        let file = folder
-                            .as_ref()?
-                            .1
-                            .join(&*crate::index::spelled(&block.names, e));
-                        let inside = |needle: &[u8], wide: &[u8], folded: Option<&str>| {
-                            e.kind() != Kind::Folder
-                                && holds(&file, (needle, wide, folded), &cancel)
-                        };
-                        if !terms.iter().all(|t| match &t.field {
-                            Field::Content(needle, wide, folded) => {
-                                inside(needle, wide, folded.as_deref()) != t.negate
-                            }
-                            _ => true,
-                        }) {
-                            return None;
-                        }
                     }
                     Some(rank)
                 };
@@ -1148,14 +933,14 @@ impl Query {
                                 } else {
                                     2
                                 };
-                                if let Some(rank) = test(e, ei, rank) {
+                                if let Some(rank) = test(e, rank) {
                                     total += 1;
-                                    if limit > 0 {
+                                    if most > 0 {
                                         page.offer(hit(e, ei, rank));
                                     }
                                 }
                                 looked += 1;
-                                if (reads || looked % 4096 == 0) && cancel() {
+                                if looked % 4096 == 0 && cancel() {
                                     return None;
                                 }
                             }
@@ -1164,7 +949,7 @@ impl Query {
                         }
                     } else if every {
                         total += span.len();
-                        if limit == 0 {
+                        if most == 0 {
                             continue;
                         }
                         if self.sort == Sort::Name {
@@ -1201,12 +986,12 @@ impl Query {
                     } else {
                         for ei in span.clone() {
                             let e = &block.entries[ei];
-                            if (reads || ei % 4096 == 0) && cancel() {
+                            if ei % 4096 == 0 && cancel() {
                                 return None;
                             }
-                            if let Some(rank) = test(e, ei, 2) {
+                            if let Some(rank) = test(e, 2) {
                                 total += 1;
-                                if limit > 0 {
+                                if most > 0 {
                                     page.offer(hit(e, ei, rank));
                                 }
                             }
@@ -1246,15 +1031,27 @@ impl Query {
         } else {
             shares.push(0..len);
         }
-        let parts = crate::system::spread(&shares, threads, |share| scan(share.clone()));
         let mut total = 0;
         let mut hits = Vec::new();
         let mut folders = vec![];
-        for part in parts {
-            let (n, found, held) = part?;
-            total += n;
-            hits.extend(found);
-            folders.extend(held);
+        if reads {
+            let read = Reading {
+                snapshot: &snapshot,
+                terms: &terms,
+                limit,
+                page: self.limit,
+                threads,
+                start,
+                order: &order,
+            };
+            (total, hits, folders) = read.run(&shares, &scan, &cancel, show)?;
+        } else {
+            for part in crate::system::spread(&shares, threads, |share| scan(share.clone())) {
+                let (n, found, held) = part?;
+                total += n;
+                hits.extend(found);
+                folders.extend(held);
+            }
         }
         if cancel() {
             return None;
@@ -1269,6 +1066,7 @@ impl Query {
         let spare = self.split(&mut hits);
         Some(Results {
             suggestion: None,
+            partial: false,
             snapshot,
             total,
             hits,
@@ -1276,5 +1074,158 @@ impl Query {
             elapsed: start.elapsed(),
             folders,
         })
+    }
+}
+
+// The second half of a search inside files: the names that fit are known,
+// and their files are read, each by whichever thread is free, so neither a
+// large file nor a folder with many holds the rest up.
+struct Reading<'a> {
+    snapshot: &'a Arc<Snapshot>,
+    terms: &'a [Term],
+    // How many of the best to keep, and how many of them a page shows.
+    limit: usize,
+    page: usize,
+    threads: usize,
+    start: Instant,
+    order: &'a Order<'a>,
+}
+
+// Files gathered before they are read: enough to keep every thread busy,
+// few enough to cost little memory however many files there are.
+const WINDOW: usize = 1 << 16;
+
+impl Reading<'_> {
+    fn run(
+        &self,
+        shares: &[std::ops::Range<usize>],
+        scan: &(dyn Fn(std::ops::Range<usize>) -> Option<Share> + Sync),
+        cancel: &(dyn Fn() -> bool + Sync),
+        mut show: Show<'_>,
+    ) -> Option<Share> {
+        let (mut total, mut hits) = (0, vec![]);
+        let mut held = std::collections::BTreeMap::new();
+        let mut waiting = vec![];
+        for (n, some) in shares.chunks(self.threads).enumerate() {
+            for part in crate::system::spread(some, self.threads, |s| scan(s.clone())) {
+                waiting.extend(part?.1);
+            }
+            if waiting.len() < WINDOW && (n + 1) * self.threads < shares.len() {
+                continue;
+            }
+            self.line_up(&mut waiting);
+            let found = self.read(&waiting, cancel, (total, &hits), &mut show)?;
+            waiting.clear();
+            total += found.len();
+            for hit in &found {
+                *held.entry(hit.dir).or_insert(0) += 1;
+            }
+            hits.extend(found);
+            trim(&mut hits, self.limit, self.order);
+        }
+        Some((total, hits, held.into_iter().collect()))
+    }
+
+    // The files the page would show first, then the rest as they lie in the
+    // index, which reads each folder's files together.
+    fn line_up(&self, files: &mut [Hit]) {
+        const FIRST: usize = 256;
+        if files.len() > FIRST {
+            files.select_nth_unstable_by(FIRST, |a, b| self.order.compare(a, b));
+            files[FIRST..].sort_unstable_by_key(|h| (h.dir, h.entry));
+        }
+        let first = files.len().min(FIRST);
+        files[..first].sort_unstable_by(|a, b| self.order.compare(a, b));
+    }
+
+    // Those of `files` that hold what is looked for. `before` is the count
+    // and the best hits of the files read earlier.
+    fn read(
+        &self,
+        files: &[Hit],
+        cancel: &(dyn Fn() -> bool + Sync),
+        before: (usize, &[Hit]),
+        show: &mut Show<'_>,
+    ) -> Option<Vec<Hit>> {
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new((vec![], 0));
+        let done = Condvar::new();
+        // Reading mostly waits for the disk, which answers many requests in
+        // about the time of one. Where the files are in memory, more threads
+        // than cores cost nothing that can be measured.
+        const READERS: usize = 16;
+        let threads = self.threads.max(READERS).min(files.len());
+        let work = || {
+            let mut reader = Reader::default();
+            // The folder of the last file, which most often has the next.
+            let mut folder: Option<(u32, usize, PathBuf)> = None;
+            while !cancel() {
+                let Some(hit) = files.get(next.fetch_add(1, Relaxed)) else {
+                    break;
+                };
+                let (d, e) = self.snapshot.resolve(*hit);
+                if folder
+                    .as_ref()
+                    .is_none_or(|f| (f.0, f.1) != (hit.dir, d.index))
+                {
+                    folder = Some((hit.dir, d.index, d.path()));
+                }
+                let path = folder.as_ref().map(|f| f.2.join(&*d.name(e)));
+                let fits = self.terms.iter().all(|t| match &t.field {
+                    Field::Content(needle) => {
+                        let held = e.kind() != Kind::Folder
+                            && path
+                                .as_ref()
+                                .is_some_and(|p| reader.holds(p, needle, &cancel));
+                        held != t.negate
+                    }
+                    _ => true,
+                });
+                // A file given up on half way was not found to lack it.
+                if fits && !cancel() {
+                    found.lock().unwrap().0.push(*hit);
+                }
+            }
+            let mut held = found.lock().unwrap();
+            held.1 += 1;
+            if held.1 == threads {
+                done.notify_one();
+            }
+        };
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            let Some(show) = show else { return };
+            // Soon at first, for a match found right away, then seldom
+            // enough that the page can be read while it fills.
+            let mut pause = Duration::from_millis(40);
+            let mut shown = 0;
+            let mut held = found.lock().unwrap();
+            while held.1 < threads && !workers.iter().all(|w| w.is_finished()) {
+                held = done.wait_timeout(held, pause).unwrap().0;
+                if held.0.len() == shown || held.1 == threads || cancel() {
+                    continue;
+                }
+                let new = held.0.clone();
+                drop(held);
+                shown = new.len();
+                let mut hits = [before.1, &new].concat();
+                trim(&mut hits, self.page, self.order);
+                hits.sort_unstable_by(|a, b| self.order.compare(a, b));
+                show(Results {
+                    snapshot: self.snapshot.clone(),
+                    total: before.0 + new.len(),
+                    hits,
+                    elapsed: self.start.elapsed(),
+                    partial: true,
+                    ..Results::default()
+                });
+                pause = (pause * 2).min(Duration::from_millis(320));
+                held = found.lock().unwrap();
+            }
+        });
+        if cancel() {
+            return None;
+        }
+        Some(found.into_inner().unwrap().0)
     }
 }

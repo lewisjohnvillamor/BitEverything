@@ -330,3 +330,92 @@ fn accented_and_other_letters_are_found_in_any_case() {
     assert_eq!(found(&d, "content:Éx"), ["mixed.log"]);
     assert_eq!(found(&d, "content:😀é"), ["pair.txt"]);
 }
+
+// Every page shown on the way holds only true matches, best first, and the
+// last word is the same as a search that shows nothing until its end.
+#[test]
+fn matches_are_shown_while_files_are_still_read() {
+    let r = root("live");
+    let names: Vec<String> = (0..3000).map(|i| format!("f{i:04}.txt")).collect();
+    let mut dir = Directory::new(Arc::from(r.as_path()));
+    for (i, name) in names.iter().enumerate() {
+        let text = if i % 3 == 0 {
+            "a Needle here"
+        } else {
+            "nothing"
+        };
+        fs::write(r.join(name), text).unwrap();
+        dir.push(name, false, 1, i as i64);
+    }
+    let d = Arc::new(Snapshot::from_dirs(vec![dir]));
+    let query = Query {
+        text: "content:needle".into(),
+        limit: 700,
+        ..Default::default()
+    };
+    let mut seen = 0;
+    let live = query
+        .search_live(None, d.clone(), || false, &mut |page| {
+            assert!(page.partial && page.total > seen && page.hits.len() <= 700);
+            seen = page.total;
+            for i in 0..page.hits.len() {
+                let name = page.path(i).file_stem().unwrap().to_str().unwrap()[1..].to_owned();
+                assert_eq!(name.parse::<u32>().unwrap() % 3, 0);
+            }
+        })
+        .unwrap();
+    let plain = query.search(d.clone(), || false).unwrap();
+    assert!(!live.partial && !plain.partial);
+    assert_eq!((live.total, plain.total), (1000, 1000));
+    assert_eq!(live.hits.len(), 700);
+    for i in 0..700 {
+        assert_eq!(live.path(i), plain.path(i));
+        // Newest first.
+        assert_eq!(live.path(i), r.join(format!("f{:04}.txt", 2997 - 3 * i)));
+    }
+    // Stopped, it gives nothing rather than less.
+    let begun = std::time::Instant::now();
+    let stop = || begun.elapsed() > std::time::Duration::from_millis(1);
+    assert!(query.search(d, stop).is_none());
+    let _ = fs::remove_dir_all(&r);
+}
+
+// Text with accents, wherever it lies in a file that is ASCII for the most
+// part, as a plain search of the whole folded text would find it.
+#[test]
+fn accented_text_is_found_wherever_it_lies() {
+    let r = root("sparse");
+    let mut names = vec![];
+    let mut want = vec![];
+    for at in [
+        0, 1, 5, 30, 65530, 65534, 65535, 65536, 65540, 131_071, 200_000,
+    ] {
+        for (k, word) in [
+            "CAFÉ x",
+            "Cafe\u{301}",
+            "cafe \u{301}",
+            "caf\u{e9}s",
+            "é cafe",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for tail in [0, 3, 70_000] {
+                let mut text = "cab ".repeat(at / 4 + 1);
+                text.truncate(at);
+                text.push_str(word);
+                text.push_str(&"z e ".repeat(tail / 4));
+                let name = format!("{at}-{k}-{tail}.txt");
+                fs::write(r.join(&name), text).unwrap();
+                if matches!(k, 0 | 1 | 3) {
+                    want.push(name.clone());
+                }
+                names.push(name);
+            }
+        }
+    }
+    let d = snap(&r, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    want.sort();
+    assert_eq!(found(&d, "content:café"), want);
+    let _ = fs::remove_dir_all(&r);
+}
