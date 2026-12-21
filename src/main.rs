@@ -23,7 +23,7 @@ use platform::number;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -116,6 +116,7 @@ struct App {
     drives: Arc<Mutex<Vec<PathBuf>>>,
     brand: TextureHandle,
     locations: Vec<(String, Icon, PathBuf)>,
+    window: Arc<OnceLock<Context>>,
     worker: Worker,
     query: Query,
     // The query last handed to the worker.
@@ -133,6 +134,45 @@ struct App {
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it.
     usage: (Instant, Duration, String),
+}
+
+/// What is begun before there is a window. Opening one takes the system
+/// longer than reading most saved indexes, so the two go side by side.
+struct Early {
+    config: Settings,
+    prefs: preferences::Preferences,
+    // What could not be read of either.
+    unread: Option<String>,
+    window: Arc<OnceLock<Context>>,
+    worker: Worker,
+    #[cfg(not(windows))]
+    fonts: design::Fallback,
+}
+
+impl Early {
+    fn begin() -> Self {
+        let (config, message) = platform::load();
+        let (prefs, unread) = preferences::Preferences::load();
+        let window = Arc::new(OnceLock::new());
+        let worker = Worker::new(
+            window.clone(),
+            config.clone(),
+            Query::default(),
+            prefs.keep_index,
+            prefs.low_memory,
+            false,
+            None,
+        );
+        Self {
+            config,
+            prefs,
+            unread: message.or(unread),
+            window,
+            worker,
+            #[cfg(not(windows))]
+            fonts: design::find_fallback(),
+        }
+    }
 }
 
 fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
@@ -176,10 +216,28 @@ fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, logo: &IconData, listener: Option<Listener>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        logo: &IconData,
+        listener: Option<Listener>,
+        early: Early,
+    ) -> Self {
+        let Early {
+            config,
+            prefs,
+            unread,
+            window,
+            worker,
+            #[cfg(not(windows))]
+            fonts,
+        } = early;
         let ctx = &cc.egui_ctx;
         trace(|| "window: made".into());
+        let _ = window.set(ctx.clone());
+        #[cfg(windows)]
         design::setup(ctx);
+        #[cfg(not(windows))]
+        design::setup(ctx, fonts);
         trace(|| "window: fonts and style set".into());
         #[cfg(unix)]
         let called = listener.map(|l| instance::serve(l, ctx.clone()));
@@ -187,9 +245,7 @@ impl App {
         let called = listener.map(|()| Arc::new(AtomicBool::new(false)));
         #[cfg(windows)]
         tray::install(cc);
-        let (config, message) = platform::load();
         let query = Query::default();
-        let (prefs, unread) = preferences::Preferences::load();
         // An entry written by an older version starts without --background,
         // so bring it up to date.
         // In Flatpak the desktop's background portal keeps the entry.
@@ -201,17 +257,8 @@ impl App {
         let mut shortcut = preferences::Shortcut::new(ctx.clone());
         let hotkey = shortcut.set(&prefs.hotkey).err();
         let hotkey_live = hotkey.is_none() && !prefs.hotkey.is_empty();
-        let message = message.or(unread).or(hotkey);
-        trace(|| "window: settings read, shortcut set".into());
-        let worker = Worker::new(
-            ctx.clone(),
-            config.clone(),
-            query.clone(),
-            prefs.keep_index,
-            prefs.low_memory,
-            false,
-            None,
-        );
+        let message = unread.or(hotkey);
+        trace(|| "window: shortcut set".into());
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -245,6 +292,7 @@ impl App {
             error: String::new(),
             drives: Arc::default(),
             brand,
+            window,
             worker,
             asked: query.clone(),
             query,
@@ -266,7 +314,7 @@ impl App {
     }
     /// Start indexing again under the current settings. `fresh` discards
     /// the saved index, as Refresh does.
-    fn restart(&mut self, ctx: &Context, fresh: bool) {
+    fn restart(&mut self, fresh: bool) {
         self.locations = locations(&self.config);
         if self
             .query
@@ -282,7 +330,7 @@ impl App {
         let before = self.worker.stop();
         let (config, query) = (self.config.clone(), self.query.clone());
         let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
-        self.worker = Worker::new(ctx.clone(), config, query, keep, low, fresh, before);
+        self.worker = Worker::new(self.window.clone(), config, query, keep, low, fresh, before);
         self.asked = self.query.clone();
         self.results = Results::default();
         self.selected = 0;
@@ -448,7 +496,7 @@ impl App {
             self.focus = true;
         }
         if key(cmd, Key::R) {
-            self.restart(ctx, true)
+            self.restart(true)
         }
         if key(cmd, Key::Comma) {
             self.settings(ctx);
@@ -629,7 +677,7 @@ impl App {
         )
         .clicked()
         {
-            self.restart(ui.ctx(), true);
+            self.restart(true);
         }
         if icon_button(
             ui,
@@ -1105,6 +1153,7 @@ fn main() -> eframe::Result {
     };
     #[cfg(not(unix))]
     let listener: Option<Listener> = None;
+    let early = Early::begin();
     // Share a single decoded 128px icon between the window and sidebar.
     let icon = Arc::new(
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),
@@ -1126,7 +1175,7 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "BitEverything",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, &icon, listener)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, &icon, listener, early)))),
     );
     #[cfg(unix)]
     instance::release();

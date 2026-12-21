@@ -745,7 +745,7 @@ impl App {
         self.prefs.apply_theme(ctx);
         if rebuild {
             self.config = self.draft.clone();
-            self.restart(ctx, false);
+            self.restart(false);
         }
         Ok(())
     }

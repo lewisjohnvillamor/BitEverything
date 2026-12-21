@@ -152,7 +152,7 @@ pub fn bold(size: f32) -> FontId {
 // The app's own typeface, Inter, with egui's fonts behind it for symbols
 // and emoji.
 #[cfg(not(windows))]
-fn fonts() -> FontDefinitions {
+fn fonts(fallback: &[(&'static [u8], u32)]) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
         (
@@ -172,7 +172,7 @@ fn fonts() -> FontDefinitions {
     // Japanese, Chinese, Korean, Arabic, Hebrew, Thai and Hindi. They go last,
     // so Latin text keeps its look and only missing letters come from them.
     let mut extra = vec![];
-    for (i, (bytes, index)) in fallback_fonts().into_iter().enumerate() {
+    for (i, &(bytes, index)) in fallback.iter().enumerate() {
         let name = format!("System {i}");
         let mut data = FontData::from_static(bytes);
         data.index = index;
@@ -277,6 +277,17 @@ fn face_number(index: Option<&str>) -> u32 {
         .map_or(0, |i| i & 0xffff)
 }
 
+/// A search for the system's fonts that is under way.
+#[cfg(not(windows))]
+pub type Fallback = std::thread::JoinHandle<Vec<(&'static [u8], u32)>>;
+
+/// Begin to look for the system's fonts. On Linux that asks a program of
+/// its own for each script, which should not hold up the window.
+#[cfg(not(windows))]
+pub fn find_fallback() -> Fallback {
+    std::thread::spawn(fallback_fonts)
+}
+
 // Files of the system fonts to fall back on, each with the face to use in it.
 #[cfg(not(windows))]
 fn fallback_fonts() -> Vec<(&'static [u8], u32)> {
@@ -320,8 +331,24 @@ fn fallback_fonts() -> Vec<(&'static [u8], u32)> {
 // including no fc-match on the system, gives an empty list.
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn fontconfig_fonts() -> Vec<(std::path::PathBuf, u32)> {
-    let mut found = vec![];
-    for pattern in [
+    let ask = |pattern: &str| {
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}\n%{index}", pattern])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        let (file, index) = (lines.next()?, lines.next());
+        // Color emoji fonts hold pictures, not outlines, and egui cannot
+        // draw them; its own emoji font already covers that case.
+        if !out.status.success() || file.is_empty() || file.contains("Color") {
+            return None;
+        }
+        Some((file.into(), face_number(index)))
+    };
+    let patterns = [
         "sans:lang=ja",
         "sans:lang=zh-cn",
         "sans:lang=ko",
@@ -330,28 +357,18 @@ fn fontconfig_fonts() -> Vec<(std::path::PathBuf, u32)> {
         "sans:lang=th",
         "sans:lang=hi",
         "emoji",
-    ] {
-        let Ok(out) = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}\n%{index}", pattern])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-        else {
-            break;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut lines = text.lines();
-        let (Some(file), index) = (lines.next(), lines.next()) else {
-            continue;
-        };
-        // Color emoji fonts hold pictures, not outlines, and egui cannot
-        // draw them; its own emoji font already covers that case.
-        if !out.status.success() || file.is_empty() || file.contains("Color") {
-            continue;
-        }
-        found.push((file.into(), face_number(index)));
-    }
-    found
+    ];
+    // Side by side, since each is mostly the start of a program.
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = patterns
+            .iter()
+            .map(|pattern| scope.spawn(|| ask(pattern)))
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|answer| answer.join().ok()?)
+            .collect()
+    })
 }
 
 // Without fontconfig, look for well known font files in the usual folders.
@@ -471,8 +488,26 @@ fn fonts() -> FontDefinitions {
     fonts
 }
 
-pub fn setup(ctx: &Context) {
+pub fn setup(ctx: &Context, #[cfg(not(windows))] fallback: Fallback) {
+    #[cfg(windows)]
     ctx.set_fonts(fonts());
+    // The window does not wait for the system's fonts. Until they are
+    // found, which is mostly before now, only names in other scripts miss
+    // their letters.
+    #[cfg(not(windows))]
+    if fallback.is_finished() {
+        ctx.set_fonts(fonts(&fallback.join().unwrap_or_default()));
+    } else {
+        ctx.set_fonts(fonts(&[]));
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = fallback.join().unwrap_or_default();
+            if !found.is_empty() {
+                ctx.set_fonts(fonts(&found));
+                ctx.request_repaint();
+            }
+        });
+    }
     for theme in [Theme::Light, Theme::Dark] {
         palette(theme == Theme::Dark);
         ctx.style_mut_of(theme, |style| {
@@ -853,7 +888,10 @@ pub fn accessible(ui: &Ui, resp: &Response, name: &str, selected: Option<bool>) 
 #[test]
 fn screen_reader_controls() {
     let ctx = Context::default();
+    #[cfg(windows)]
     setup(&ctx);
+    #[cfg(not(windows))]
+    setup(&ctx, find_fallback());
     ctx.enable_accesskit();
     let frame = ctx.run(RawInput::default(), |ctx| {
         CentralPanel::default().show(ctx, |ui| {

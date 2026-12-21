@@ -5,7 +5,7 @@ use biteverything::{
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
@@ -21,8 +21,12 @@ enum Request {
 /// Paint the window once for something that came between frames. A plain
 /// request paints twice, the second time only to settle animations, which
 /// new results do not start.
-fn repaint(ctx: &Context) {
-    ctx.request_repaint_after(Duration::from_nanos(1));
+fn repaint(window: &OnceLock<Context>) {
+    // Before there is a window there is nothing to paint. Its first frame
+    // takes up whatever has been found by then.
+    if let Some(ctx) = window.get() {
+        ctx.request_repaint_after(Duration::from_nanos(1));
+    }
 }
 
 /// Where a finished search waits for the window. Only the latest is kept,
@@ -85,8 +89,10 @@ pub struct Worker {
 impl Worker {
     /// `keep` saves the index between launches. `fresh` discards the saved
     /// copy first. `before` is the indexer this one takes over from.
+    /// `window` is filled in once there is one: the index is read while the
+    /// system is still opening it.
     pub fn new(
-        ctx: Context,
+        window: Arc<OnceLock<Context>>,
         mut settings: Settings,
         mut query: Query,
         keep: bool,
@@ -208,7 +214,7 @@ impl Worker {
                         page
                     });
                     if output.put(id, results, || false) {
-                        repaint(&ctx);
+                        repaint(&window);
                     }
                     if let Some(mut page) = page {
                         let hint = biteverything::filters::suggest(&page.snapshot, &query, cancel);
@@ -220,7 +226,7 @@ impl Worker {
                         if hint.is_some() {
                             page.suggestion = hint;
                             if output.put(id, page, cancel) {
-                                repaint(&ctx);
+                                repaint(&window);
                             }
                         }
                     }
