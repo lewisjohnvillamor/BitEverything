@@ -529,7 +529,7 @@ impl Ledger {
         // Naming the folders still to be read spares the next launch from
         // following every listing to find them. Only a scan leaves any.
         let unread = if snapshot.scanning {
-            unread(&snapshot.views)
+            unread(&parts)
         } else {
             vec![]
         };
@@ -775,7 +775,7 @@ pub fn write_sorted(
 // Folders a listing names that are not held: what a scan has still to read.
 // Walking in path order, each folder's subfolders follow it, so those not
 // seen by the time the walk leaves it were never read.
-fn unread(views: &[View]) -> Vec<PathBuf> {
+fn unread(views: &[&View]) -> Vec<PathBuf> {
     let mut out = vec![];
     for view in views {
         let mut stack: Vec<(PathBuf, std::collections::BTreeSet<String>)> = vec![];
@@ -1116,6 +1116,10 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     // rather than logging this layout's changes after it.
     if saved.ledger.version < VERSION {
         saved.ledger.generation = 0;
+    }
+    // Before 8 the names to leave out were written down but not left out.
+    if saved.ledger.version < 8 {
+        saved.excluded.retain(|p| !crate::rules::is_pattern(p));
     }
     Some(saved)
 }

@@ -885,3 +885,27 @@ fn a_search_kept_up_finds_what_a_new_one_does() {
     }
     assert!(found > 5000, "{found}");
 }
+
+#[test]
+fn a_file_saved_twice_in_one_second_is_read_twice() {
+    let t = Temp::new("twice");
+    fs::create_dir_all(&t.0).unwrap();
+    let file = t.0.join("note.txt");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // As the index has it after either save: of one size and one second.
+    let index = |text: &str| {
+        fs::write(&file, text).unwrap();
+        let mut dir = Directory::new(Arc::from(&*t.0));
+        dir.push("note.txt", false, text.len() as u64, now);
+        Arc::new(Snapshot::from_dirs(vec![dir]))
+    };
+    let q = inside("budget");
+    let first = run(&q, &index("nothin"));
+    assert_eq!(first.total, 0);
+    let data = index("budget");
+    let next = q.keep_up(&q, &first.basis(), data, true, || false).unwrap();
+    assert_eq!((next.total, next.owes(&q)), (1, false));
+}

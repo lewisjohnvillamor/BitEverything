@@ -170,6 +170,14 @@ fn part(files: &[Hit]) -> (Vec<Hit>, Vec<Hit>) {
     files.iter().partition(|h| h.place & DOCUMENT == 0)
 }
 
+// Whether the next change to a file read at `when` is sure to show in the
+// index, which keeps whole seconds. Read this soon after it was saved, it
+// could be saved again and look the same.
+fn settled(e: &Entry, when: SystemTime) -> bool {
+    let time = Duration::from_secs(e.modified().max(0) as u64 + 3);
+    SystemTime::UNIX_EPOCH + time < when
+}
+
 /// Whether the file is text, code or a document by its name.
 fn has_text(kind: Kind, name: &str) -> bool {
     match kind {
@@ -358,6 +366,8 @@ impl Query {
         let cut = files.cut || late || taken != [others.len(), documents.len()];
         let unsure = reading.unread();
         let taken = others[..taken[0]].iter().chain(&documents[..taken[1]]);
+        // One just saved is not taken for read: see `settled`.
+        let taken = taken.filter(|h| settled(snapshot.resolve(**h).1, since));
         let mut seen: Vec<_> = files.pictures.iter().chain(taken).map(at).collect();
         seen.retain(|at| unsure.binary_search_by_key(at, |u| u.0).is_err());
         sort_while(&mut seen, &At::cmp, cancel)?;
@@ -574,15 +584,12 @@ impl Query {
             found.retain(|h| !read.contains(&at(h)));
             found.extend(fresh);
             let failed = reading.unread();
-            // Read this soon after it changed, the next change could look the
-            // same to the index.
-            let settled = |a: &At| {
+            let known = |a: &At| {
                 let e = &snapshot.shelves[a.0 as usize].block.entries[a.1 as usize];
-                let time = Duration::from_secs(e.modified().max(0) as u64 + 3);
                 failed.binary_search_by_key(a, |u| u.0).is_err()
-                    && (picture(&snapshot, *a) || SystemTime::UNIX_EPOCH + time < began)
+                    && (picture(&snapshot, *a) || settled(e, began))
             };
-            seen.extend(read.iter().filter(|a| settled(a)));
+            seen.extend(read.iter().filter(|a| known(a)));
             unsure.extend(failed);
         }
         if cancel() {

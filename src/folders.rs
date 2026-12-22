@@ -1899,6 +1899,22 @@ impl Folders {
         }) || self.table.values().any(|d| !d.fresh.load(Relaxed))
     }
 
+    /// The folders held without a time, so that nothing vouches for what they
+    /// list.
+    pub fn undated(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = (self.table.values())
+            .filter(|d| d.stamp == 0)
+            .map(|d| d.path.to_path_buf())
+            .collect();
+        for run in &self.runs {
+            for (b, block) in run.blocks.iter().enumerate() {
+                let live = |&i: &usize| block.stamp(i) == 0 && !run.dead(run.starts[b] + i);
+                all.extend((0..block.len()).filter(live).map(|i| block.path(i)));
+            }
+        }
+        all
+    }
+
     /// Take out `root` and everything beneath, as folders in a run of their own.
     pub fn split_off(&mut self, root: &Path) -> Run {
         let out = self.copy_off(root);

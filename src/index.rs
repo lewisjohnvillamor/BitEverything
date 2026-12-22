@@ -619,7 +619,12 @@ fn is_empty(folder: &Path) -> bool {
 // writes.
 fn own_folders() -> Vec<PathBuf> {
     directories::ProjectDirs::from("com", "BitEverything", "BitEverything")
-        .map(|p| vec![p.config_dir().to_path_buf(), p.cache_dir().to_path_buf()])
+        .map(|p| {
+            let cache = p.cache_dir();
+            // On Windows what was opened is remembered beside it.
+            let local = cache.parent().filter(|_| cfg!(windows)).unwrap_or(cache);
+            vec![p.config_dir().to_path_buf(), local.to_path_buf()]
+        })
         .unwrap_or_default()
 }
 
@@ -647,9 +652,13 @@ fn add(
     if (!settings.hidden && name.starts_with('.')) || leaves.out(name, false) {
         return false;
     }
-    let Ok(meta) = file.metadata() else {
-        *skipped += 1;
-        return false;
+    let meta = match file.metadata() {
+        Ok(meta) => meta,
+        Err(e) => {
+            // Deleted since it was listed is not passed over.
+            *skipped += usize::from(e.kind() != io::ErrorKind::NotFound);
+            return false;
+        }
     };
     let listed = is_visible(&meta, settings.hidden) && !(meta.is_dir() && leaves.out(name, true));
     if listed {
@@ -939,16 +948,17 @@ struct Tree {
     // reports changes that way.
     dirs: Folders,
     watcher: Option<Watcher>,
-    skipped: usize,
+    // How many names each folder's latest listing passed over, and one for a
+    // folder that could not be read, however often it is tried again.
+    skipped: HashMap<Arc<Path>, usize>,
+    // The same of each location read from the file table, in all.
+    surveyed: HashMap<PathBuf, usize>,
     watch_failed: bool,
     // The home folder, whose watches come before those of deeper folders.
     home: Option<PathBuf>,
     // Whether a filesystem keeps folder times current, asked once each.
     // None for one that is not to be indexed at all.
     dated: Mutex<HashMap<u64, Option<bool>>>,
-    // Folders that could not be read, each counted as skipped once however
-    // often it is tried again.
-    closed: HashSet<Arc<Path>>,
 }
 
 impl Tree {
@@ -976,7 +986,22 @@ impl Tree {
         self.dirs.insert(dir);
         left
     }
+    // How many names there are that the index leaves out against its will.
+    fn skipped(&self) -> usize {
+        self.skipped.values().chain(self.surveyed.values()).sum()
+    }
+
+    fn skip(&mut self, path: Arc<Path>, names: usize) {
+        if names > 0 {
+            self.skipped.insert(path, names);
+        } else if !self.skipped.is_empty() {
+            self.skipped.remove(&path);
+        }
+    }
+
     fn remove(&mut self, path: &Path) -> bool {
+        self.skipped.retain(|p, _| !p.starts_with(path));
+        self.surveyed.retain(|p, _| !p.starts_with(path));
         // Linux keeps watching a folder moved out of the tree under its old
         // name. Elsewhere a watch covers a location and is let go with it.
         #[cfg(target_os = "linux")]
@@ -1016,21 +1041,19 @@ impl Tree {
                 {
                     w.unwatch(&path);
                 }
+                let gone = self.remove(&path);
                 if !orphan && settings.roots.iter().any(|p| p == path.as_ref()) {
-                    self.skipped += 1;
+                    self.skip(path, 1);
                 }
-                return self.remove(&path);
+                return gone;
             }
         };
-        self.skipped += skipped;
         match read {
             Ok((dir, ids)) => {
                 // A folder that cannot be listed cannot be watched either,
                 // and says nothing about watching the rest.
                 self.watch_failed |= missed(watch);
-                if !self.closed.is_empty() {
-                    self.closed.remove(&path);
-                }
+                self.skip(path.clone(), skipped);
                 // Preserve native enumeration order and avoid building a hash
                 // table of paths on the initial walk. Only a rescan needs a diff.
                 let same = old.as_ref().filter(|previous| previous.same(&dir));
@@ -1067,14 +1090,14 @@ impl Tree {
                 true
             }
             Err(e) => {
-                self.skipped += usize::from(self.closed.insert(path.clone()));
                 // On Windows a folder that is there but may not be listed
                 // keeps what was known of it. The file table can know more
                 // than a listing is allowed to.
-                if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied && old.is_some() {
-                    return false;
-                }
-                self.remove(&path)
+                let denied = e.kind() == io::ErrorKind::PermissionDenied;
+                let kept = cfg!(windows) && denied && old.is_some();
+                let gone = !kept && self.remove(&path);
+                self.skip(path, usize::from(e.kind() != io::ErrorKind::NotFound));
+                gone
             }
         }
     }
@@ -1191,28 +1214,33 @@ struct Hub<F> {
     sizes: Arc<Sizes>,
 }
 
+// What all volumes hold between them.
+fn together(parts: &[Part], sizes: &Arc<Sizes>) -> Arc<Snapshot> {
+    let mut all = Snapshot {
+        sizes: sizes.clone(),
+        ..Snapshot::default()
+    };
+    for part in parts {
+        all.views.push(part.view.clone());
+        all.parked.push(part.parked.clone());
+        all.scanning |= part.scanning;
+        all.skipped += part.skipped;
+        all.watch_failed |= part.watch_failed;
+        all.unwatched += part.unwatched;
+        all.restored |= part.restored;
+        all.cursors.extend(part.cursors.iter().cloned());
+    }
+    all.assemble();
+    all.restored &= all.scanning;
+    Arc::new(all)
+}
+
 impl<F: Fn(Arc<Snapshot>)> Hub<F> {
     fn update(&self, index: usize, part: Part) {
         let mut state = self.state.lock().unwrap();
         state.2 += u64::from(part.touched);
         state.0[index] = part;
-        let mut all = Snapshot {
-            sizes: self.sizes.clone(),
-            ..Snapshot::default()
-        };
-        for part in &mut state.0 {
-            all.views.push(part.view.clone());
-            all.parked.push(part.parked.clone());
-            all.scanning |= part.scanning;
-            all.skipped += part.skipped;
-            all.watch_failed |= part.watch_failed;
-            all.unwatched += part.unwatched;
-            all.restored |= part.restored;
-            all.cursors.extend(part.cursors.iter().cloned());
-        }
-        all.assemble();
-        all.restored &= all.scanning;
-        let all = Arc::new(all);
+        let all = together(&state.0, &self.sizes);
         state.1 = all.clone();
         (self.publish)(all);
     }
@@ -1260,8 +1288,10 @@ struct Shard<'a> {
     patrolled: usize,
     #[cfg(target_os = "linux")]
     patrol_began: Instant,
-    // The count of folders without a watch as last published.
+    // The count of folders without a watch, and of names passed over, as
+    // last published.
     unwatched: usize,
+    skipped: usize,
 }
 
 impl Shard<'_> {
@@ -1279,7 +1309,7 @@ impl Shard<'_> {
             touched,
             view: self.tree.dirs.view(),
             scanning,
-            skipped: self.tree.skipped,
+            skipped: self.skipped,
             watch_failed: self.tree.watch_failed,
             unwatched: self.unwatched,
             restored: self.restored,
@@ -1594,7 +1624,9 @@ impl Shard<'_> {
                 )
             });
             self.tree.remove(root);
-            self.tree.skipped += skipped;
+            if skipped > 0 {
+                self.tree.surveyed.insert(root.clone(), skipped);
+            }
             self.tree.dirs.adopt(crate::folders::build(dirs));
             self.pending.waiting.retain(|_, p| !p.starts_with(root));
             (self.swept, self.verified, self.safe) = (0, 0, None);
@@ -1653,9 +1685,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 .map(PathBuf::from)
                 .filter(|h| h.is_absolute())
                 .map(|h| real(&h)),
-            skipped: 0,
+            skipped: HashMap::new(),
+            surveyed: HashMap::new(),
             dated: Mutex::default(),
-            closed: HashSet::new(),
         },
         pending: Queue::default(),
         order: vec![],
@@ -1677,6 +1709,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         #[cfg(target_os = "linux")]
         patrol_began: Instant::now(),
         unwatched: 0,
+        skipped: 0,
     };
     // How often folders without a watch are checked. `BIT_SWEEP` sets it in
     // seconds, for testing.
@@ -1806,6 +1839,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         s.journal = Some((id, from));
         (s.proven, s.safe) = (true, Some(from));
         catching = true;
+        // The journal has nothing on a listing that was not to be trusted
+        // when it was saved. Those are read again.
+        for path in s.tree.dirs.undated() {
+            s.list(path);
+        }
         // A journal knows only what Windows wrote. Another system that
         // mounts the volume keeps none. Where looking costs no seek, each
         // folder's time is still compared in the background, so that such
@@ -1889,9 +1927,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         }
         // A change in how many folders go without a watch is news for the
         // footer, even when nothing else has changed.
-        let unwatched = s.unwatched();
-        if unwatched != s.unwatched {
-            s.unwatched = unwatched;
+        // Nor when all that came or went is a name it cannot show.
+        let news = (s.unwatched(), s.tree.skipped());
+        if news != (s.unwatched, s.skipped) {
+            (s.unwatched, s.skipped) = news;
             show = true;
         }
         // Publish before waiting, so restored results show at once and a
@@ -2180,6 +2219,39 @@ pub fn run(
         // A journal has nothing on what did not change.
         saved.cursors.clear();
     }
+    // A folder listed under different exclusions has to be listed again.
+    // Patterns are seen to above. Without its time a listing is not trusted
+    // by the next launch either, should this one end before it was read.
+    let forced: Vec<PathBuf> = saved
+        .excluded
+        .iter()
+        .filter(|p| !settings.excluded.contains(p))
+        .chain(
+            settings
+                .excluded
+                .iter()
+                .filter(|p| !saved.excluded.contains(p)),
+        )
+        .filter(|p| !is_pattern(p))
+        .filter_map(|p| p.parent().map(Path::to_owned))
+        .collect();
+    let doubt = |run: &Run| {
+        if !forced.iter().any(|p| run.find_path(p).is_some()) {
+            return run.clone();
+        }
+        run.rewrite(|f, path| {
+            let mut dir = forced
+                .iter()
+                .any(|p| p == path)
+                .then(|| f.block.directory(f.index))?;
+            dir.stamp = 0;
+            Some(dir)
+        })
+    };
+    saved.run = doubt(&saved.run);
+    for run in &mut saved.extra {
+        *run = doubt(run);
+    }
     // Which filesystem and disk a location is on can take long to learn
     // from a sleeping drive or a server that has gone. Each is asked on a
     // thread of its own and given only so long to answer.
@@ -2224,50 +2296,35 @@ pub fn run(
     // Loading freed many small pieces across threads. Hand them back, so
     // the app holds what the index takes and no more.
     system::hand_back();
-    // A folder listed under different exclusions has to be listed again.
-    // Patterns are seen to above.
-    let forced: Vec<PathBuf> = saved
-        .excluded
+    // Until its worker has looked, what was saved of a location is set aside:
+    // not shown, but in every file written meanwhile.
+    let parts: Vec<Part> = groups
         .iter()
-        .filter(|p| !settings.excluded.contains(p))
-        .chain(
-            settings
-                .excluded
-                .iter()
-                .filter(|p| !saved.excluded.contains(p)),
-        )
-        .filter(|p| !is_pattern(p))
-        .filter_map(|p| p.parent().map(Path::to_owned))
+        .map(|group| Part {
+            touched: false,
+            view: View::default(),
+            scanning: true,
+            skipped: 0,
+            watch_failed: false,
+            unwatched: 0,
+            restored: false,
+            cursors: (saved.cursors.iter())
+                .filter(|c| group.roots.contains(&c.root))
+                .cloned()
+                .collect(),
+            parked: View::of_runs(group.saved.clone()),
+        })
         .collect();
+    let sizes = Arc::default();
+    let first = together(&parts, &sizes);
     let hub = Hub {
-        sizes: Arc::default(),
+        sizes,
         saved: groups
             .iter()
             .map(|_| (AtomicU64::new(0), AtomicU64::new(0)))
             .collect(),
         publish,
-        state: Mutex::new((
-            groups
-                .iter()
-                .map(|_| Part {
-                    touched: false,
-                    view: View::default(),
-                    scanning: true,
-                    skipped: 0,
-                    watch_failed: false,
-                    unwatched: 0,
-                    restored: false,
-                    cursors: vec![],
-                    parked: View::default(),
-                })
-                .collect(),
-            // Nothing is settled before the first worker says so.
-            Arc::new(Snapshot {
-                scanning: !groups.is_empty(),
-                ..Snapshot::default()
-            }),
-            0,
-        )),
+        state: Mutex::new((parts, first, 0)),
     };
     if groups.is_empty() {
         (hub.publish)(Arc::default());
@@ -2357,4 +2414,23 @@ pub fn run(
             let _ = ledger.save(path, &settings, &state.1, &AtomicBool::new(false));
         }
     });
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_file_deleted_while_it_is_listed_is_not_passed_over() {
+    let root = std::env::temp_dir().join(format!("bit-raced-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("brief.txt"), b"1").unwrap();
+    let file = fs::read_dir(&root).unwrap().next().unwrap().unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let settings = Settings {
+        roots: vec![root.clone()],
+        hidden: true,
+        excluded: vec![],
+    };
+    let (mut dir, mut skipped) = (Directory::new(Arc::from(root.as_path())), 0);
+    let leaves = settings.leaves(&root);
+    assert!(!add(&mut dir, &file, &leaves, &settings, &mut skipped));
+    assert_eq!((skipped, dir.entries.len()), (0, 0));
 }
