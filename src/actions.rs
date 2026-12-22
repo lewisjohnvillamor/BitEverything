@@ -6,6 +6,7 @@ use crate::{
     rename::{self, rename},
     trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 
 /// Opening more than this at once asks first.
 const ASK: usize = 10;
@@ -38,16 +39,21 @@ pub(super) enum Click {
 /// Which item a run of quick clicks began on. The window system counts them
 /// by where the pointer is, and what lies there can change between two.
 #[derive(Default)]
-pub(super) struct Clicks(Option<PathBuf>);
+pub(super) struct Clicks {
+    first: Option<PathBuf>,
+    // Whether an item was clicked in this frame.
+    fresh: bool,
+}
 
 impl Clicks {
     /// Take in a click on `path`, the `nth` in quick succession.
     pub(super) fn on(&mut self, path: &Path, nth: usize) -> Click {
+        self.fresh = true;
         if nth < 2 {
-            self.0 = Some(path.to_owned());
+            self.first = Some(path.to_owned());
             return Click::First;
         }
-        match nth == 2 && self.0.as_deref() == Some(path) {
+        match nth == 2 && self.first.as_deref() == Some(path) {
             true => Click::Second,
             false => Click::Late,
         }
@@ -62,7 +68,28 @@ impl Clicks {
         };
         self.on(path, nth)
     }
+
+    /// At the end of a frame: a click that no item took was elsewhere, such
+    /// as in a dialog. It may be the first of two, the second on an item, so
+    /// the item clicked before that is forgotten.
+    pub(super) fn settle(&mut self, ctx: &Context) {
+        if !std::mem::take(&mut self.fresh) && ctx.input(|i| i.pointer.any_click()) {
+            self.first = None;
+        }
+    }
 }
+
+/// A path as it is shown, with ~ for the home folder.
+pub(super) fn homely(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// Between a name and its folder.
+const GAP: f32 = 12.;
 
 /// Paths or names, one a line.
 pub(super) fn lines(paths: &[PathBuf]) -> String {
@@ -821,7 +848,7 @@ impl App {
         // Those that may run something are named first.
         let mut shown: Vec<_> = paths.iter().filter(|p| runs(p)).collect();
         shown.extend(paths.iter().filter(|p| !runs(p)));
-        some(ui, &shown);
+        some(ui, &shown, self.home.as_deref());
         let (open, cancel) = self.choice(ui, "Open");
         if open {
             self.open_all(ctx, paths);
@@ -837,7 +864,7 @@ impl App {
         paths: &[PathBuf],
         folders: bool,
     ) -> bool {
-        some(ui, &paths.iter().collect::<Vec<_>>());
+        some(ui, &paths.iter().collect::<Vec<_>>(), self.home.as_deref());
         let about = format!(
             "{}{}",
             if folders {
@@ -920,26 +947,128 @@ impl App {
     }
 }
 
+/// Take letters out of the middle until it fits. The end of a name tells as
+/// much as its start.
+fn middle(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.into();
+    }
+    let all: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| -> String {
+        let (head, tail) = (keep / 2, keep - keep / 2);
+        let mut cut: String = all[..head].iter().collect();
+        cut.push('…');
+        cut.extend(&all[all.len() - tail..]);
+        cut
+    };
+    let (mut most, mut over) = (0, all.len());
+    while most + 1 < over {
+        let keep = (most + over) / 2;
+        if fits(&cut(keep)) {
+            most = keep;
+        } else {
+            over = keep;
+        }
+    }
+    cut(most)
+}
+
+/// Leave out folders in the middle of the path `folder` until it fits. Those
+/// that tell it from the most of `others` go last.
+fn shorten(folder: &str, others: &[&String], fits: impl Fn(&str) -> bool) -> String {
+    let parts: Vec<_> = folder.split(MAIN_SEPARATOR).collect();
+    let n = parts.len();
+    let mut tells = vec![0; n];
+    for other in others {
+        let other: Vec<_> = other.split(MAIN_SEPARATOR).collect();
+        let same = |(a, b): &(&&str, &&str)| a == b;
+        let head = parts.iter().zip(&other).take_while(same).count();
+        let tail = parts.iter().rev().zip(other.iter().rev());
+        let tail = tail.take_while(same).count().min(n - head);
+        tells[head..n - tail].iter_mut().for_each(|t| *t += 1);
+    }
+    let mut kept = vec![true; n];
+    let show = |kept: &[bool]| {
+        let mut out = vec![];
+        for (i, part) in parts.iter().enumerate() {
+            if kept[i] {
+                out.push(*part);
+            } else if i == 0 || kept[i - 1] {
+                out.push("…");
+            }
+        }
+        out.join(MAIN_SEPARATOR_STR)
+    };
+    let most = *tells.iter().max().unwrap_or(&0);
+    // From the middle out, then the last and the first. Before a leading
+    // separator there is nothing to leave out.
+    let mut order: Vec<_> = (0..n).filter(|&i| !parts[i].is_empty()).collect();
+    order.sort_by_key(|&i| {
+        let end = (i == 0, i + 1 == n);
+        (tells[i] == most, end, (2 * i + 1).abs_diff(n), i)
+    });
+    // One stays, whatever its length.
+    order.pop();
+    for i in order {
+        if fits(&show(&kept)) {
+            break;
+        }
+        kept[i] = false;
+    }
+    middle(&show(&kept), fits)
+}
+
 /// The first few of `paths`, and how many more there are.
-fn some(ui: &mut Ui, paths: &[&PathBuf]) {
+fn some(ui: &mut Ui, paths: &[&PathBuf], home: Option<&Path>) {
     if let [one] = paths {
-        ui.add(Label::new(one.display().to_string()).wrap_mode(TextWrapMode::Wrap));
+        ui.add(Label::new(homely(one, home)).wrap_mode(TextWrapMode::Wrap));
         return;
     }
     let few = if paths.len() <= 6 { paths.len() } else { 5 };
-    for path in &paths[..few] {
-        let mut line = text::LayoutJob::default();
-        for (words, color) in [
-            (name(path), ink()),
-            (
-                format!("   {}", path.parent().unwrap_or(path).display()),
-                muted(),
-            ),
-        ] {
-            let font = FontId::proportional(14.);
-            line.append(&words, 0., text::TextFormat::simple(font, color));
+    let font = FontId::proportional(14.);
+    let width = |ui: &Ui, text: &str| {
+        let galley = |f: &text::Fonts| f.layout_no_wrap(text.into(), font.clone(), ink());
+        ui.fonts(galley).size().x
+    };
+    let whole: Vec<_> = paths[..few]
+        .iter()
+        .map(|p| (name(p), homely(p.parent().unwrap_or(p), home)))
+        .collect();
+    let room = ui.available_width() - 2.;
+    let short: Vec<_> = whole
+        .iter()
+        .map(|(name, folder)| {
+            let both = width(ui, name) + GAP + width(ui, folder) <= room;
+            if both {
+                return (name.clone(), folder.clone());
+            }
+            let short = middle(name, |t| width(ui, t) <= room * 0.6);
+            let left = room - width(ui, &short) - GAP;
+            // Where names differ, the folders need not tell.
+            let others: Vec<_> = whole
+                .iter()
+                .filter(|w| w.0 == *name)
+                .map(|w| &w.1)
+                .collect();
+            let folder = shorten(folder, &others, |t| width(ui, t) <= left);
+            (short, folder)
+        })
+        .collect();
+    for (i, line) in short.iter().enumerate() {
+        // Two that look alike once shortened are written out.
+        let alike = short.iter().filter(|s| *s == line).count() > 1;
+        let (name, folder) = if alike { &whole[i] } else { line };
+        let mut job = text::LayoutJob::default();
+        for (words, before, color) in [(name, 0., ink()), (folder, GAP, muted())] {
+            job.append(words, before, text::TextFormat::simple(font.clone(), color));
         }
-        ui.add(Label::new(line).truncate());
+        let mode = if alike {
+            TextWrapMode::Wrap
+        } else {
+            TextWrapMode::Truncate
+        };
+        ui.add(Label::new(job).wrap_mode(mode))
+            .on_hover_text(paths[i].display().to_string());
     }
     if paths.len() > few {
         ui.label(RichText::new(format!("and {} more", number(paths.len() - few))).color(muted()));
@@ -984,6 +1113,109 @@ mod tests {
         assert_eq!(clicks.on(b, 3), Click::Late);
         assert_eq!(clicks.on(b, 1), Click::First);
         assert_eq!(clicks.on(b, 2), Click::Second);
+    }
+
+    #[test]
+    fn a_click_elsewhere_is_not_the_first_of_two_on_a_row() {
+        let ctx = Context::default();
+        let (row, away) = (pos2(50., 50.), pos2(300., 50.));
+        // Clicks one after the other, a tenth of a second apart, and what
+        // each was for the row.
+        let run = |from: f64, places: &[Pos2]| {
+            let mut clicks = Clicks::default();
+            let mut heard = vec![];
+            for (n, at) in places.iter().enumerate() {
+                for pressed in [true, false] {
+                    let button = Event::PointerButton {
+                        pos: *at,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    };
+                    let after = if pressed { 0. } else { 0.02 };
+                    let input = RawInput {
+                        time: Some(from + n as f64 * 0.1 + after),
+                        events: vec![Event::PointerMoved(*at), button],
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            let r = Rect::from_center_size(row, vec2(40., 40.));
+                            let resp = ui.interact(r, Id::new("row"), Sense::click());
+                            if resp.clicked() {
+                                heard.push(clicks.of(Path::new("/a"), &resp));
+                            }
+                        });
+                        clicks.settle(ctx);
+                    });
+                }
+            }
+            heard
+        };
+        run(0., &[away]);
+        assert_eq!(run(10., &[row, row]), [Click::First, Click::Second]);
+        // The window system counts the second as one of two all the same.
+        assert_eq!(run(20., &[away, row]), [Click::Late]);
+        assert_eq!(run(30., &[row, away, row]), [Click::First, Click::Late]);
+        // Long after the row was first clicked.
+        let mut clicks = Clicks::default();
+        assert_eq!(clicks.on(Path::new("/a"), 1), Click::First);
+        assert_eq!(clicks.first.as_deref(), Some(Path::new("/a")));
+    }
+
+    #[test]
+    fn a_short_path_keeps_what_tells_it_from_the_others() {
+        let home = Some(Path::new("/home/sam"));
+        assert_eq!(homely(Path::new("/home/sam"), home), "~");
+        assert_eq!(homely(Path::new("/home/samuel/a"), home), "/home/samuel/a");
+        assert_eq!(homely(Path::new("/home/sam/a"), None), "/home/sam/a");
+        let path = Path::new("/home/sam").join("a").join("b");
+        let tail = Path::new("a").join("b");
+        assert_eq!(
+            homely(&path, home),
+            format!("~{MAIN_SEPARATOR}{}", tail.display())
+        );
+
+        // By letters here, by width in the window.
+        let short = |all: &[&str], most: usize| -> Vec<String> {
+            let all: Vec<_> = all
+                .iter()
+                .map(|p| p.replace('/', MAIN_SEPARATOR_STR))
+                .collect();
+            (0..all.len())
+                .map(|i| {
+                    let others: Vec<_> = all.iter().filter(|p| **p != all[i]).collect();
+                    let fits = |t: &str| t.chars().count() <= most;
+                    shorten(&all[i], &others, fits).replace(MAIN_SEPARATOR, "/")
+                })
+                .collect()
+        };
+        let long = "~/Documents/Clients/Hollis and Vane/Invoices/2024";
+        assert_eq!(short(&[long], 60), [long]);
+        assert_eq!(short(&[long], 40), ["~/Documents/…/Invoices/2024"]);
+        assert_eq!(short(&[long], 20), ["~/…/Invoices/2024"]);
+        // The year is in the middle, where it would go first.
+        let years = [
+            "~/Documents/Clients/Hollis/2023/Invoices/Sent",
+            "~/Documents/Clients/Hollis/2024/Invoices/Sent",
+        ];
+        assert_eq!(short(&years, 21), ["~/…/2023/…/Sent", "~/…/2024/…/Sent"]);
+        assert_eq!(short(&years, 8), ["…/2023/…", "…/2024/…"]);
+        assert_eq!(short(&years, 10), ["~/…/2023/…", "~/…/2024/…"]);
+        // One far from both, which every folder of theirs tells them from.
+        let more = [years[0], years[1], "~/Downloads"];
+        let years = ["~/…/2023/…/Sent", "~/…/2024/…/Sent", "~/Downloads"];
+        assert_eq!(short(&more, 21), years);
+        // One long name alone is cut inside, and so is one folder.
+        assert_eq!(short(&["/abcdefghijklmnop"], 9), ["/abc…mnop"]);
+        assert_eq!(
+            middle("abcdefghij.pdf", |t| t.chars().count() <= 9),
+            "abcd….pdf"
+        );
+        assert_eq!(middle("ab", |_| false), "…");
+        // One folder inside another.
+        let nested = ["/data/work/a", "/data/work/a/old/a"];
+        assert!(short(&nested, 9)[1].contains("old"));
     }
 
     #[test]

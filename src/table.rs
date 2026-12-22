@@ -203,17 +203,7 @@ impl App {
                 let (dir, e) = self.results.row(i);
                 let folder = dir.path();
                 let (name, path) = (dir.name(e), folder.to_string_lossy());
-                let short = self
-                    .home
-                    .as_ref()
-                    .and_then(|home| folder.strip_prefix(home).ok())
-                    .map(|suffix| {
-                        if suffix.as_os_str().is_empty() {
-                            "~".to_owned()
-                        } else {
-                            Path::new("~").join(suffix).display().to_string()
-                        }
-                    });
+                let short = actions::homely(&folder, self.home.as_deref());
                 let p = ui.painter();
                 file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
                 if !renaming {
@@ -234,7 +224,7 @@ impl App {
                     p,
                     pos2(location + 8., y),
                     modified - location - 16.,
-                    short.as_deref().unwrap_or(&path),
+                    &short,
                     FontId::proportional(13.),
                     muted(),
                 );

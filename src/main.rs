@@ -1315,6 +1315,10 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
+        self.clicks.settle(ctx);
+        if let Some(disk) = &mut self.disk {
+            disk.settle(ctx);
+        }
         let dragged = std::mem::take(&mut self.drag);
         if !dragged.is_empty() {
             #[cfg(any(windows, target_os = "macos"))]

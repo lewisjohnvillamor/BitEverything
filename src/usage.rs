@@ -46,6 +46,11 @@ pub struct Disk {
 }
 
 impl Disk {
+    /// At the end of a frame. See `Clicks::settle`.
+    pub(super) fn settle(&mut self, ctx: &Context) {
+        self.clicks.settle(ctx);
+    }
+
     fn go(&mut self, to: Option<PathBuf>) {
         // Coming out of a folder leaves it chosen.
         self.chosen = match (&self.at, &to) {
