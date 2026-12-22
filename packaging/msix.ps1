@@ -129,7 +129,7 @@ if ($Test) {
         ) | Set-Content -Encoding ascii target/pictures.cmd
         Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId BitEverything `
             -Command "$env:SystemRoot\System32\cmd.exe" -Args "/c `"$PWD\target\pictures.cmd`"" -PreventBreakaway
-        for ($i = 0; $i -lt 120 -and -not (Test-Path $done); $i++) { Start-Sleep 1 }
+        for ($i = 0; $i -lt 240 -and -not (Test-Path $done); $i++) { Start-Sleep 1 }
         Start-Sleep 1
         Get-Content $log -ErrorAction SilentlyContinue
         if (-not (Test-Path $done) -or (Get-Content $done).Trim() -ne '0') {

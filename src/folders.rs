@@ -579,6 +579,23 @@ impl Vendors {
             project
         })
     }
+
+    /// Whether folder `f` at `path` lies where programs keep files, by what
+    /// comes below `top` alone. That one a person chose, wherever it lies.
+    pub(crate) fn noisy_below(
+        &mut self,
+        snapshot: &Snapshot,
+        f: Folder<'_>,
+        path: &Path,
+        top: &Path,
+    ) -> bool {
+        let top = bytes(top).len();
+        let mut noise = Noise {
+            decided: top,
+            ..Noise::default()
+        };
+        noise.next(bytes(path), top) || noise.vendor > 0 && self.hold(snapshot, f.block, f.index)
+    }
 }
 
 pub(crate) struct Paths<'a> {

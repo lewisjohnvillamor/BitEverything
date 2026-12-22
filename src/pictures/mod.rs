@@ -4,11 +4,13 @@
 mod helper;
 mod machine;
 mod reader;
+mod shelf;
 pub mod words;
 
 pub use helper::{ASK, Helper, serve};
 pub use machine::Pause;
 pub use reader::{Background, Found, Passed, Picture, Progress, Shelf, State, Stop};
+pub use shelf::{IndexShelf, Pictures, Standing};
 
 use crate::ocr::Refused;
 use std::time::Duration;

@@ -49,6 +49,8 @@ pub enum Stop {
     Full,
     /// The words could not be saved.
     Unsaved,
+    /// Another copy of the app has the saved words.
+    Taken,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

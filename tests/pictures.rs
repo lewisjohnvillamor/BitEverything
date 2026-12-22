@@ -7,10 +7,11 @@
 //! have it. Without text recognition those tests are skipped, unless
 //! `BIT_EXPECT_OCR` is set.
 use biteverything::{
+    index::{self, Settings, Snapshot},
     ocr::Refused,
     pictures::{
-        ASK, Background, Engine, Found, Helper, Passed, Pause, Picture, Progress, Shelf, State,
-        Stop, serve,
+        ASK, Background, Engine, Found, Helper, Passed, Pause, Picture, Pictures, Progress, Shelf,
+        State, Stop, serve,
     },
 };
 use std::{
@@ -67,6 +68,8 @@ fn main() {
             "the_real_thread_from_start_to_end",
             the_real_thread_from_start_to_end,
         ),
+        ("a_real_folder_and_its_words", a_real_folder_and_its_words),
+        ("a_late_answer_is_not_kept", a_late_answer_is_not_kept),
     ];
     // As the usual harness does: any of the words given is to be in the name.
     let wanted: Vec<_> = arguments.iter().filter(|a| !a.starts_with('-')).collect();
@@ -637,13 +640,14 @@ fn other_folders_count_at_once() {
     engine.longest = Duration::from_secs(60);
     let process = Arc::new(AtomicU32::new(0));
     let running = process.clone();
-    let engine = Box::new(Watched(engine, process));
-    let background = Background::start_with(engine, notes, |_| None, SOON).unwrap();
-    // The helper of the crash, and then the one that hangs.
-    let there = || running.load(SeqCst);
-    wait_for("first helper", 10, || there() != 0);
-    let first = there();
-    wait_for("second helper", 10, || there() != 0 && there() != first);
+    let given = Arc::new(AtomicU32::new(0));
+    let engine = Counting(Box::new(Watched(engine, process)), given.clone());
+    let background = Background::start_with(Box::new(engine), notes, |_| None, SOON).unwrap();
+    // The helper of the crash is gone, maybe before it could be seen, and the
+    // one that hangs is there.
+    wait_for("second helper", 10, || {
+        given.load(SeqCst) == 2 && running.load(SeqCst) != 0
+    });
 
     let wanted = folder.picture("wanted.png", &told("wanted"));
     *all.lock().unwrap() = [wanted].into();
@@ -917,4 +921,248 @@ fn the_real_thread_from_start_to_end() {
         };
         expect_words(text);
     }
+}
+
+/// Counts how many pictures it is given.
+struct Counting(Box<dyn Engine>, Arc<AtomicU32>);
+
+impl Engine for Counting {
+    fn read(
+        &mut self,
+        picture: Vec<u8>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<String, Refused> {
+        self.1.fetch_add(1, SeqCst);
+        self.0.read(picture, stop)
+    }
+}
+
+/// The index of a folder, kept up to date and handed on as the app does.
+struct Indexed {
+    stop: Arc<AtomicBool>,
+    newest: Arc<Mutex<Arc<Snapshot>>>,
+    to: Arc<Mutex<Option<Pictures>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Indexed {
+    fn new(folder: &Path) -> Self {
+        let settings = Settings {
+            roots: vec![folder.into()],
+            hidden: false,
+            excluded: vec![],
+        };
+        let stop = Arc::<AtomicBool>::default();
+        let newest = Arc::<Mutex<Arc<Snapshot>>>::default();
+        let to = Arc::new(Mutex::new(None::<Pictures>));
+        let (quit, kept, taker) = (stop.clone(), newest.clone(), to.clone());
+        let thread = std::thread::spawn(move || {
+            index::run(settings, None, quit, |snapshot| {
+                *kept.lock().unwrap() = snapshot.clone();
+                if let Some(pictures) = &*taker.lock().unwrap() {
+                    pictures.give(&snapshot);
+                }
+            });
+        });
+        Self {
+            stop,
+            newest,
+            to,
+            thread: Some(thread),
+        }
+    }
+
+    fn pictures(&self, pictures: Pictures) {
+        let mut to = self.to.lock().unwrap();
+        let newest = self.newest.lock().unwrap().clone();
+        if newest.folders() > 0 {
+            pictures.give(&newest);
+        }
+        *to = Some(pictures);
+    }
+
+    fn with<T>(&self, call: impl FnOnce(&Pictures) -> T) -> T {
+        call(self.to.lock().unwrap().as_ref().unwrap())
+    }
+
+    /// Waits until so many of so many pictures are read.
+    fn until(&self, read: usize, all: usize) {
+        let there = || {
+            self.with(|p| {
+                let now = p.progress();
+                !now.waiting && (now.read, now.all) == (read, all)
+            })
+        };
+        let begun = Instant::now();
+        while !there() {
+            let now = self.with(Pictures::progress);
+            assert!(begun.elapsed() < Duration::from_secs(120), "{now:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whether `text` is among the words of the picture as it is now.
+    fn holds(&self, path: &Path, text: &str) -> Option<bool> {
+        let Picture { size, modified, .. } = listed(path);
+        let words = self.with(Pictures::words)?;
+        let within = |all: &str| all.to_lowercase().contains(text);
+        words.holds(path, size, modified, &mut vec![], &|| false, within)
+    }
+}
+
+impl Drop for Indexed {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn has(file: &Path, text: &str) -> bool {
+    let all = std::fs::read(file).unwrap();
+    let all = String::from_utf8_lossy(&all).to_lowercase();
+    all.contains(text)
+}
+
+// From files on the disk to words that can be searched, with the index the
+// app has, the real reader and the real file.
+fn a_real_folder_and_its_words() {
+    if real().is_none() {
+        return;
+    }
+    let every = Duration::from_secs(2);
+    let folder = Folder::new("shelf");
+    let kept = Folder::new("shelf-words");
+    let file = kept.0.join("pictures.bin");
+    // As the index spells it: a Mac's temporary folder is behind a link.
+    let home = index::real(&folder.0);
+    let (shots, scans) = (home.join("shots"), home.join("scans"));
+    for path in [&shots, &scans, &shots.join("node_modules")] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let invoice = shots.join("invoice.png");
+    std::fs::write(&invoice, WORDS).unwrap();
+    std::fs::write(shots.join("torn.png"), torn()).unwrap();
+    std::fs::write(shots.join("node_modules/icon.png"), WORDS).unwrap();
+    std::fs::write(shots.join("tiny.png"), &WORDS[..500]).unwrap();
+    let scan = scans.join("scan.png");
+    std::fs::write(&scan, WORDS).unwrap();
+
+    let given = Arc::new(AtomicU32::new(0));
+    let start = |folders: &[&PathBuf]| {
+        let given = given.clone();
+        let folders = folders.iter().map(|&f| f.clone()).collect();
+        Pictures::start_with(&file, folders, every, move |shelf| {
+            let engine = Counting(Box::new(real().unwrap()), given.clone());
+            Background::start_with(Box::new(engine), shelf, |_| None, SOON)
+        })
+        .unwrap()
+    };
+    let begun = Instant::now();
+    let index = Indexed::new(&home);
+    index.pictures(start(&[&shots, &scans]));
+    index.until(3, 3);
+    println!("3 pictures after {} ms", begun.elapsed().as_millis());
+    assert_eq!(index.holds(&invoice, "4821"), Some(true));
+    assert_eq!(index.holds(&invoice, "giraffe"), Some(false));
+    assert_eq!(index.holds(&shots.join("torn.png"), "4821"), Some(false));
+    assert_eq!(index.holds(&shots.join("tiny.png"), "4821"), None);
+    let once = given.load(SeqCst);
+
+    // Another name, and another name of the folder too, while nothing is to be
+    // read: the words go with the picture.
+    index.with(|p| p.pause(true));
+    let bill = shots.join("bill.png");
+    std::fs::rename(&invoice, &bill).unwrap();
+    let begun = Instant::now();
+    wait_for("words of the renamed one", 60, || {
+        index.holds(&bill, "4821") == Some(true)
+    });
+    println!("renamed for {} ms", begun.elapsed().as_millis());
+    let papers = scans.join("papers");
+    std::fs::create_dir(&papers).unwrap();
+    std::fs::rename(&scan, papers.join("a.png")).unwrap();
+    wait_for("words of the moved one", 60, || {
+        index.holds(&papers.join("a.png"), "4821") == Some(true)
+    });
+    // The old names are let go of.
+    wait_for("end of the old names", 60, || {
+        index.with(|p| p.words().unwrap().len()) == 3
+    });
+    assert!(!has(&file, "invoice.png"));
+    index.with(|p| p.pause(false));
+    index.until(3, 3);
+
+    // Started again: nothing is read twice, and what is new is read.
+    drop(index.to.lock().unwrap().take());
+    index.pictures(start(&[&shots, &scans]));
+    index.until(3, 3);
+    assert_eq!(given.load(SeqCst), once);
+    assert_eq!(index.holds(&bill, "4821"), Some(true));
+    let new = shots.join("new.png");
+    std::fs::write(&new, WORDS).unwrap();
+    index.until(4, 4);
+    assert_eq!(index.holds(&new, "4821"), Some(true));
+    assert_eq!(given.load(SeqCst), once + 1);
+
+    // Deleted: the words are not in the file either.
+    std::fs::remove_file(&new).unwrap();
+    wait_for("end of the deleted one", 60, || {
+        index.with(|p| p.words().unwrap().len()) == 3
+    });
+    assert!(!has(&file, "new.png") && has(&file, "bill.png"));
+
+    // A folder taken off the list, and put back on.
+    index.with(|p| p.change(vec![scans.clone()]));
+    index.until(1, 1);
+    assert_eq!(index.holds(&bill, "4821"), None);
+    assert!(!has(&file, "bill.png") && has(&file, "a.png"));
+    index.with(|p| p.change(vec![shots.clone(), scans.clone()]));
+    index.until(3, 3);
+    assert_eq!(index.holds(&bill, "4821"), Some(true));
+    println!("{}", index.with(Pictures::progress));
+
+    index.with(Pictures::forget).unwrap();
+    assert!(!file.exists());
+    assert_eq!(index.holds(&bill, "4821"), None);
+    drop(index);
+    assert!(!file.exists());
+}
+
+fn a_late_answer_is_not_kept() {
+    let folder = Folder::new("late");
+    let kept = Folder::new("late-words");
+    let home = index::real(&folder.0);
+    let file = kept.0.join("pictures.bin");
+    let (one, two) = (home.join("one"), home.join("two"));
+    for path in [&one, &two] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("a.png"), told("secret")).unwrap();
+    }
+    let index = Indexed::new(&home);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let begin = move |shelf| {
+        let tx = tx.clone();
+        // Does not stop when told to, and answers after the folder is gone.
+        let engine = Made(
+            move |what: &str, _| {
+                let _ = tx.send(());
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(what.into())
+            },
+            0,
+        );
+        Background::start_with(Box::new(engine), shelf, |_| None, SOON)
+    };
+    let every = Duration::from_millis(1200);
+    let pictures = Pictures::start_with(&file, vec![one.clone()], every, begin).unwrap();
+    index.pictures(pictures);
+    rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    index.with(|p| p.change(vec![]));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!has(&file, "secret"));
+    assert!(index.with(|p| p.words().unwrap().is_empty()));
+    // And the other folder has its turn.
+    index.with(|p| p.change(vec![two.clone()]));
+    index.until(1, 1);
+    assert_eq!(index.holds(&two.join("a.png"), "secret"), Some(true));
 }

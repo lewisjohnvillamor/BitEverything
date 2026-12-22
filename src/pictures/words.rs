@@ -31,9 +31,10 @@ pub const MOST_WORDS: usize = 16 << 10;
 
 // Before each frame's payload: its length in 4 bytes and its sum in 8.
 const HEAD: usize = 12;
-// In a payload before the path: what was found, the key, the file and the
-// length of the path. The words follow the path.
-const FIXED: usize = 21;
+// In a payload before the path: what was found, the key, the file, the size
+// and time of the picture and the length of the path. The words follow the
+// path.
+const FIXED: usize = 37;
 const MOST_PAYLOAD: usize = 128 << 10;
 
 // The most earlier frames blanked one by one when opening. A crash leaves one
@@ -106,6 +107,8 @@ struct Frame<'a> {
     kind: u8,
     key: u64,
     file: u64,
+    size: u64,
+    modified: i64,
     path: &'a str,
     words: &'a str,
 }
@@ -114,12 +117,14 @@ impl<'a> Frame<'a> {
     fn parse(payload: &'a [u8]) -> Option<Self> {
         let (fixed, rest) = payload.split_at_checked(FIXED)?;
         let number = |at: usize| u64::from_le_bytes(fixed[at..at + 8].try_into().unwrap());
-        let len = u32::from_le_bytes(fixed[17..].try_into().unwrap());
+        let len = u32::from_le_bytes(fixed[33..].try_into().unwrap());
         let (path, words) = rest.split_at_checked(len as usize)?;
         Some(Self {
             kind: Some(fixed[0]).filter(|&k| k < BLANK)?,
             key: number(1),
             file: number(9),
+            size: number(17),
+            modified: number(25) as i64,
             path: std::str::from_utf8(path).ok()?,
             words: std::str::from_utf8(words).ok()?,
         })
@@ -130,6 +135,8 @@ impl<'a> Frame<'a> {
         out.push(self.kind);
         out.extend_from_slice(&self.key.to_le_bytes());
         out.extend_from_slice(&self.file.to_le_bytes());
+        out.extend_from_slice(&self.size.to_le_bytes());
+        out.extend_from_slice(&self.modified.to_le_bytes());
         out.extend_from_slice(&(self.path.len() as u32).to_le_bytes());
         out.extend_from_slice(self.path.as_bytes());
         out.extend_from_slice(self.words.as_bytes());
@@ -417,6 +424,8 @@ impl Words {
             kind,
             key: Key::new(path, size, modified).0,
             file: file.unwrap_or(0),
+            size,
+            modified,
             // The index has no such names either.
             path: path.to_str().ok_or(io::ErrorKind::InvalidInput)?,
             words: &words[..words.floor_char_boundary(MOST_WORDS)],
@@ -442,6 +451,8 @@ impl Words {
         };
         self.append(&Frame {
             key: Key::new(path, size, modified).0,
+            size,
+            modified,
             path: path.to_str().ok_or(io::ErrorKind::InvalidInput)?,
             ..old
         })
@@ -498,8 +509,9 @@ impl Words {
     }
 
     /// Calls `each` for every picture that `met` does not know, with where it
-    /// was: those that are gone, or on a drive that is not there.
-    pub fn missing(&self, met: impl Fn(Key) -> bool, mut each: impl FnMut(Key, &Path)) {
+    /// was, its size and its time: those that are gone, or on a drive that is
+    /// not there.
+    pub fn missing(&self, met: impl Fn(Key) -> bool, mut each: impl FnMut(Key, &Path, (u64, i64))) {
         let mut rows = self.read().rows.clone();
         rows.retain(|r| !met(Key(r.key)));
         rows.sort_unstable_by_key(|r| r.place);
@@ -510,7 +522,8 @@ impl Words {
             if let Some(frame) = there.and_then(|()| Frame::parse(&buffer[HEAD..]))
                 && frame.key == row.key
             {
-                each(Key(row.key), Path::new(frame.path));
+                let as_it_was = (frame.size, frame.modified);
+                each(Key(row.key), Path::new(frame.path), as_it_was);
             }
         }
     }
@@ -522,15 +535,15 @@ impl Words {
         self.take_out(keys)
     }
 
-    /// Delete the words of all pictures in `folder` and below it. On an error
-    /// it is as with `remove`.
-    pub fn remove_folder(&self, folder: &Path) -> io::Result<()> {
+    /// Delete the words of all pictures but those in `folders` and below them.
+    /// On an error it is as with `remove`.
+    pub fn remove_outside(&self, folders: &[PathBuf]) -> io::Result<()> {
         let _writing = self.write_to_file();
         let mut keys = vec![];
         self.missing(
             |_| false,
-            |key, path| {
-                if path.starts_with(folder) {
+            |key, path, _| {
+                if !folders.iter().any(|f| path.starts_with(f)) {
                     keys.push(key);
                 }
             },
@@ -623,7 +636,7 @@ impl Words {
         let mut live = vec![];
         self.missing(
             |_| false,
-            |key, path| live.push((path.as_os_str().to_owned(), key)),
+            |key, path, _| live.push((path.as_os_str().to_owned(), key)),
         );
         live.sort_unstable();
         let mut rows = Vec::with_capacity(live.len());
@@ -1096,7 +1109,7 @@ mod tests {
         newer[24..].copy_from_slice(&check.to_le_bytes());
         // A sound sum over a payload that is none.
         let mut nonsense = header().to_vec();
-        for payload in [&[][..], &[0; 5], &[0xff; 60], &[WORDS; 21], &[9; 21]] {
+        for payload in [&[][..], &[0; 5], &[0xff; 60], &[WORDS; FIXED], &[9; FIXED]] {
             let mut frame = vec![0; HEAD];
             frame.extend_from_slice(payload);
             seal(&mut frame);
@@ -1141,7 +1154,7 @@ mod tests {
         assert!(!has(&temp.file(), "apple7.") && has(&temp.file(), "apple8."));
         // A folder, and not one whose name starts the same.
         let before = words.bytes();
-        words.remove_folder("/one".as_ref()).unwrap();
+        words.remove_outside(&["/one two".into()]).unwrap();
         assert!(!has(&temp.file(), "apple") && !has(&temp.file(), "/one/"));
         assert_eq!(words.len(), 50);
         // Then the file shrinks, and goes on.
@@ -1157,7 +1170,7 @@ mod tests {
         // What a look over the index did not meet.
         let mut gone = vec![];
         let met = |key| key != Key::new("/one two/3.png".as_ref(), 10, 20);
-        words.missing(met, |key, path| gone.push((key, path.to_owned())));
+        words.missing(met, |key, path, _| gone.push((key, path.to_owned())));
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].1, Path::new("/one two/3.png"));
     }
@@ -1278,8 +1291,8 @@ mod tests {
         add(&words, "/two/a.png", "first");
         no_writes(&words);
         // Not Ok either when asked again, with no such picture known by now.
-        assert!(words.remove_folder("/one".as_ref()).is_err());
-        assert!(words.remove_folder("/one".as_ref()).is_err());
+        assert!(words.remove_outside(&["/two".into()]).is_err());
+        assert!(words.remove_outside(&["/two".into()]).is_err());
         assert_eq!(words.len(), 1);
         assert!(has(&temp.file(), "secret7."));
         // The new file cannot be written yet either, twice over.
@@ -1496,7 +1509,7 @@ mod tests {
                 for n in 0..30 {
                     add(&words, &format!("/go/{n}.png"), &format!("round {round}"));
                 }
-                words.remove_folder("/go".as_ref()).unwrap();
+                words.remove_outside(&["/keep".into()]).unwrap();
                 words.sync().unwrap();
             }
             done.store(true, Relaxed);

@@ -54,15 +54,17 @@ jobs:
         env:
           BIT_EXPECT_OCR: 1
       # Helpers that crash, hang and answer nonsense, and then the real one in
-      # the test's own program.
-      - name: Test the helper that reads pictures
+      # the test's own program. Last a real folder: indexed, read by the
+      # system's own reader, renamed, deleted, started again and forgotten.
+      - name: Test the helper that reads pictures and what is kept of them
         if: always()
         run: cargo test --locked --no-default-features --test pictures
         env:
           BIT_EXPECT_OCR: 1
       # The same with the app as people get it: with no console on Windows, in
       # its bundle on a Mac and as closed in as notarized apps are. With a
-      # damaged picture in the middle, and the helper killed once.
+      # damaged picture in the middle, the helper killed once, and the same
+      # real folder.
       - name: Test the helper of the app itself
         if: always()
         run: |
