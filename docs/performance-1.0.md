@@ -2,12 +2,43 @@
 
 [Comparison jobs](https://github.com/lewisjohnvillamor/BitEverything/actions/runs/49675533879) · [Windows output](153010793961.txt) · [Linux output](153010793210.txt) · [Test method](benchmarks.md#reproduce) · [Previous version](performance-0.5.md)
 
+## Search after 1.0.2
+
+What the engine does now, where it differs from the sections below:
+
+- **One number per match.** How good a match is and how new it is become one number, and the threads share the worst number that still makes the page. Most matches of a broad search are passed over on their time alone. The number of matches stays exact.
+- **A small filter in the low-memory mode.** The map file `index.map` carries, for each block of names, which triples of letters occur in it. A search reads from disk only the blocks that can hold a match. A map file from an earlier version is written again on the first launch.
+- **Changes on disk.** A search left standing looks again only at the blocks a change touched.
+
+Before is 1.0.2, after is the same query on the same saved index and the same 4-core Linux host, in milliseconds. Medians of repeated runs of [examples/tune.rs](../examples/tune.rs), the two builds taking turns.
+
+| Search | Before | After |
+| --- | ---: | ---: |
+| 5 million names: `e`, 4.3 million hits | 25.3 | 25.7 |
+| the same, by name | 93.7 | 28.3 |
+| `co`, 440,000 hits | 15.2 | 10.7 |
+| `config`, 82,000 hits | 9.6 | 8.8 |
+| `.js`, 802,000 hits | 20.2 | 14.6 |
+| `ext:png`, 506,000 hits | 29.9 | 13.2 |
+| `path:config`, 684,000 hits | 27.9 | 18.0 |
+| nothing typed, newest first | 21.9 | 6.4 |
+| nothing typed, by name | 96.9 | 8.3 |
+| no hit | 4.2 | 4.0 |
+| no hit, low-memory mode | 4.3 | 0.2 |
+| no hit, low-memory mode, nothing cached | 117 | 1.4 |
+| `/`, 839,000 entries: `e` | 7.1 | 4.4 |
+| `config`, 2,693 hits | 1.6 | 1.5 |
+| `.js`, 30,768 hits | 1.7 | 2.2 |
+| `ext:png`, 3,839 hits | 3.6 | 1.0 |
+
+The names of [examples/large.rs](../examples/large.rs) are made up. `/` is a real Linux system. There `.js` is a little slower: telling whole words from parts of words, and what programs keep from what people keep, takes a look at each match that could still make the page.
+
 ## Search after 1.0.1
 
 Three exact changes, measured on one 4-core Linux host, medians of 20 or 10 runs, before and after on the same build settings. [examples/scale.rs](../examples/scale.rs) generates a million names; [examples/real.rs](../examples/real.rs) indexes `/usr`, `/opt` and `/var` (176,831 entries in 22,522 folders).
 
 - **Every core.** Folders are cut into shares of about equal size, each share keeps its own best 2,000, and those are merged. The best 2,000 overall are always among the best 2,000 of each share, so nothing can be lost. Below 65,536 entries one thread is quicker.
-- **A fingerprint per folder.** Each folder carries 16 bytes recording which pairs of adjacent letters occur in its names. A folder missing a pair of the search term cannot hold a match and is skipped without being read. Like a Bloom filter it can let a folder through needlessly, never turn one away wrongly.
+- **A fingerprint per folder, since removed.** Each folder carries 16 bytes recording which pairs of adjacent letters occur in its names. A folder missing a pair of the search term cannot hold a match and is skipped without being read. Like a Bloom filter it can let a folder through needlessly, never turn one away wrongly. Once names were kept in blocks of many folders, scanning them outright was as quick, so the fingerprint is gone. [What replaced it](#search-after-102) is below.
 - **The previous keystroke.** A name that contains `confi` also contains `conf`, so each added letter searches only the folders the last search found, when those are fewer than half.
 
 | Search | Before | After |

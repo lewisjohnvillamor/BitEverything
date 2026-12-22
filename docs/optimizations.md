@@ -27,7 +27,7 @@ After the count appears, write to one existing file at a time, 1.5 seconds apart
 
 ## One million entries in RAM
 
-The fixed record shrank from 32 to 24 bytes. Only names whose lowercase spelling differs need a second copy. Search scans packed names for the longest required term first. For the first 2,000 rows it counts every match but retains at most 8,000 candidates, periodically discarding those below the current cutoff. No dependencies were added.
+The fixed record shrank from 32 to 24 bytes. Only names whose lowercase spelling differs need a second copy. Search scans packed names for the longest required term first. For the first 2,000 rows it counts every match but retains at most 8,000 candidates, periodically discarding those below the current cutoff. No dependencies were added. Later versions [share one cutoff between threads](performance-1.0.md#search-after-102).
 
 | Measure | 0.1.0 | 0.1.1 |
 | --- | ---: | ---: |
