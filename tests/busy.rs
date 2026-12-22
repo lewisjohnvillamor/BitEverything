@@ -381,3 +381,77 @@ fn a_large_folder_that_always_changes_costs_little() {
     }
     play("folder", &tmp.0);
 }
+
+// How often Windows logs a file as closed before its folder lists the size it
+// was closed with, and for how long. Run by hand.
+#[cfg(windows)]
+#[test]
+#[ignore = "a measurement"]
+fn how_far_a_listing_lags_behind_the_journal() {
+    use biteverything::ntfs::Volume;
+    const WHOLE: u32 = 0x8000_0102; // Made, written to and closed.
+    let tmp = Temp::new("lag");
+    let tree = tmp.0.join("tree");
+    grow(&tree);
+    let folder = tree.join("watched");
+    fs::create_dir(&folder).unwrap();
+    let mut volume = Volume::open(&tree).unwrap();
+    let (id, mut from) = volume.journal().unwrap();
+    // The number the folder is known by is the parent most records name.
+    for i in 0..100 {
+        fs::write(folder.join(format!("first-{i}")), "12").unwrap();
+    }
+    let mut parents = BTreeMap::new();
+    while let Ok((next, true)) = volume.changes(id, from, |c| {
+        *parents.entry(c.parent).or_insert(0) += 1;
+    }) {
+        from = next;
+    }
+    let parent = *parents.iter().max_by_key(|(_, n)| **n).unwrap().0;
+    let writer = Writer::start(&tmp.0, "tree");
+    let (began, mut tries) = (Instant::now(), 0);
+    let mut late: Vec<(Duration, &str)> = vec![];
+    while began.elapsed() < Duration::from_secs(40) {
+        tries += 1;
+        let file = folder.join(format!("{tries}.txt"));
+        let made = file.clone();
+        let write = std::thread::spawn(move || fs::write(made, "12").unwrap());
+        let (asked, mut closed) = (Instant::now(), false);
+        while !closed {
+            assert!(asked.elapsed().as_secs() < 20, "no record of it");
+            let (next, _) = volume
+                .changes(id, from, |c| {
+                    closed |= c.parent == parent && c.reason & WHOLE == WHOLE;
+                })
+                .unwrap();
+            from = next;
+        }
+        let told = Instant::now();
+        let mut wrong = "";
+        loop {
+            let listed = (fs::read_dir(&folder).unwrap().flatten())
+                .find(|e| e.path() == file)
+                .map(|e| e.metadata().unwrap().len());
+            match listed {
+                Some(2) => break,
+                Some(_) if wrong.is_empty() => wrong = "size",
+                None if wrong.is_empty() => wrong = "missing",
+                _ => {}
+            }
+        }
+        if !wrong.is_empty() {
+            late.push((told.elapsed(), wrong));
+        }
+        write.join().unwrap();
+        fs::remove_file(&file).unwrap();
+        // Its own record is not the next one's.
+        from = volume.journal().unwrap().1;
+    }
+    drop(writer);
+    late.sort();
+    eprintln!(
+        "{tries} files, {} listed late, the longest {:?}",
+        late.len(),
+        &late[late.len().saturating_sub(5)..]
+    );
+}
