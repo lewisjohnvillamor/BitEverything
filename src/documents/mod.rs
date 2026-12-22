@@ -1,0 +1,168 @@
+//! Text out of documents, a piece at a time, so a search inside files finds
+//! words in them without holding a document in memory or writing anything.
+mod inflate;
+mod mail;
+mod ole;
+mod pdf;
+mod rtf;
+mod xml;
+mod zip;
+
+use std::{
+    cell::Cell,
+    fs::File,
+    io::{ErrorKind, Read, Seek, SeekFrom},
+    path::Path,
+};
+
+/// Why reading ends before the end of a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Nothing more is wanted: found, or the search was given up.
+    Enough,
+    /// Damaged, locked with a password, or too much to be a real document.
+    Unreadable,
+}
+
+/// Takes the text of a document as it is read: UTF-8, cut anywhere, even
+/// inside a character. A line break goes between paragraphs, cells, lines and
+/// slides, so that nothing is found across them. What a reader sees as
+/// running text has none.
+pub type Out<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Stop>;
+
+pub enum Format {
+    /// Word, Excel, PowerPoint, OpenDocument and EPUB: XML in a zip.
+    Zip,
+    Pdf,
+    Rtf,
+    /// Word, Excel and PowerPoint before 2007.
+    Ole,
+    Mail,
+}
+
+/// The format of the file at `path`, open as `file`. Its extension says
+/// whether to look, and its first bytes which it is: a .doc is often RTF.
+/// Anything else is read as plain bytes.
+pub fn format(path: &Path, mut file: &File) -> Option<Format> {
+    const KNOWN: &[&str] = &[
+        "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm", "pptx", "pptm", "potx",
+        "potm", "ppsx", "ppsm", "odt", "ott", "ods", "ots", "odp", "otp", "odg", "epub", "pdf",
+        "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot", "eml",
+    ];
+    let extension = path.extension()?.to_str()?;
+    if !KNOWN.iter().any(|k| extension.eq_ignore_ascii_case(k)) {
+        return None;
+    }
+    let mut start = [0; 1024];
+    let n = read_at(file, 0, &mut start).ok()?;
+    file.rewind().ok()?;
+    let start = &start[..n];
+    if start.starts_with(b"PK\x03\x04") {
+        Some(Format::Zip)
+    } else if start.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
+        Some(Format::Ole)
+    } else if start.starts_with(b"{\\rtf") {
+        Some(Format::Rtf)
+    } else if memchr::memmem::find(start, b"%PDF-").is_some() {
+        Some(Format::Pdf)
+    } else if extension.eq_ignore_ascii_case("eml") {
+        Some(Format::Mail)
+    } else {
+        None
+    }
+}
+
+/// Give the text of `file`, `len` bytes long, to `out`, until it has enough
+/// or `cancel` says to stop.
+pub fn text(
+    format: Format,
+    file: &File,
+    len: u64,
+    scratch: &mut Scratch,
+    cancel: &dyn Fn() -> bool,
+    out: Out,
+) -> Result<(), Stop> {
+    let source = Source {
+        file,
+        len,
+        cancel,
+        spent: Cell::new(0),
+    };
+    match format {
+        Format::Zip => zip::text(&source, scratch, out),
+        Format::Pdf => pdf::text(&source, scratch, out),
+        Format::Rtf => rtf::text(&source, scratch, out),
+        Format::Ole => ole::text(&source, scratch, out),
+        Format::Mail => mail::text(&source, scratch, out),
+    }
+}
+
+/// Memory a thread keeps from one document to the next. Nothing is taken
+/// until the first document that needs it.
+#[derive(Default)]
+pub struct Scratch {
+    inflate: inflate::Inflate,
+    // A part of the file, for finding the way in it.
+    piece: Vec<u8>,
+}
+
+/// The document being read.
+pub struct Source<'a> {
+    file: &'a File,
+    len: u64,
+    cancel: &'a dyn Fn() -> bool,
+    spent: Cell<u64>,
+}
+
+impl Source<'_> {
+    /// Read at `at` until `into` is full or the file ends.
+    fn read(&self, at: u64, into: &mut [u8]) -> Result<usize, Stop> {
+        if (self.cancel)() {
+            return Err(Stop::Enough);
+        }
+        read_at(self.file, at, into).map_err(|_| Stop::Unreadable)
+    }
+
+    /// Count `n` bytes taken out of compressed data. A small file made to
+    /// unfold into a huge one is given up long before its end: real documents
+    /// rarely grow twentyfold, and one of 64 MiB is still done in seconds.
+    fn spend(&self, n: usize) -> Result<(), Stop> {
+        if (self.cancel)() {
+            return Err(Stop::Enough);
+        }
+        self.spent.set(self.spent.get() + n as u64);
+        if self.spent.get() > ((64 << 20) + self.len * 64).min(1 << 30) {
+            return Err(Stop::Unreadable);
+        }
+        Ok(())
+    }
+
+    /// The bytes as they are.
+    fn plain(&self, piece: &mut Vec<u8>, out: Out) -> Result<(), Stop> {
+        piece.resize(1 << 14, 0);
+        let mut at = 0;
+        loop {
+            match self.read(at, piece)? {
+                0 => return Ok(()),
+                n => {
+                    out(&piece[..n])?;
+                    at += n as u64;
+                }
+            }
+        }
+    }
+}
+
+fn read_at(mut file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> {
+    file.seek(SeekFrom::Start(at))?;
+    let mut n = 0;
+    while n < into.len() {
+        match file.read(&mut into[n..]) {
+            Ok(0) => break,
+            Ok(more) => n += more,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}

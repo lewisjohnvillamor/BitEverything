@@ -432,3 +432,195 @@ fn accented_text_is_found_wherever_it_lies() {
     assert_eq!(found(&d, "content:café"), want);
     let _ = fs::remove_dir_all(&r);
 }
+
+// A zip archive of `parts`, none of them compressed.
+fn archive(parts: &[(&str, &str)]) -> Vec<u8> {
+    let (mut all, mut list) = (vec![], vec![]);
+    for (name, text) in parts {
+        let mut head = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        head.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        head.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        head.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        head.extend_from_slice(&[0, 0]);
+        list.extend_from_slice(b"PK\x01\x02\x14\0");
+        list.extend_from_slice(&head);
+        list.extend_from_slice(&[0; 10]);
+        list.extend_from_slice(&(all.len() as u32).to_le_bytes());
+        list.extend_from_slice(name.as_bytes());
+        all.extend_from_slice(b"PK\x03\x04");
+        all.extend_from_slice(&head);
+        all.extend_from_slice(name.as_bytes());
+        all.extend_from_slice(text.as_bytes());
+    }
+    let start = all.len() as u32;
+    all.extend_from_slice(&list);
+    all.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    all.extend_from_slice(&(parts.len() as u16).to_le_bytes().repeat(2));
+    all.extend_from_slice(&(list.len() as u32).to_le_bytes());
+    all.extend_from_slice(&start.to_le_bytes());
+    all.extend_from_slice(&[0, 0]);
+    all
+}
+
+fn runs(text: &str) -> String {
+    let runs = text
+        .split('|')
+        .map(|t| format!("<w:r><w:t>{t}</w:t></w:r>"));
+    format!("<w:p>{}</w:p>", runs.collect::<String>())
+}
+
+#[test]
+fn text_inside_documents_is_found_as_a_reader_sees_it() {
+    let r = root("documents");
+    let note = runs("Under the line");
+    let word = archive(&[
+        ("[Content_Types].xml", "<t>hidden</t>"),
+        ("word/styles.xml", "<w:t>hidden</w:t>"),
+        (
+            "word/document.xml",
+            &[
+                runs("Quar|terly bud|get"),
+                runs("last"),
+                runs("first don\u{2019}t"),
+            ]
+            .concat(),
+        ),
+        ("word/header1.xml", &runs("Page top")),
+        ("word/footnotes.xml", &note),
+        ("word/comments.xml", &runs("A re|mark")),
+    ]);
+    fs::write(r.join("report.docx"), &word).unwrap();
+    // Something put before the archive, a comment after it, and its end
+    // missing.
+    let mut odd = [&b"PK\x03\x04 not a member"[..], &word].concat();
+    let end = odd.len();
+    odd[end - 2..].copy_from_slice(&9000_u16.to_le_bytes());
+    odd.extend_from_slice(&[b' '; 9000]);
+    fs::write(r.join("odd.DOCM"), odd).unwrap();
+    fs::write(r.join("cut.docx"), &word[..word.len() - 30]).unwrap();
+    let sheet = "<c t=\"s\"><v>0</v></c><c><v>7340912</v></c><c t=\"s\"><v>1</v></c>";
+    let book = archive(&[
+        ("xl/worksheets/sheet1.xml", sheet),
+        (
+            "xl/sharedStrings.xml",
+            "<si><t>north</t></si><si><t>south</t></si>",
+        ),
+    ]);
+    fs::write(r.join("book.xlsx"), book).unwrap();
+    let slides = archive(&[
+        (
+            "ppt/slides/slide1.xml",
+            "<a:p><a:r><a:t>Road</a:t></a:r><a:r><a:t>map</a:t></a:r></a:p>",
+        ),
+        (
+            "ppt/notesSlides/notesSlide1.xml",
+            "<a:p><a:t>say it slowly</a:t></a:p>",
+        ),
+        (
+            "ppt/slideLayouts/slideLayout1.xml",
+            "<a:p><a:t>hidden</a:t></a:p>",
+        ),
+    ]);
+    fs::write(r.join("talk.pptx"), slides).unwrap();
+    let open = archive(&[
+        (
+            "content.xml",
+            "<text:p>an <text:span>op</text:span>en\n  letter</text:p>",
+        ),
+        ("styles.xml", "<text:p>Page foot</text:p>"),
+    ]);
+    fs::write(r.join("letter.odt"), open).unwrap();
+    let ebook = archive(&[(
+        "OEBPS/one.xhtml",
+        "<p>Chapter <i>one</i></p><p>\u{e9}t\u{e9}</p>",
+    )]);
+    fs::write(r.join("novel.epub"), ebook).unwrap();
+    // Not what its name says, so read as any other file.
+    fs::write(r.join("plain.docx"), "a quarterly budget <w:t>").unwrap();
+    // A match across two of the pieces text is looked at in, one of them cut
+    // inside a character.
+    let mut long = String::new();
+    for i in 0..3 {
+        long.push_str(&runs(&"x".repeat(65_000 + i * 535)));
+        long.push_str(&runs("stra|ddle \u{201c}\u{c9}t\u{e9}\u{201d}|\u{a0}!"));
+    }
+    fs::write(
+        r.join("long.docx"),
+        archive(&[("word/document.xml", &long)]),
+    )
+    .unwrap();
+    let d = snap(
+        &r,
+        &[
+            "report.docx",
+            "odd.DOCM",
+            "cut.docx",
+            "book.xlsx",
+            "talk.pptx",
+            "letter.odt",
+            "novel.epub",
+            "plain.docx",
+            "long.docx",
+        ],
+    );
+    let words = ["odd.DOCM", "report.docx"];
+    let budget = found(&d, "content:\"QUARTERLY budget\"");
+    assert_eq!(budget, ["odd.DOCM", "plain.docx", "report.docx"]);
+    for text in [
+        "page top",
+        "under the line",
+        "remark",
+        "first don't",
+        "don\u{2019}t",
+    ] {
+        assert_eq!(found(&d, &format!("content:\"{text}\"")), words, "{text}");
+    }
+    assert!(found(&d, "content:lastfirst").is_empty());
+    assert!(found(&d, "content:\"last first\"").is_empty());
+    assert!(found(&d, "content:hidden").is_empty());
+    assert_eq!(found(&d, "content:w:t"), ["plain.docx"]);
+    assert_eq!(found(&d, "content:7340912"), ["book.xlsx"]);
+    assert_eq!(found(&d, "content:south"), ["book.xlsx"]);
+    assert!(found(&d, "content:northsouth").is_empty());
+    assert_eq!(found(&d, "content:roadmap"), ["talk.pptx"]);
+    assert_eq!(found(&d, "content:slowly"), ["talk.pptx"]);
+    assert_eq!(found(&d, "content:\"an open letter\""), ["letter.odt"]);
+    assert_eq!(found(&d, "content:\"page foot\""), ["letter.odt"]);
+    assert_eq!(found(&d, "content:\"chapter one\""), ["novel.epub"]);
+    assert_eq!(
+        found(&d, "content:\u{c9}T\u{c9}"),
+        ["long.docx", "novel.epub"]
+    );
+    assert_eq!(found(&d, "content:straddle"), ["long.docx"]);
+    let _ = fs::remove_dir_all(&r);
+}
+
+// The same text is found in a document wherever it lies in it.
+#[test]
+fn text_is_found_across_the_pieces_of_a_document() {
+    let r = root("pieces");
+    let mut names = vec![];
+    for at in (65_500..65_550).chain([0, 1, 70_000, 131_000, 131_060, 131_071]) {
+        let name = format!("{at}.docx");
+        let text = "z".repeat(at) + "co|ba|lt \u{2018}\u{e9}t|\u{e9}\u{2019}";
+        fs::write(
+            r.join(&name),
+            archive(&[("word/document.xml", &runs(&text))]),
+        )
+        .unwrap();
+        names.push(name);
+    }
+    let d = snap(&r, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    for text in [
+        "COBALT",
+        "\"cobalt '\u{c9}t\u{e9}'\"",
+        "\u{2018}\u{e9}t\u{e9}",
+    ] {
+        assert_eq!(
+            total(&d, &format!("content:{text}"), 500),
+            names.len(),
+            "{text}"
+        );
+    }
+    let _ = fs::remove_dir_all(&r);
+}

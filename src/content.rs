@@ -1,4 +1,5 @@
 //! Searching inside files.
+use crate::documents::{self, Scratch, Stop};
 use memchr::memmem::Finder;
 use std::path::Path;
 
@@ -13,16 +14,30 @@ pub struct Needle {
     wide: Finder<'static>,
     // Where it has other letters, folded as names are.
     folded: Option<String>,
+    // The same as it is looked for in a document, if that is not the same.
+    tidy: Option<Box<Needle>>,
 }
 
 impl Needle {
     pub fn new(text: &str) -> Self {
+        let mut tidied = text.as_bytes().to_vec();
+        let left = tidy(&mut tidied);
+        tidied.truncate(left);
+        let tidied = String::from_utf8(tidied).unwrap_or_default();
+        Self {
+            tidy: (tidied != text && !tidied.is_empty()).then(|| Box::new(Self::exact(&tidied))),
+            ..Self::exact(text)
+        }
+    }
+
+    fn exact(text: &str) -> Self {
         let lower = text.to_ascii_lowercase();
         let wide: Vec<u8> = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
         Self {
             plain: Finder::new(&lower).into_owned(),
             wide: Finder::new(&wide).into_owned(),
             folded: (!text.is_ascii()).then(|| crate::index::canonical(text)),
+            tidy: None,
         }
     }
 }
@@ -53,12 +68,14 @@ pub(crate) fn online_only(file: &std::fs::Metadata) -> bool {
 /// Reads files one after another, in memory it keeps between them.
 pub struct Reader {
     buffer: Vec<u8>,
+    scratch: Scratch,
 }
 
 impl Default for Reader {
     fn default() -> Self {
         Self {
             buffer: vec![0; PIECE],
+            scratch: Scratch::default(),
         }
     }
 }
@@ -70,8 +87,9 @@ impl Reader {
     /// Whether the file at `path` holds `needle`, with ASCII letters in any case.
     /// Only a regular file is read, never a link, pipe or device: a pipe or
     /// device can block a read for ever, and a link can lead out of the folders
-    /// a search may see. Read a piece at a time, so a large file costs no more
-    /// memory than a small one, and given up as soon as `cancel` says.
+    /// a search may see. In a document its text is looked at, in anything else
+    /// the bytes as they are. Read a piece at a time, so a large file costs no
+    /// more memory than a small one, and given up as soon as `cancel` says.
     pub fn holds(&mut self, path: &Path, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
         use std::io::Read;
         let Ok(before) = std::fs::symlink_metadata(path) else {
@@ -113,148 +131,234 @@ impl Reader {
         if !now.is_file() || now.len() > CONTENT_LIMIT || online_only(&now) {
             return false;
         }
-        let buffer = &mut self.buffer;
-        if let Some(folded) = &needle.folded {
-            return holds_text(&mut file, folded, buffer, cancel);
+        if let Some(format) = documents::format(path, &file) {
+            let needle = needle.tidy.as_deref().unwrap_or(needle);
+            let mut search = Search::new(needle, &mut self.buffer);
+            // Text before the damage in a damaged file counts too.
+            let _ = documents::text(
+                format,
+                &file,
+                now.len(),
+                &mut self.scratch,
+                cancel,
+                &mut |text| search.push(text),
+            );
+            return search.finish();
         }
-        let mut kept = 0;
-        // How far into the file the buffer starts, for UTF-16 alignment.
-        let mut offset = 0_u64;
-        let mut wider = None;
+        let mut search = Search::new(needle, &mut self.buffer);
         loop {
             if cancel() {
                 return false;
             }
-            let Ok(n) = file.read(&mut buffer[kept..]) else {
+            let Ok(n) = file.read(search.room()) else {
                 return false;
             };
-            // At the end, the tail kept from the last piece is looked at once
-            // more, for a match held back there.
-            let last = n == 0;
-            if last && kept == 0 {
-                return false;
-            }
-            let end = kept + n;
-            // Text saved as UTF-16, as Windows often does, starts with its mark.
-            let wide_text = *wider.get_or_insert_with(|| buffer[..end].starts_with(&[0xff, 0xfe]));
-            let want = if wide_text {
-                &needle.wide
-            } else {
-                &needle.plain
-            };
-            let len = want.needle().len();
-            if wide_text {
-                // Only code units whose high byte is nothing are ASCII: lower
-                // those alone, so other characters are left as they are.
-                let first = kept + ((offset + kept as u64) % 2) as usize;
-                for unit in buffer[first..end].chunks_exact_mut(2) {
-                    if unit[1] == 0 {
-                        unit[0].make_ascii_lowercase();
-                    }
-                }
-            } else {
-                buffer[kept..end].make_ascii_lowercase();
-            }
-            let mut from = 0;
-            while let Some(at) = want.find(&buffer[from..end]) {
-                let at = from + at;
-                from = at + 1;
-                // In UTF-16, a match starts on a code unit.
-                if wide_text && !(offset + at as u64).is_multiple_of(2) {
-                    continue;
-                }
-                // A letter a combining accent follows is another letter: e and
-                // U+0301 is é, which cafe does not find. Until the next two
-                // bytes are read, the match waits in the tail kept below.
-                let after = &buffer[at + len..end];
-                if after.len() < 2 && !last {
-                    continue;
-                }
-                if !accented(needle.plain.needle(), after, wide_text) {
-                    return true;
-                }
-            }
-            if last {
-                return false;
-            }
-            // A match may straddle two pieces: keep the tail of this one, with
-            // a byte or two more for an accent after it, an even number of
-            // bytes for UTF-16, already lowered.
-            let mut keep = (len + 1).min(end);
-            if wide_text && keep % 2 == 1 && keep < end {
-                keep += 1;
-            }
-            buffer.copy_within(end - keep..end, 0);
-            offset += (end - keep) as u64;
-            kept = keep;
-            if kept == buffer.len() {
-                return false;
+            if let Some(found) = search.take(n) {
+                return found;
             }
         }
     }
 }
 
-// Whether `after`, the bytes after a match of the ASCII `needle`, starts
-// with a combining accent that makes one letter with the needle's last.
-fn accented(needle: &[u8], after: &[u8], wide: bool) -> bool {
-    let (Some(&letter), [a, b, ..]) = (needle.last(), after) else {
-        return false;
-    };
-    let code = if wide {
-        u32::from(u16::from_le_bytes([*a, *b]))
-    } else if matches!(a, 0xcc | 0xcd) && b & 0xc0 == 0x80 {
-        u32::from(a & 0x1f) << 6 | u32::from(b & 0x3f)
-    } else {
-        return false;
-    };
-    char::from_u32(code)
-        .filter(|c| ('\u{300}'..='\u{36f}').contains(c))
-        .is_some_and(|mark| crate::index::compose(char::from(letter), mark).is_some())
+// Looks for a needle in text that comes a piece at a time: read into `room`
+// and taken, or pushed.
+struct Search<'a> {
+    needle: &'a Needle,
+    buffer: &'a mut [u8],
+    // How much of the last piece is still at the start of the buffer.
+    kept: usize,
+    // How far into the file the buffer starts, for UTF-16 alignment.
+    offset: u64,
+    // Text saved as UTF-16, as Windows often does, starts with its mark.
+    wide: Option<bool>,
+    // For letters beyond ASCII. See `take_folded`.
+    pending: Vec<u8>,
+    carry: String,
+    // What was pushed after `kept` and not looked at yet.
+    pushed: usize,
+    found: bool,
 }
 
-// The same for text with letters beyond ASCII: each piece of the file is
-// decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
-// and folded in case and composed, so é finds É, and finds é written as e
-// and a combining accent. Slower, so used only for such text.
-fn holds_text(
-    file: &mut std::fs::File,
-    folded: &str,
-    raw: &mut [u8],
-    cancel: &dyn Fn() -> bool,
-) -> bool {
-    use std::io::Read;
-    // Bytes of a character cut off at the end of the last piece.
-    let mut pending: Vec<u8> = vec![];
-    // The last few characters of text already searched: a match may
-    // straddle two pieces. A folded character comes from at most a letter
-    // and a few accents, so a match spans no more than four times its own
-    // characters.
-    let mut carry = String::new();
-    let keep = folded.chars().count() * 4;
-    // Letters beyond ASCII come from nothing but such letters, so where a
-    // file has none, as most have, there is nothing to decode or fold.
-    let rare = !folded.is_ascii();
-    let mut wide = None;
-    loop {
-        if cancel() {
-            return false;
+impl<'a> Search<'a> {
+    fn new(needle: &'a Needle, buffer: &'a mut [u8]) -> Self {
+        Self {
+            needle,
+            buffer,
+            kept: 0,
+            offset: 0,
+            wide: None,
+            pending: vec![],
+            carry: String::new(),
+            pushed: 0,
+            found: false,
         }
-        let Ok(n) = file.read(raw) else {
-            return false;
+    }
+
+    // Where the next piece goes.
+    fn room(&mut self) -> &mut [u8] {
+        &mut self.buffer[self.kept..]
+    }
+
+    // A piece of a document's text, UTF-8 cut anywhere.
+    fn push(&mut self, mut text: &[u8]) -> Result<(), Stop> {
+        self.wide = Some(false);
+        while !text.is_empty() {
+            let from = self.pushed;
+            let room = &mut self.room()[from..];
+            let n = room.len().min(text.len());
+            room[..n].copy_from_slice(&text[..n]);
+            let full = n == room.len();
+            self.pushed += n;
+            text = &text[n..];
+            if full {
+                self.look(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Look at what was pushed.
+    fn look(&mut self, last: bool) -> Result<(), Stop> {
+        let pushed = std::mem::take(&mut self.pushed);
+        let new = &mut self.room()[..pushed];
+        // A character cut off at the end waits for the rest of it.
+        let cut = (new.len().saturating_sub(2)..new.len())
+            .find(|&i| matches!((new[i], new.len() - i), (0xc2, 1) | (0xe2 | 0xef, _)))
+            .filter(|_| !last);
+        let (new, rest) = new.split_at_mut(cut.unwrap_or(pushed));
+        let mut waits = [0; 2];
+        waits[..rest.len()].copy_from_slice(rest);
+        let left = rest.len();
+        let n = tidy(new);
+        if n > 0
+            && let Some(found) = self.take(n)
+        {
+            self.found = found;
+            return Err(Stop::Enough);
+        }
+        self.room()[..left].copy_from_slice(&waits[..left]);
+        self.pushed = left;
+        Ok(())
+    }
+
+    // Whether the needle was in what was pushed.
+    fn finish(mut self) -> bool {
+        if !self.found && self.look(true).is_ok() {
+            self.found = self.take(0) == Some(true);
+        }
+        self.found
+    }
+
+    // Look at the `n` bytes read into `room`, none at the end. The answer, if
+    // there is one yet.
+    fn take(&mut self, n: usize) -> Option<bool> {
+        let needle = self.needle;
+        if let Some(folded) = &needle.folded {
+            return self.take_folded(n, folded);
+        }
+        let Self {
+            buffer,
+            kept,
+            offset,
+            wide,
+            ..
+        } = self;
+        // At the end, the tail kept from the last piece is looked at once
+        // more, for a match held back there.
+        let last = n == 0;
+        if last && *kept == 0 {
+            return Some(false);
+        }
+        let end = *kept + n;
+        let wide_text = *wide.get_or_insert_with(|| buffer[..end].starts_with(&[0xff, 0xfe]));
+        let want = if wide_text {
+            &needle.wide
+        } else {
+            &needle.plain
         };
+        let len = want.needle().len();
+        if wide_text {
+            // Only code units whose high byte is nothing are ASCII: lower
+            // those alone, so other characters are left as they are.
+            let first = *kept + ((*offset + *kept as u64) % 2) as usize;
+            for unit in buffer[first..end].chunks_exact_mut(2) {
+                if unit[1] == 0 {
+                    unit[0].make_ascii_lowercase();
+                }
+            }
+        } else {
+            buffer[*kept..end].make_ascii_lowercase();
+        }
+        let mut from = 0;
+        while let Some(at) = want.find(&buffer[from..end]) {
+            let at = from + at;
+            from = at + 1;
+            // In UTF-16, a match starts on a code unit.
+            if wide_text && !(*offset + at as u64).is_multiple_of(2) {
+                continue;
+            }
+            // A letter a combining accent follows is another letter: e and
+            // U+0301 is é, which cafe does not find. Until the next two
+            // bytes are read, the match waits in the tail kept below.
+            let after = &buffer[at + len..end];
+            if after.len() < 2 && !last {
+                continue;
+            }
+            if !accented(needle.plain.needle(), after, wide_text) {
+                return Some(true);
+            }
+        }
+        if last {
+            return Some(false);
+        }
+        // A match may straddle two pieces: keep the tail of this one, with
+        // a byte or two more for an accent after it, an even number of
+        // bytes for UTF-16, already lowered.
+        let mut keep = (len + 1).min(end);
+        if wide_text && keep % 2 == 1 && keep < end {
+            keep += 1;
+        }
+        buffer.copy_within(end - keep..end, 0);
+        *offset += (end - keep) as u64;
+        *kept = keep;
+        // Room for more than half a character has to be left.
+        (keep + 2 >= buffer.len()).then_some(false)
+    }
+
+    // The same for text with letters beyond ASCII: each piece of the file is
+    // decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
+    // and folded in case and composed, so é finds É, and finds é written as e
+    // and a combining accent. Slower, so used only for such text.
+    fn take_folded(&mut self, n: usize, folded: &str) -> Option<bool> {
+        let Self {
+            buffer,
+            wide,
+            // Bytes of a character cut off at the end of the last piece.
+            pending,
+            // The last few characters of text already searched: a match may
+            // straddle two pieces.
+            carry,
+            ..
+        } = self;
         if n == 0 {
             // What was held back from the last piece is searched alone.
-            return crate::index::canonical(&carry).contains(folded);
+            return Some(crate::index::canonical(carry).contains(folded));
         }
-        pending.extend_from_slice(&raw[..n]);
+        // A folded character comes from at most a letter and a few accents,
+        // so a match spans no more than four times its own characters.
+        let keep = folded.chars().count() * 4;
+        // Letters beyond ASCII come from nothing but such letters, so where a
+        // file has none, as most have, there is nothing to decode or fold.
+        let rare = !folded.is_ascii();
+        pending.extend_from_slice(&buffer[..n]);
         let wide_text = *wide.get_or_insert_with(|| pending.starts_with(&[0xff, 0xfe]));
         if rare && !wide_text && carry.is_ascii() && pending.is_ascii() {
-            carry.push_str(std::str::from_utf8(&pending).unwrap_or_default());
+            carry.push_str(std::str::from_utf8(pending).unwrap_or_default());
             carry.drain(..carry.len().saturating_sub(keep));
             pending.clear();
-            continue;
+            return None;
         }
-        let mut text = std::mem::take(&mut carry);
+        let mut text = std::mem::take(carry);
         if wide_text {
             let mut whole = pending.len() / 2 * 2;
             // The first half of a pair waits for the second.
@@ -302,12 +406,79 @@ fn holds_text(
             crate::index::canonical(&text[..held]).contains(folded)
         };
         if found {
-            return true;
+            return Some(true);
         }
         let skip = text.chars().count().saturating_sub(keep);
         let tail = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
-        carry = text.split_off(tail.min(held));
+        *carry = text.split_off(tail.min(held));
+        None
     }
+}
+
+// Text as it is looked for in documents: spaces that do not break, curly
+// quotes and joined letters, which programs put in for what was typed, are
+// what was typed, and marks that show nothing are gone. Returns how much is
+// left of it, at the start.
+fn tidy(text: &mut [u8]) -> usize {
+    const PLAIN: &[(&str, &str)] = &[
+        ("\u{a0}", " "),
+        ("\u{202f}", " "),
+        ("\u{ad}", ""),
+        ("\u{200b}", ""),
+        ("\u{2011}", "-"),
+        ("\u{2018}", "'"),
+        ("\u{2019}", "'"),
+        ("\u{201c}", "\""),
+        ("\u{201d}", "\""),
+        ("\u{fb00}", "ff"),
+        ("\u{fb01}", "fi"),
+        ("\u{fb02}", "fl"),
+        ("\u{fb03}", "ffi"),
+        ("\u{fb04}", "ffl"),
+    ];
+    let (mut from, mut to) = (0, 0);
+    loop {
+        let next = memchr::memchr3(0xc2, 0xe2, 0xef, &text[from..]);
+        let n = next.unwrap_or(text.len() - from);
+        if from != to {
+            text.copy_within(from..from + n, to);
+        }
+        (from, to) = (from + n, to + n);
+        if next.is_none() {
+            return to;
+        }
+        // Never longer than what it stands for, so there is room.
+        let found = PLAIN
+            .iter()
+            .find(|(odd, _)| text[from..].starts_with(odd.as_bytes()));
+        if let Some((odd, plain)) = found {
+            text[to..to + plain.len()].copy_from_slice(plain.as_bytes());
+            from += odd.len();
+            to += plain.len();
+        } else {
+            text[to] = text[from];
+            from += 1;
+            to += 1;
+        }
+    }
+}
+
+// Whether `after`, the bytes after a match of the ASCII `needle`, starts
+// with a combining accent that makes one letter with the needle's last.
+fn accented(needle: &[u8], after: &[u8], wide: bool) -> bool {
+    let (Some(&letter), [a, b, ..]) = (needle.last(), after) else {
+        return false;
+    };
+    let code = if wide {
+        u32::from(u16::from_le_bytes([*a, *b]))
+    } else if matches!(a, 0xcc | 0xcd) && b & 0xc0 == 0x80 {
+        u32::from(a & 0x1f) << 6 | u32::from(b & 0x3f)
+    } else {
+        return false;
+    };
+    char::from_u32(code)
+        .filter(|c| ('\u{300}'..='\u{36f}').contains(c))
+        .is_some_and(|mark| crate::index::compose(char::from(letter), mark).is_some())
 }
 
 // The parts of `text` within `reach` bytes of a character beyond ASCII.
