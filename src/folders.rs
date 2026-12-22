@@ -411,6 +411,18 @@ impl Block {
         self.first.partition_point(|&f| f as usize <= e) - 1
     }
 
+    /// The same for an entry in folder `from` or after it, most often soon
+    /// after.
+    pub(crate) fn holder_after(&self, from: usize, e: usize) -> usize {
+        let next = &self.first[from + 1..];
+        let mut step = 1;
+        while step <= next.len() && next[step - 1] as usize <= e {
+            step *= 2;
+        }
+        let (a, b) = (step / 2, step.min(next.len()));
+        from + a + next[a..b].partition_point(|&f| f as usize <= e)
+    }
+
     pub fn id(&self, i: usize) -> u64 {
         self.ids[i]
     }

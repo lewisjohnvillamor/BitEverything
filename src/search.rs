@@ -490,8 +490,9 @@ struct Fitted<'a> {
     shelf: u32,
     // What the person opened in it.
     opened: &'a [(u32, u32, Option<u32>)],
-    // The folder last asked about, by its entries, and whether it is noisy.
-    folder: (std::ops::Range<usize>, bool),
+    // The folder last asked about, where its entries end, and how much
+    // worse it makes a match.
+    folder: (usize, usize, u8),
 }
 
 impl<'a> Fitted<'a> {
@@ -503,7 +504,7 @@ impl<'a> Fitted<'a> {
             block,
             shelf,
             opened: &fits.opened[from..from + here],
-            folder: (0..0, false),
+            folder: (0, 0, 0),
         }
     }
 
@@ -576,13 +577,13 @@ impl<'a> Fitted<'a> {
         if behind(page, rank) {
             return;
         }
-        if !self.folder.0.contains(&ei) {
-            let fi = self.block.holder(ei);
-            self.folder = (self.block.range(fi), self.block.noisy(fi));
+        // Entries come in the order they are kept.
+        if ei >= self.folder.1 {
+            let fi = self.block.holder_after(self.folder.0, ei);
+            let worse = if self.block.noisy(fi) { NOISY } else { 0 };
+            self.folder = (fi, self.block.range(fi).end, worse);
         }
-        if self.folder.1 {
-            rank += NOISY;
-        }
+        rank += self.folder.2;
         page.offer(self.hit(ei, rank));
     }
 }
@@ -1274,7 +1275,7 @@ impl Query {
             let mut page = Page {
                 order: &order,
                 limit: most,
-                batch: most.saturating_mul(4).max(256),
+                batch: most.saturating_mul(2).max(256),
                 hits: vec![],
                 cutoff: None,
                 bar: &bar,
