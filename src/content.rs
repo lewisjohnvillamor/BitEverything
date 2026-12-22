@@ -1,7 +1,11 @@
 //! Searching inside files.
-use crate::documents::{self, Scratch, Stop};
+use crate::documents::{self, Format, Scratch, Stop};
 use memchr::memmem::Finder;
-use std::path::Path;
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+};
 
 // Files larger than this are not read for their contents.
 const CONTENT_LIMIT: u64 = 64 << 20;
@@ -16,6 +20,9 @@ pub struct Needle {
     folded: Option<String>,
     // The same as it is looked for in a document, if that is not the same.
     tidy: Option<Box<Needle>>,
+    // Its longest word of plain letters and digits, if that is not all of
+    // it. A web page that shows the text has that word as it is.
+    word: Option<Box<Needle>>,
 }
 
 impl Needle {
@@ -38,6 +45,11 @@ impl Needle {
             wide: Finder::new(&wide).into_owned(),
             folded: (!text.is_ascii()).then(|| crate::index::canonical(text)),
             tidy: None,
+            word: text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .max_by_key(|w| w.len())
+                .filter(|w| *w != text)
+                .map(|w| Box::new(Self::exact(w))),
         }
     }
 }
@@ -91,7 +103,6 @@ impl Reader {
     /// the bytes as they are. Read a piece at a time, so a large file costs no
     /// more memory than a small one, and given up as soon as `cancel` says.
     pub fn holds(&mut self, path: &Path, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
-        use std::io::Read;
         let Ok(before) = std::fs::symlink_metadata(path) else {
             return false;
         };
@@ -131,20 +142,24 @@ impl Reader {
         if !now.is_file() || now.len() > CONTENT_LIMIT || online_only(&now) {
             return false;
         }
-        if let Some(format) = documents::format(path, &file) {
-            let needle = needle.tidy.as_deref().unwrap_or(needle);
-            let mut search = Search::new(needle, &mut self.buffer);
-            // Text before the damage in a damaged file counts too.
-            let _ = documents::text(
-                format,
-                &file,
-                now.len(),
-                &mut self.scratch,
-                cancel,
-                &mut |text| search.push(text),
-            );
-            return search.finish();
+        let format = documents::format(path, &file);
+        let html = matches!(format, Some(Format::Html));
+        if !html && let Some(format) = format {
+            return self.reads(format, &file, now.len(), needle, cancel);
         }
+        if self.has(&file, needle, cancel) {
+            return true;
+        }
+        // A phrase may be spread over lines, and é written as &eacute;.
+        html && needle.word.as_ref().is_some_and(|word| {
+            file.rewind().is_ok()
+                && self.has(&file, word, cancel)
+                && self.reads(Format::Html, &file, now.len(), needle, cancel)
+        })
+    }
+
+    // Whether the bytes of a file hold `needle`.
+    fn has(&mut self, mut file: &File, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
         let mut search = Search::new(needle, &mut self.buffer);
         loop {
             if cancel() {
@@ -157,6 +172,24 @@ impl Reader {
                 return found;
             }
         }
+    }
+
+    // Whether the text of a document holds `needle`.
+    fn reads(
+        &mut self,
+        format: Format,
+        file: &File,
+        len: u64,
+        needle: &Needle,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        let needle = needle.tidy.as_deref().unwrap_or(needle);
+        let mut search = Search::new(needle, &mut self.buffer);
+        // Text before the damage in a damaged file counts too.
+        let _ = documents::text(format, file, len, &mut self.scratch, cancel, &mut |text| {
+            search.push(text)
+        });
+        search.finish()
     }
 }
 

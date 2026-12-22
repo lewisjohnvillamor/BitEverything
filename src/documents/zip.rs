@@ -2,7 +2,7 @@
 //! found from the list at the end of the archive, and only those that hold
 //! text are read, one after another, never the pictures beside them.
 use super::{
-    Out, Scratch, Source, Stop,
+    Out, Scratch, Source, Stop, iwork,
     xml::{Kind, Xml},
 };
 
@@ -44,6 +44,13 @@ pub fn text(source: &Source, scratch: &mut Scratch, out: Out) -> Result<(), Stop
             continue;
         }
         let mut next = header + 30 + u64::from(short(&own, 26)) + u64::from(short(&own, 28));
+        let Part::Xml(kind) = kind else {
+            // Never packed twice, and a damaged one hides no other.
+            if method == 0 && iwork::text(source, next, next + packed, out) == Err(Stop::Enough) {
+                return Err(Stop::Enough);
+            }
+            continue;
+        };
         let mut left: u64 = packed;
         let mut fill = |into: &mut [u8]| {
             let most = into.len().min(left.try_into().unwrap_or(usize::MAX));
@@ -102,14 +109,21 @@ fn long(bytes: &[u8], at: usize) -> u32 {
     u32::from(short(bytes, at)) | u32::from(short(bytes, at + 2)) << 16
 }
 
+enum Part {
+    Xml(Kind),
+    Iwork,
+}
+
 // Whether the member named `name` holds text a reader sees, and how it is
 // written. Styles, themes, layouts and settings do not.
-fn part(name: &[u8]) -> Option<Kind> {
+fn part(name: &[u8]) -> Option<Part> {
     let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
     let (stem, extension) = file.rsplit_once('.')?;
     let starts = |with: &[&str]| with.iter().any(|w| stem.starts_with(w));
-    match (extension, folder) {
+    let kind = match (extension, folder) {
+        ("iwa", "index") if stem == "document" || starts(&["slide"]) => return Some(Part::Iwork),
+        ("iwa", "index/tables") if stem.contains("datalist") => return Some(Part::Iwork),
         ("xhtml" | "html" | "htm", _) => Some(Kind::Html),
         ("xml", "word") => starts(&[
             "document",
@@ -120,7 +134,7 @@ fn part(name: &[u8]) -> Option<Kind> {
             "comments",
         ])
         .then_some(Kind::Office),
-        ("xml", "xl") => starts(&["sharedstrings", "comments"]).then_some(Kind::Office),
+        ("xml", "xl") => starts(&["workbook", "sharedstrings", "comments"]).then_some(Kind::Office),
         ("xml", "word/diagrams" | "xl/diagrams" | "ppt/diagrams") => {
             starts(&["data"]).then_some(Kind::Office)
         }
@@ -140,7 +154,8 @@ fn part(name: &[u8]) -> Option<Kind> {
         // The second has the headers and footers.
         ("xml", _) if matches!(stem, "content" | "styles") => Some(Kind::Open),
         _ => None,
-    }
+    };
+    kind.map(Part::Xml)
 }
 
 #[cfg(test)]

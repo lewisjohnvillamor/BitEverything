@@ -624,3 +624,40 @@ fn text_is_found_across_the_pieces_of_a_document() {
     }
     let _ = fs::remove_dir_all(&r);
 }
+
+// What a file is, its first bytes say, whatever it is called.
+#[test]
+fn old_documents_mail_and_web_pages_are_searched() {
+    let r = root("older");
+    let rtf = "{\\rtf1\\ansi{\\fonttbl{\\f0 Hidden;}}quar{\\b terly} bud\\'67et caf\\'e9\\par}";
+    let page = "<html><head><style>p {}</style></head>\n<p class=big>quarterly\n   budget of \
+        R&amp;D</p> caf&eacute;</html>";
+    let mail = format!(
+        "Subject: =?utf-8?Q?quarterly_budget?=\r\nMIME-Version: 1.0\r\nContent-Type: \
+         text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n{}",
+        page.replace('=', "=3D").replace("bud", "bu=\r\nd")
+    );
+    let latin = b"<meta charset=\"iso-8859-1\">caf\xe9 quarterly<br>budget";
+    let files: [(&str, &[u8]); 7] = [
+        ("a.rtf", rtf.as_bytes()),
+        ("b.doc", rtf.as_bytes()),
+        ("c.html", page.as_bytes()),
+        ("d.xls", page.as_bytes()),
+        ("e.eml", mail.as_bytes()),
+        ("f.doc", mail.as_bytes()),
+        ("g.HTM", latin),
+    ];
+    for (name, data) in files {
+        fs::write(r.join(name), data).unwrap();
+    }
+    let d = snap(&r, &files.map(|f| f.0));
+    let all = files.map(|f| f.0);
+    assert_eq!(found(&d, "content:\"Quarterly budget\""), all[..6]);
+    assert_eq!(found(&d, "content:CAF\u{c9}"), all);
+    assert_eq!(found(&d, "content:r&d"), all[2..6]);
+    assert!(found(&d, "content:hidden").is_empty());
+    // A web page is searched as it is written too.
+    assert_eq!(found(&d, "content:class=big"), ["c.html", "d.xls"]);
+    assert_eq!(found(&d, "content:style"), ["c.html", "d.xls"]);
+    let _ = fs::remove_dir_all(&r);
+}

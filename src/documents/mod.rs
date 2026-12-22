@@ -1,10 +1,14 @@
 //! Text out of documents, a piece at a time, so a search inside files finds
 //! words in them without holding a document in memory or writing anything.
+mod charset;
+mod flow;
 mod inflate;
+mod iwork;
 mod mail;
 mod ole;
 mod pdf;
 mod rtf;
+mod window;
 mod xml;
 mod zip;
 
@@ -31,13 +35,15 @@ pub enum Stop {
 pub type Out<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Stop>;
 
 pub enum Format {
-    /// Word, Excel, PowerPoint, OpenDocument and EPUB: XML in a zip.
+    /// Word, Excel, PowerPoint, OpenDocument, EPUB and iWork: a zip.
     Zip,
     Pdf,
     Rtf,
     /// Word, Excel and PowerPoint before 2007.
     Ole,
     Mail,
+    /// Searched as the bytes it is, and then as what it shows.
+    Html,
 }
 
 /// The format of the file at `path`, open as `file`. Its extension says
@@ -47,10 +53,15 @@ pub fn format(path: &Path, mut file: &File) -> Option<Format> {
     const KNOWN: &[&str] = &[
         "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm", "pptx", "pptm", "potx",
         "potm", "ppsx", "ppsm", "odt", "ott", "ods", "ots", "odp", "otp", "odg", "epub", "pdf",
-        "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot", "eml",
+        "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot", "msg", "eml", "emlx", "mht",
+        "mhtml", "pages", "numbers", "key",
     ];
     let extension = path.extension()?.to_str()?;
-    if !KNOWN.iter().any(|k| extension.eq_ignore_ascii_case(k)) {
+    let one_of = |all: &[&str]| all.iter().any(|k| extension.eq_ignore_ascii_case(k));
+    if one_of(&["html", "htm", "xhtml"]) {
+        return Some(Format::Html);
+    }
+    if !one_of(KNOWN) {
         return None;
     }
     let mut start = [0; 1024];
@@ -65,8 +76,14 @@ pub fn format(path: &Path, mut file: &File) -> Option<Format> {
         Some(Format::Rtf)
     } else if memchr::memmem::find(start, b"%PDF-").is_some() {
         Some(Format::Pdf)
-    } else if extension.eq_ignore_ascii_case("eml") {
+    } else if one_of(&["eml", "emlx", "mht", "mhtml"])
+        || memchr::memmem::find(start, b"\nMIME-Version: 1").is_some()
+    {
+        // What some programs save as .doc is a web page packed as mail, or
+        // as it is.
         Some(Format::Mail)
+    } else if start.trim_ascii_start().starts_with(b"<") {
+        Some(Format::Html)
     } else {
         None
     }
@@ -91,9 +108,10 @@ pub fn text(
     match format {
         Format::Zip => zip::text(&source, scratch, out),
         Format::Pdf => pdf::text(&source, scratch, out),
-        Format::Rtf => rtf::text(&source, scratch, out),
+        Format::Rtf => rtf::text(&source, out),
         Format::Ole => ole::text(&source, scratch, out),
-        Format::Mail => mail::text(&source, scratch, out),
+        Format::Mail => mail::text(&source, out),
+        Format::Html => xml::html(&source, out),
     }
 }
 
@@ -165,4 +183,33 @@ fn read_at(mut file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> 
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How reading `data` ends, and the text in it.
+    pub fn read(format: Format, data: &[u8]) -> (Result<(), Stop>, String) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("bit-read-{}-{id}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        let file = File::open(&path).unwrap();
+        let mut all = vec![];
+        let end = text(
+            format,
+            &file,
+            data.len() as u64,
+            &mut Scratch::default(),
+            &|| false,
+            &mut |piece| {
+                all.extend_from_slice(piece);
+                Ok(())
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        (end, String::from_utf8_lossy(&all).into_owned())
+    }
 }

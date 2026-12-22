@@ -1,7 +1,7 @@
 //! The text of XML and HTML, read a piece at a time. Only enough is known of
 //! either to tell what a reader sees: nothing is checked, no entity is ever
 //! looked up or unfolded, and no nesting is followed.
-use super::{Out, Stop};
+use super::{Out, Source, Stop, charset, flow::Flow, window::Window};
 use memchr::{memchr, memchr2};
 
 /// What the text is in.
@@ -17,8 +17,6 @@ pub enum Kind {
 
 // As much of a tag as is looked at: its name and first attributes.
 const TAG: usize = 256;
-// Text set aside until its paragraph ends.
-const ASIDE: usize = 1 << 14;
 
 enum Place {
     Text,
@@ -31,6 +29,33 @@ enum Place {
     Comment,
     // CDATA, after this many ].
     Data(usize),
+}
+
+/// The text of a web page saved as a file.
+pub fn html(source: &Source, out: Out) -> Result<(), Stop> {
+    let read = |at, into: &mut [u8]| source.read(at, into);
+    let mut window = Window::new(1 << 14, &read);
+    let start = window.at(0, 1024)?;
+    let start = start[..start.len().min(1024)].to_ascii_lowercase();
+    let page = memchr::memmem::find(&start, b"charset=").and_then(|at| {
+        let name = start[at + 8..].trim_ascii_start();
+        let name = name.strip_prefix(b"\"").unwrap_or(name);
+        let ends = |b: &u8| matches!(b, b'"' | b'\'' | b' ' | b'/' | b'>' | b';');
+        charset::named(&name[..name.iter().position(ends)?])
+    });
+    let mut xml = Xml::new(Kind::Html);
+    let mut line = vec![];
+    let mut at = 0;
+    loop {
+        let data = window.at(at, 1)?;
+        if data.is_empty() {
+            return xml.end(out);
+        }
+        line.clear();
+        charset::decode(page, data, &mut line);
+        xml.push(&line, out)?;
+        at += data.len() as u64;
+    }
 }
 
 pub struct Xml {
@@ -49,17 +74,7 @@ pub struct Xml {
     within: u32,
     // This cell holds the number of a shared text, not a value.
     shared: bool,
-    // Text boxes and notes lie inside the paragraph they hang on, which
-    // reads on around them: they wait in `aside` until it ends, and what
-    // `broken` and `spaced` were before them waits in `outer`.
-    boxes: u32,
-    waiting: bool,
-    aside: Vec<u8>,
-    outer: (bool, bool),
-    // Nothing was given out since the last break, or since a space where
-    // several count as one.
-    broken: bool,
-    spaced: bool,
+    flow: Flow,
     line: Vec<u8>,
 }
 
@@ -74,12 +89,7 @@ impl Xml {
             skipped: 0,
             within: u32::from(kind == Kind::Html),
             shared: false,
-            boxes: 0,
-            waiting: false,
-            aside: vec![],
-            outer: (true, true),
-            broken: true,
-            spaced: true,
+            flow: Flow::default(),
             line: vec![],
         }
     }
@@ -226,8 +236,7 @@ impl Xml {
 
     /// The end of the document, or of one part of it.
     pub fn end(mut self, out: Out) -> Result<(), Stop> {
-        self.waiting = false;
-        self.pause(b"\n", out)
+        self.flow.end(out)
     }
 
     // Text of the document.
@@ -237,7 +246,7 @@ impl Xml {
         }
         // Outside Office, line ends and runs of spaces are one space.
         if self.kind == Kind::Office {
-            return self.give(text, out);
+            return self.flow.give(text, out);
         }
         let mut line = std::mem::take(&mut self.line);
         line.clear();
@@ -245,69 +254,14 @@ impl Xml {
             let space = matches!(byte, b' ' | b'\n' | b'\r' | b'\t');
             if !space {
                 line.push(byte);
-            } else if !self.spaced {
+            } else if !self.flow.spaced {
                 line.push(b' ');
             }
-            self.spaced = space;
+            self.flow.spaced = space;
         }
-        let result = self.give(&line, out);
+        let result = self.flow.give(&line, out);
         self.line = line;
         result
-    }
-
-    fn give(&mut self, text: &[u8], out: Out) -> Result<(), Stop> {
-        if text.is_empty() {
-            return Ok(());
-        }
-        self.broken = false;
-        if !self.waiting {
-            return out(text);
-        }
-        if self.aside.len() + text.len() <= ASIDE {
-            self.aside.extend_from_slice(text);
-            return Ok(());
-        }
-        // One too long to keep cuts its paragraph in two.
-        self.waiting = false;
-        out(b"\n")?;
-        out(&self.aside)?;
-        self.aside.clear();
-        out(text)
-    }
-
-    // Something that text does not run on across.
-    fn pause(&mut self, mark: &[u8], out: Out) -> Result<(), Stop> {
-        if !self.broken {
-            self.give(mark, out)?;
-        }
-        (self.broken, self.spaced) = (true, true);
-        if !self.waiting && !self.aside.is_empty() {
-            out(&self.aside)?;
-            self.aside.clear();
-        }
-        Ok(())
-    }
-
-    // The start or end of a text box or note, one inside another too.
-    fn aside(&mut self, opening: bool, closing: bool, out: Out) -> Result<(), Stop> {
-        // One on a slide or a page of its own hangs on no paragraph.
-        let hangs = self.kind == Kind::Office || self.within > 0;
-        if opening && (hangs || self.boxes > 0) {
-            self.boxes = self.boxes.saturating_add(1);
-            if self.boxes == 1 {
-                self.waiting = true;
-                self.outer = (self.broken, self.spaced);
-                (self.broken, self.spaced) = (true, true);
-            }
-        } else if closing && self.boxes > 0 {
-            self.boxes -= 1;
-            if self.boxes == 0 {
-                self.pause(b"\n", out)?;
-                self.waiting = false;
-                (self.broken, self.spaced) = self.outer;
-            }
-        }
-        Ok(())
     }
 
     fn entity(&mut self, out: Out) -> Result<(), Stop> {
@@ -399,23 +353,42 @@ impl Xml {
             (Kind::Office, b"t" | b"v" | b"text") => {
                 self.within = u32::from(opening && !(name == b"v" && self.shared));
                 if closing && name != b"t" {
-                    self.pause(b"\n", out)?;
+                    self.flow.pause(out)?;
                 }
+            }
+            // The name of a sheet, which is kept nowhere else.
+            (Kind::Office, b"sheet") if !closing => {
+                let within = std::mem::replace(&mut self.within, 1);
+                self.push(attribute(head, b"name").unwrap_or_default(), out)?;
+                (self.place, self.within) = (Place::Text, within);
+                self.flow.pause(out)?;
+            }
+            (
+                Kind::Office,
+                b"oddHeader" | b"oddFooter" | b"evenHeader" | b"evenFooter" | b"firstHeader"
+                | b"firstFooter",
+            ) => {
+                self.within = u32::from(opening);
+                self.flow.pause(out)?;
             }
             (Kind::Office, b"c") if !closing => {
                 self.shared = attribute(head, b"t") == Some(b"s");
             }
-            (Kind::Office, b"p" | b"c" | b"si") if closing => self.pause(b"\n", out)?,
+            (Kind::Office, b"p" | b"c" | b"si") if closing => self.flow.pause(out)?,
             (Kind::Office, b"tab" | b"ptab" | b"br" | b"cr") if !closing => {
-                self.pause(b"\n", out)?;
+                self.flow.pause(out)?;
             }
-            (Kind::Office, b"noBreakHyphen") if !closing => self.give(b"-", out)?,
+            (Kind::Office, b"noBreakHyphen") if !closing => self.flow.give(b"-", out)?,
             (Kind::Office, b"txbxContent")
             | (Kind::Open, b"note" | b"annotation" | b"text-box") => {
-                self.aside(opening, closing, out)?;
+                // One on a slide or a page of its own hangs on no paragraph.
+                let hangs = self.kind == Kind::Office || self.within > 0;
+                if closing || opening {
+                    self.flow.aside(opening, hangs, out)?;
+                }
             }
             (Kind::Open, b"p" | b"h") if !alone => {
-                self.pause(b"\n", out)?;
+                self.flow.pause(out)?;
                 self.within = if closing {
                     self.within.saturating_sub(1)
                 } else {
@@ -425,16 +398,16 @@ impl Xml {
             // The value, however the cell shows it.
             (Kind::Open, b"table-cell") if !closing => {
                 if let Some(value) = attribute(head, b"value") {
-                    self.give(value, out)?;
-                    self.pause(b"\n", out)?;
+                    self.flow.give(value, out)?;
+                    self.flow.pause(out)?;
                 }
             }
-            (Kind::Open, b"tab" | b"line-break") if !closing => self.pause(b"\n", out)?,
+            (Kind::Open, b"tab" | b"line-break") if !closing => self.flow.pause(out)?,
             (Kind::Open, b"s") if !closing => {
                 let times =
                     attribute(head, b"c").and_then(|c| std::str::from_utf8(c).ok()?.parse().ok());
                 for _ in 0..times.unwrap_or(1).min(16) {
-                    self.give(b" ", out)?;
+                    self.flow.give(b" ", out)?;
                 }
             }
             (
@@ -444,7 +417,7 @@ impl Xml {
                 | b"footer" | b"form" | b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"header"
                 | b"hr" | b"li" | b"main" | b"nav" | b"ol" | b"option" | b"p" | b"pre" | b"section"
                 | b"table" | b"tbody" | b"td" | b"tfoot" | b"th" | b"thead" | b"tr" | b"ul",
-            ) => self.pause(b"\n", out)?,
+            ) => self.flow.pause(out)?,
             _ => {}
         }
         Ok(())
@@ -575,9 +548,10 @@ mod tests {
                 "<row><c r=\"A1\" s=\"4\" t=\"s\"><v>12</v></c><c r=\"B1\"><v>34.5</v></c><c \
                  t='s'><v>7</v></c><c t=\"str\"><f>A1</f><v>say</v></c><c t=\"inlineStr\"><is>\
                  <r><t>in</t></r><r><t>line</t></r></is></c></row><si><t>one</t><rPh><t>wan</t></rPh>\
-                 </si><si><t>two</t></si>"
+                 </si><si><t>two</t></si><sheets><sheet name=\"R&amp;D &lt;1\" sheetId=\"1\"/><sheet \
+                 name='x&amp;'/></sheets><oddHeader>&amp;CTop</oddHeader>"
             ),
-            "34.5\nsay\ninline\none\ntwo\n"
+            "34.5\nsay\ninline\none\ntwo\nR&D <1\nx&\n&CTop\n"
         );
     }
 
