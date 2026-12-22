@@ -128,7 +128,11 @@ impl ImageIo {
             }
             let image = (self.thumbnail)(source, 0, options);
             (self.release)(source);
-            (!image.is_null()).then_some(Image {
+            // Made only for a picture there is: letting go of none ends the app.
+            if image.is_null() {
+                return None;
+            }
+            Some(Image {
                 image,
                 release: &self.release,
             })
