@@ -60,6 +60,24 @@ jobs:
           python bench/ocr.py make pictures 100
           cargo run --locked --release --no-default-features --example ocr -- pictures/*.* > read.jsonl
           python bench/ocr.py score pictures/truth/words.json read.jsonl
+      - name: Say where the reader crashed
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 20
+          sysctl -n machdep.cpu.brand_string machdep.cpu.leaf7_features || true
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*ocr* | head -2); do
+            python - "$f" <<'EOF'
+          import json, sys
+          _, body = open(sys.argv[1]).read().split('\n', 1)
+          d = json.loads(body)
+          print(d['exception'], d.get('termination'), d.get('asi'))
+          images = d['usedImages']
+          for t in d['threads']:
+              if t.get('triggered'):
+                  for x in t['frames'][:40]:
+                      print(images[x['imageIndex']].get('name'), x.get('symbol'), x.get('symbolLocation'))
+          EOF
+          done
       # What the Mac finds by itself in the same pictures, for comparison.
       - name: Ask Spotlight for the same words
         if: always() && runner.os == 'macOS'
