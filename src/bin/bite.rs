@@ -146,9 +146,26 @@ fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
     Some((Arc::new(Snapshot::of_runs(runs)), when))
 }
 
-// Index the locations from nothing, and save the result for next time.
+// Whether the app is to keep its index on disk, as it is unless turned off.
+fn keeps() -> bool {
+    let Some(file) = first("preferences.json", true) else {
+        return true;
+    };
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_or(true, |p| p["keep_index"].as_bool().unwrap_or(true)),
+        // Not known, so nothing is left on the disk.
+        Err(_) => false,
+    }
+}
+
+// Index the locations from nothing, and save the result for next time where
+// the app would.
 fn build(settings: Settings) -> Arc<Snapshot> {
+    let keep = keeps();
     let cache = share::places("index.bin", false).into_iter().next();
+    let cache = cache.filter(|_| keep);
+    let first = if keep { " for the first time" } else { "" };
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let quit = stop.clone();
@@ -160,7 +177,7 @@ fn build(settings: Settings) -> Arc<Snapshot> {
     let mut err = io::stderr();
     let mut last = Arc::new(Snapshot::default());
     for s in rx.iter() {
-        let _ = write!(err, "\rIndexing for the first time: {} files…", s.count);
+        let _ = write!(err, "\rIndexing{first}: {} files…", s.count);
         last = s;
         if !last.scanning {
             break;
@@ -182,8 +199,30 @@ fn ago(when: SystemTime) -> String {
     }
 }
 
+// A path as a terminal may be given it. What controls the terminal is spelled
+// out, as is a new line, which would pass for another result.
+fn plain(path: &Path) -> String {
+    let mut out = String::new();
+    for c in path.to_string_lossy().chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_name_cannot_control_the_terminal() {
+    let path = Path::new("/a/é b\u{1b}]0;x\u{7}\nc\u{9b}.txt");
+    assert_eq!(plain(path), r"/a/é b\u{1b}]0;x\u{7}\nc\u{9b}.txt");
+}
+
 fn print(reply: &Reply, o: &Options) -> io::Result<()> {
-    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut out = io::stdout().lock();
+    let terminal = io::IsTerminal::is_terminal(&out);
+    let mut out = io::BufWriter::new(&mut out);
     if o.json {
         serde_json::to_writer(&mut out, reply)?;
         writeln!(out)?;
@@ -191,20 +230,21 @@ fn print(reply: &Reply, o: &Options) -> io::Result<()> {
         writeln!(out, "{}", reply.total)?;
     } else {
         for hit in &reply.hits {
+            // Programs get names as they are.
+            let path = if terminal {
+                plain(&hit.path)
+            } else {
+                hit.path.display().to_string()
+            };
             if o.long {
                 let size = if hit.folder {
                     "folder".into()
                 } else {
                     hit.size.to_string()
                 };
-                writeln!(
-                    out,
-                    "{size:>12}  {}  {}",
-                    date(hit.modified),
-                    hit.path.display()
-                )?;
+                writeln!(out, "{size:>12}  {}  {path}", date(hit.modified))?;
             } else {
-                writeln!(out, "{}", hit.path.display())?;
+                writeln!(out, "{path}")?;
             }
         }
     }
