@@ -133,24 +133,7 @@ fn open(path: &Path) -> Result<File, Refused> {
     if !before.is_file() {
         return Err(Refused::Picture("Not a file."));
     }
-    // Reading a file kept only in the cloud would download it.
-    #[cfg(target_os = "macos")]
-    let away = {
-        const SF_DATALESS: u32 = 0x4000_0000;
-        std::os::macos::fs::MetadataExt::st_flags(&before) & SF_DATALESS != 0
-    };
-    #[cfg(windows)]
-    let away = {
-        use windows_sys::Win32::Storage::FileSystem::*;
-        std::os::windows::fs::MetadataExt::file_attributes(&before)
-            & (FILE_ATTRIBUTE_OFFLINE
-                | FILE_ATTRIBUTE_RECALL_ON_OPEN
-                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-            != 0
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let away = false;
-    if away {
+    if crate::content::online_only(&before) {
         return Err(Refused::Picture("The file is not on this computer."));
     }
     let mut open = std::fs::OpenOptions::new();

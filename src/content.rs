@@ -27,6 +27,29 @@ impl Needle {
     }
 }
 
+/// Whether a file is kept only in the cloud, as OneDrive, iCloud Drive and
+/// Dropbox do to save room. Reading it would download it.
+pub(crate) fn online_only(file: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const SF_DATALESS: u32 = 0x4000_0000;
+        std::os::macos::fs::MetadataExt::st_flags(file) & SF_DATALESS != 0
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        const AWAY: u32 = FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        std::os::windows::fs::MetadataExt::file_attributes(file) & AWAY != 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 /// Reads files one after another, in memory it keeps between them.
 pub struct Reader {
     buffer: Vec<u8>,
@@ -57,15 +80,8 @@ impl Reader {
         if !before.is_file() || before.len() > CONTENT_LIMIT {
             return false;
         }
-        // A file kept only in the cloud, such as an iCloud Drive, Dropbox or
-        // OneDrive placeholder, would be downloaded by reading it.
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::macos::fs::MetadataExt;
-            const SF_DATALESS: u32 = 0x4000_0000;
-            if before.st_flags() & SF_DATALESS != 0 {
-                return false;
-            }
+        if online_only(&before) {
+            return false;
         }
         let mut open = std::fs::OpenOptions::new();
         open.read(true);
@@ -98,7 +114,7 @@ impl Reader {
                 return false;
             }
         }
-        if !now.is_file() || now.len() > CONTENT_LIMIT {
+        if !now.is_file() || now.len() > CONTENT_LIMIT || online_only(&now) {
             return false;
         }
         let buffer = &mut self.buffer;
