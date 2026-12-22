@@ -661,3 +661,36 @@ fn old_documents_mail_and_web_pages_are_searched() {
     assert_eq!(found(&d, "content:style"), ["c.html", "d.xls"]);
     let _ = fs::remove_dir_all(&r);
 }
+
+#[test]
+fn text_inside_a_pdf_is_found_as_it_reads() {
+    let r = root("pdf");
+    let content = "BT /F 10 Tf (The quar) Tj [(terly) -300 (\\256nal)] TJ 0 -12 Td (budget is \
+        exam-) Tj 0 -12 Td (ined) Tj 0 -40 Td (left) Tj 200 0 Td (right) Tj ET";
+    let file = format!(
+        "%PDF-1.4\n1 0 obj<</Pages 2 0 R>>endobj\n2 0 obj<</Kids[3 0 R]>>endobj\n3 0 obj<</Contents \
+         4 0 R/Resources<</Font<</F<</Subtype/Type1/Encoding/StandardEncoding>>>>>>>>endobj\n\
+         4 0 obj<</Length {}>>stream\n{content}\nendstream endobj\ntrailer<</Root 1 0 R>>",
+        content.len()
+    );
+    fs::write(r.join("paper.PDF"), &file).unwrap();
+    // Locked with a password nobody gave.
+    let locked = "<</Root 1 0 R/Encrypt<</Filter/Standard/V 1/R 2/P 0/O<00>/U<00>>>>>";
+    fs::write(
+        r.join("locked.pdf"),
+        file.replace("<</Root 1 0 R>>", locked),
+    )
+    .unwrap();
+    let d = snap(&r, &["paper.PDF", "locked.pdf"]);
+    for text in ["quarterly FINAL budget is examined", "left", "right"] {
+        assert_eq!(
+            found(&d, &format!("content:\"{text}\"")),
+            ["paper.PDF"],
+            "{text}"
+        );
+    }
+    for text in ["\"left right\"", "leftright", "endobj", "\"examined left\""] {
+        assert!(found(&d, &format!("content:{text}")).is_empty(), "{text}");
+    }
+    let _ = fs::remove_dir_all(&r);
+}
