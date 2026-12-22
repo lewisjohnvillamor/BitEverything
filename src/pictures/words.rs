@@ -37,6 +37,10 @@ const HEAD: usize = 12;
 const FIXED: usize = 37;
 const MOST_PAYLOAD: usize = 128 << 10;
 
+// How much has to be of no use before a full file is written anew for it. For
+// less, one near its limit would be written over and over.
+const LEAST_WASTE: u64 = 1 << 20;
+
 // The most earlier frames blanked one by one when opening. A crash leaves one
 // or two. Of a file with more it is quicker to write a new one.
 const MOST_LEFT: usize = 1000;
@@ -463,12 +467,17 @@ impl Words {
         if bytes.len() > HEAD + MOST_PAYLOAD {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let full = |h: &Held| h.end + bytes.len() as u64 > MOST;
-        let blank = {
+        let size = bytes.len() as u64;
+        let full = |h: &Held| h.end + size > MOST;
+        // When a folder was taken off the list, for however little that gives:
+        // to be told to do so and then see nothing go on would be a riddle.
+        // That happens once, as `due` ends with it.
+        let room = {
             let held = self.read();
-            full(&held) && held.waste >= MOST / 16
+            let fits = held.end - held.waste + size <= MOST;
+            full(&held) && fits && (held.due || held.waste >= LEAST_WASTE)
         };
-        if blank {
+        if room {
             self.rewrite()?;
         }
         let end = {
@@ -1260,6 +1269,46 @@ mod tests {
         words.change().end = end;
         add(&words, "/p/b.png", "more");
         assert_eq!(fs::metadata(temp.file()).unwrap().len(), words.bytes());
+    }
+
+    #[test]
+    fn a_full_file_makes_room_for_what_was_removed() {
+        let temp = Temp::new("words-room");
+        let words = Words::open(&temp.file()).unwrap();
+        let long = "word ".repeat(2000);
+        for folder in ["one", "two", "three"] {
+            add(&words, &format!("/{folder}/a.png"), &long);
+        }
+        let near = MOST - 40;
+        let fill = || words.change().end = near;
+        let taken = |path: &str| {
+            let some = Found::Words("some");
+            words.add(path.as_ref(), 10, 20, None, some).unwrap()
+        };
+        fill();
+        assert!(!taken("/one/b.png") && words.bytes() == near);
+        // One picture gone is no reason to write it all anew.
+        let key = Key::new("/three/a.png".as_ref(), 10, 20);
+        words.remove(&[key]).unwrap();
+        assert!(!taken("/one/b.png") && words.bytes() == near);
+        // A folder off the list is, however small, and before the next save.
+        words.remove_outside(&["/one".into()]).unwrap();
+        assert!(taken("/one/b.png") && words.bytes() < near);
+        assert_eq!(text(&words, "/one/a.png").unwrap(), long);
+        // Once. Full again, it stays as it is.
+        fill();
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        // Nor for a folder that had no words, or too few to help.
+        words.remove_outside(&["/one".into()]).unwrap();
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        words.change().due = true;
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        words.change().due = false;
+        // As after the app was started again, which forgets what was due.
+        words.change().waste = LEAST_WASTE - 1;
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        words.change().waste = LEAST_WASTE;
+        assert!(taken("/one/c.png") && words.bytes() < near);
     }
 
     #[test]

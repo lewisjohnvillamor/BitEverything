@@ -25,6 +25,10 @@ pub enum Change {
     /// Something at this path changed. The flag is set when a name appeared
     /// or moved, rather than a file's contents changing.
     At(PathBuf, bool),
+    /// Something was mounted at this path or unmounted from it. Told before
+    /// what the unmounting does to the folders that were there.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Mount(PathBuf),
     /// Reports were dropped, so anything may have changed.
     Lost,
 }
@@ -236,6 +240,18 @@ mod system {
             .collect()
     }
 
+    // Pass on where something was mounted or unmounted since the last look.
+    // Such a folder now lists another filesystem.
+    fn compare(mounts: &mut Option<(File, HashSet<PathBuf>)>, each: &mut impl FnMut(Change)) {
+        if let Some((table, before)) = mounts {
+            let now = mounted(table);
+            for point in now.symmetric_difference(before) {
+                each(Change::Mount(point.clone()));
+            }
+            *before = now;
+        }
+    }
+
     impl Watcher {
         pub fn new() -> Option<Self> {
             // The call takes no pointers. A descriptor it returns is ours alone.
@@ -342,16 +358,9 @@ mod system {
             // Two descriptor entries, a negative one ignored, for the stated
             // number of milliseconds.
             unsafe { poll(ready.as_mut_ptr(), 2, timeout.as_millis() as c_int) };
-            // A folder something was mounted on or unmounted from now lists
-            // another filesystem. A mount sends no other report.
-            if ready[1].returned != 0
-                && let Some((table, before)) = &mut self.mounts
-            {
-                let now = mounted(table);
-                for point in now.symmetric_difference(before) {
-                    each(Change::At(point.clone(), true));
-                }
-                *before = now;
+            // A mount sends no other report.
+            if ready[1].returned != 0 {
+                compare(&mut self.mounts, &mut each);
             }
             let mut all = self.paths.lock().unwrap();
             let mut buffer = [0_u8; 1 << 16];
@@ -362,6 +371,7 @@ mod system {
                 && len > 0
             {
                 let mut rest = &buffer[..len];
+                let mut compared = false;
                 // Each report is a watch, what happened, a cookie and the
                 // length of the padded name that follows.
                 while let Some((head, tail)) = rest.split_first_chunk::<16>() {
@@ -372,6 +382,12 @@ mod system {
                     };
                     rest = tail;
                     seen += 1;
+                    // It may have come after the wait above. The table shows
+                    // it by now.
+                    if mask & UNMOUNT != 0 && !compared {
+                        compare(&mut self.mounts, &mut each);
+                        compared = true;
+                    }
                     if mask & OVERFLOW != 0 {
                         each(Change::Lost);
                     } else if mask & IGNORED != 0 {

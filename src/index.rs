@@ -610,6 +610,10 @@ fn is_folder(path: &Path) -> bool {
     }
 }
 
+fn is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut list| list.next().is_none())
+}
+
 // The folders the app keeps its own settings and index in. Their files
 // change as the app runs, so indexing them would only feed it its own
 // writes.
@@ -1287,6 +1291,12 @@ impl Shard<'_> {
     // A location has gone away, as a drive does when unplugged. Set what
     // was known of it aside, so that its return costs a check, not a scan.
     fn retire(&mut self, root: &Path) {
+        // The empty folder a drive leaves behind can go too. What was on the
+        // drive is still what to keep.
+        let empty = |d: Arc<Directory>| d.entries.is_empty();
+        if self.dormant.contains(root) && self.tree.dirs.get(root).is_some_and(empty) {
+            return;
+        }
         let copy = self.tree.dirs.copy_off(root);
         self.dormant.remove(root, |_, _| {});
         self.dormant.join(copy);
@@ -1478,6 +1488,23 @@ impl Shard<'_> {
     fn list(&mut self, path: PathBuf) {
         let id = self.tree.dirs.id(&path).unwrap_or(0);
         self.pending.push(id, path);
+    }
+
+    // Something was mounted at `path` or unmounted from it. Unlike a folder
+    // someone empties, a location that is an empty folder after that has gone
+    // away, and one that is as it was set aside is back.
+    fn mounted(&mut self, path: PathBuf, batch: &mut Batch) {
+        if self.roots.contains(&path)
+            && let Some(now) = system::stamp(&path).map(|s| s.id)
+            && self.tree.dirs.id(&path).is_some_and(|held| held != now)
+        {
+            if is_empty(&path) {
+                self.retire(&path);
+            } else if self.dormant.id(&path) == Some(now) {
+                return self.look();
+            }
+        }
+        self.note(path, true, batch);
     }
 
     fn note(&mut self, path: PathBuf, structural: bool, batch: &mut Batch) {
@@ -1712,10 +1739,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 .iter()
                 .rev()
                 .find_map(|run| run.find_path(root).map(|o| run.id_at(o)));
-            let empty = || fs::read_dir(root).is_ok_and(|mut list| list.next().is_none());
             match (system::stamp(root), was) {
                 (None, _) => true,
-                (Some(now), Some(was)) => now.id != was && empty(),
+                (Some(now), Some(was)) => now.id != was && is_empty(root),
                 _ => false,
             }
         })
@@ -1923,6 +1949,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         for change in heard {
             match change {
                 watch::Change::At(path, named) => s.note(path, named, &mut batch),
+                watch::Change::Mount(path) => s.mounted(path, &mut batch),
                 watch::Change::Lost => batch.rebuild = true,
             }
         }
