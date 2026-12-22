@@ -496,7 +496,13 @@ pub fn usage() -> Option<(u64, std::time::Duration)> {
 
 #[cfg(target_os = "linux")]
 fn memory() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    memory_of("self")
+}
+
+/// The same for the process of that number.
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_of(process: &str) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).ok()?;
     let line = status.lines().find(|l| l.starts_with("RssAnon:"))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb * 1024)
@@ -577,24 +583,25 @@ fn cpu_time() -> Option<std::time::Duration> {
 
 #[cfg(windows)]
 fn cpu_time() -> Option<std::time::Duration> {
-    use windows_sys::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetCurrentProcess, GetProcessTimes},
-    };
+    // SAFETY: a stand-in for this process, always there.
+    unsafe { cpu_time_of(windows_sys::Win32::System::Threading::GetCurrentProcess()) }
+}
+
+/// The same for another process.
+///
+/// # Safety
+/// The handle has to be one of a process.
+#[cfg(windows)]
+pub(crate) unsafe fn cpu_time_of(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<std::time::Duration> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
     let zero = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     };
     let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
-    let ok = unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut made,
-            &mut ended,
-            &mut kernel,
-            &mut user,
-        )
-    };
+    let ok = unsafe { GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user) };
     if ok == 0 {
         return None;
     }

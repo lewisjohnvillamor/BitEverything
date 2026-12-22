@@ -18,6 +18,7 @@ mod system;
 
 use std::{
     fs::File,
+    io::Cursor,
     path::Path,
     time::{Duration, Instant},
 };
@@ -31,7 +32,7 @@ pub const ENDINGS: &[&str] = &[
 
 // The largest file and picture read. A phone's 48 megapixels fit, and a
 // picture unpacked in full takes four bytes a pixel.
-const MOST_BYTES: u64 = 40 << 20;
+pub const MOST_BYTES: u64 = 40 << 20;
 const MOST_PIXELS: u64 = 50_000_000;
 // Larger ones are made smaller for the engine, to about what a phone or a
 // scan of a page at 300 dots an inch has.
@@ -40,9 +41,9 @@ const ENGINE_PIXELS: u64 = 12_000_000;
 // A side shorter than this holds no words, only an icon or a line.
 const LEAST_SIDE: u32 = 16;
 // The longest one picture may take.
-const LONGEST: Duration = Duration::from_secs(30);
+pub(crate) const LONGEST: Duration = Duration::from_secs(30);
 // The most text kept from one picture.
-const MOST_TEXT: usize = 64 << 10;
+pub(crate) const MOST_TEXT: usize = 64 << 10;
 
 /// Why a picture gave no text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,10 @@ pub enum Refused {
     Late,
     /// The caller asked to stop.
     Stopped,
+    /// What was reading it ended all by itself, or answered nonsense.
+    Crashed,
+    /// The computer has no language to read pictures in.
+    NoLanguage,
     /// Text recognition is missing or not working on this computer, so no
     /// picture can be read for now.
     Engine(&'static str),
@@ -64,6 +69,8 @@ impl std::fmt::Display for Refused {
             Self::Picture(why) | Self::Engine(why) => why,
             Self::Late => "Reading the picture took too long.",
             Self::Stopped => "Stopped.",
+            Self::Crashed => "The text recognition ended without an answer.",
+            Self::NoLanguage => "No language is installed that pictures can be read in.",
         })
     }
 }
@@ -91,18 +98,37 @@ impl Reader {
         path: &Path,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<String, Refused> {
-        let mut file = open(path)?;
-        let picture = header::read(&mut file)?;
-        if picture.width.min(picture.height) < LEAST_SIDE {
+        self.read_bytes(bytes(open(path)?)?, stop)
+    }
+
+    /// The same for a picture already in memory.
+    pub fn read_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<String, Refused> {
+        let Some(picture) = look(&bytes)? else {
             return Ok(String::new());
-        }
+        };
         let until = Until {
             end: Instant::now() + LONGEST,
             stop,
         };
         until.check()?;
-        self.0.read(file, picture, &until).map(|text| tidy(&text))
+        self.0.read(bytes, picture, &until).map(|text| tidy(&text))
     }
+}
+
+/// What the header says of a picture, or nothing where it is too small to hold
+/// words. Refuses what no engine is to be given.
+fn look(bytes: &[u8]) -> Result<Option<header::Picture>, Refused> {
+    let picture = header::read(&mut Cursor::new(bytes))?;
+    Ok((picture.width.min(picture.height) >= LEAST_SIDE).then_some(picture))
+}
+
+/// Whether the picture could hold words, from its header alone.
+pub(crate) fn worth_reading(bytes: &[u8]) -> Result<bool, Refused> {
+    look(bytes).map(|p| p.is_some())
 }
 
 /// When to give a picture up.
@@ -113,7 +139,7 @@ struct Until<'a> {
 
 impl Until<'_> {
     // How often a wait looks up to ask whether to go on.
-    const STEP: Duration = Duration::from_millis(100);
+    const STEP: Duration = Duration::from_millis(50);
 
     fn check(&self) -> Result<(), Refused> {
         if (self.stop)() {
@@ -128,7 +154,8 @@ impl Until<'_> {
 
 const UNREADABLE: Refused = Refused::Picture("The file could not be opened.");
 
-fn open(path: &Path) -> Result<File, Refused> {
+/// Opens a regular file, never a link, and none that is only online.
+pub(crate) fn open(path: &Path) -> Result<File, Refused> {
     let before = std::fs::symlink_metadata(path).map_err(|_| UNREADABLE)?;
     if !before.is_file() {
         return Err(Refused::Picture("Not a file."));
@@ -154,6 +181,9 @@ fn open(path: &Path) -> Result<File, Refused> {
     if !now.is_file() {
         return Err(Refused::Picture("Not a file."));
     }
+    if crate::content::online_only(&now) {
+        return Err(Refused::Picture("The file is not on this computer."));
+    }
     if now.len() > MOST_BYTES {
         return Err(Refused::Picture("The file is too large."));
     }
@@ -161,11 +191,9 @@ fn open(path: &Path) -> Result<File, Refused> {
 }
 
 /// The whole file, which may have grown since it was measured.
-#[cfg(any(windows, target_os = "macos"))]
-fn bytes(mut file: File) -> Result<Vec<u8>, Refused> {
-    use std::io::{Read, Seek};
+fn bytes(file: File) -> Result<Vec<u8>, Refused> {
+    use std::io::Read;
     let mut held = vec![];
-    file.rewind().map_err(|_| UNREADABLE)?;
     file.take(MOST_BYTES + 1)
         .read_to_end(&mut held)
         .map_err(|_| UNREADABLE)?;
@@ -218,7 +246,7 @@ fn choose(preferred: &[String], there: &[&str]) -> Vec<usize> {
 /// Text as it is kept: no blank lines, runs of spaces or control characters.
 /// The engines set Chinese and Japanese characters apart with spaces, which
 /// nobody types in a search, so those go too.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     // Hangul is left out, as Korean has spaces of its own.
     fn joined(c: char) -> bool {
         matches!(c, '\u{3001}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'

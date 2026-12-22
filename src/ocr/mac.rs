@@ -10,7 +10,6 @@ use objc2::{
 };
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
-    fs::File,
     ptr::null_mut,
     sync::mpsc::{RecvTimeoutError, channel},
 };
@@ -261,8 +260,12 @@ impl Reader {
         self.languages.clone()
     }
 
-    pub fn read(&mut self, file: File, picture: Picture, until: &Until) -> Result<String, Refused> {
-        let bytes = super::bytes(file)?;
+    pub fn read(
+        &mut self,
+        bytes: Vec<u8>,
+        picture: Picture,
+        until: &Until,
+    ) -> Result<String, Refused> {
         // Everything the system makes on the way goes with the pool, so one
         // picture leaves nothing behind for the next.
         autoreleasepool(|_| {

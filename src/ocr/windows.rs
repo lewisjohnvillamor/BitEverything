@@ -4,7 +4,6 @@
 use super::{Refused, Until, header::Picture};
 use std::{
     ffi::c_void,
-    fs::File,
     mem::{MaybeUninit, transmute_copy},
     ptr::{NonNull, null_mut},
     sync::{
@@ -106,8 +105,6 @@ const NO_CODEC: HRESULT = 0x8898_2f50_u32 as i32;
 
 const MISSING: Refused =
     Refused::Engine("Reading pictures needs the text recognition of Windows, which is missing.");
-const NO_LANGUAGE: Refused =
-    Refused::Engine("Windows has no language installed that it can read in pictures.");
 const STUCK: Refused = Refused::Engine("The text recognition of Windows stopped answering.");
 const UNDECODED: Refused = Refused::Picture("The picture is damaged.");
 const UNREAD: Refused = Refused::Picture("The words in the picture could not be read.");
@@ -495,7 +492,7 @@ impl Reader {
                     let language = there.get(english.unwrap_or(0)).ok_or(why)?;
                     statics.object_from(at::CREATE_FROM_LANGUAGE, language)
                 })
-                .map_err(|_| NO_LANGUAGE)?;
+                .map_err(|_| Refused::NoLanguage)?;
             let side = statics.number(at::MAX_IMAGE_DIMENSION).unwrap_or(0);
             Ok(Self {
                 engine,
@@ -511,11 +508,11 @@ impl Reader {
         self.languages.clone()
     }
 
-    pub fn read(&mut self, file: File, _: Picture, until: &Until) -> Result<String, Refused> {
+    pub fn read(&mut self, bytes: Vec<u8>, _: Picture, until: &Until) -> Result<String, Refused> {
         if self.apartment.is_stuck() {
             return Err(STUCK);
         }
-        let stream = stream(super::bytes(file)?).map_err(|_| super::UNREADABLE)?;
+        let stream = stream(bytes).map_err(|_| super::UNREADABLE)?;
         let bitmap = self.decode(&stream, until)?;
         self.recognize(&bitmap, until).map_err(|why| why.or(UNREAD))
     }

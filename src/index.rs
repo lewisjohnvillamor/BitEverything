@@ -619,7 +619,7 @@ fn own_folders() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn modified(meta: &fs::Metadata) -> i64 {
+pub(crate) fn modified(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())

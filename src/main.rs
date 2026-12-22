@@ -1363,6 +1363,15 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    // Started by the app itself, as the program that reads pictures for it.
+    // Before everything else, as that one has no window, settings or index.
+    #[cfg(any(windows, target_os = "macos"))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == biteverything::pictures::ASK)
+    {
+        biteverything::pictures::serve();
+    }
     trace(|| "window: program began".into());
     #[cfg(windows)]
     if tray::activate_existing() {

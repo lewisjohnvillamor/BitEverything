@@ -5,8 +5,7 @@ use super::{
 };
 use std::{
     ffi::OsStr,
-    fs::File,
-    io::{self, Read, Seek},
+    io::{self, Read, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -16,7 +15,6 @@ use std::{
 
 const MISSING: Refused =
     Refused::Engine("Reading pictures needs the tesseract command, which is not installed.");
-const NO_LANGUAGE: Refused = Refused::Engine("The tesseract command has no language to read with.");
 const FAILED: Refused = Refused::Picture("The words in the picture could not be read.");
 
 pub struct Reader {
@@ -52,7 +50,7 @@ impl Reader {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
             .unwrap_or_default();
-        let chosen = choose(&locale, &languages).ok_or(NO_LANGUAGE)?;
+        let chosen = choose(&locale, &languages).ok_or(Refused::NoLanguage)?;
         Ok(Self {
             command,
             languages,
@@ -69,7 +67,7 @@ impl Reader {
     /// the command could take for an option, an address or a list of files.
     pub fn read(
         &mut self,
-        mut file: File,
+        bytes: Vec<u8>,
         picture: Picture,
         until: &Until,
     ) -> Result<String, Refused> {
@@ -78,7 +76,6 @@ impl Reader {
                 "The tesseract command cannot read this kind of picture.",
             ));
         }
-        file.rewind().map_err(|_| super::UNREADABLE)?;
         // As words wherever they are: looking for the paragraphs of a page, as
         // it otherwise does, loses the prices of a receipt. It does not heed
         // which way up the camera was, so then it has to find out, which takes
@@ -89,7 +86,7 @@ impl Reader {
             "11"
         };
         let args = ["stdin", "stdout", "-l", &self.chosen, "--psm", layout];
-        run(&self.command, &args, Some(file), until)
+        run(&self.command, &args, Some(&bytes), until)
     }
 }
 
@@ -164,7 +161,7 @@ unsafe extern "C" {
 fn run(
     command: &Path,
     args: &[&str],
-    input: Option<File>,
+    input: Option<&[u8]>,
     until: &Until,
 ) -> Result<String, Refused> {
     // At most this much is read of it, a little over what is kept.
@@ -177,7 +174,7 @@ fn run(
         .process_group(0)
         // One picture on one processor, which is also the quicker way.
         .env("OMP_THREAD_LIMIT", "1")
-        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+        .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Only plain system calls are made between the fork and the start.
@@ -191,9 +188,15 @@ fn run(
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => MISSING,
         _ => Refused::Engine("The tesseract command could not be started."),
     })?;
-    let output = child.stdout.take();
+    let (into, output) = (child.stdin.take(), child.stdout.take());
     let (tx, rx) = channel();
     let ended = std::thread::scope(|scope| {
+        if let (Some(mut into), Some(bytes)) = (into, input) {
+            // Ends at the latest with the command, which may not take it all.
+            scope.spawn(move || {
+                let _ = into.write_all(bytes);
+            });
+        }
         scope.spawn(move || {
             let mut held = vec![];
             if let Some(output) = output {
@@ -201,7 +204,7 @@ fn run(
             }
             let _ = tx.send(held);
         });
-        let ended = loop {
+        let mut ended = loop {
             match rx.recv_timeout(Until::STEP) {
                 Ok(held) => break Ok(held),
                 Err(RecvTimeoutError::Disconnected) => break Err(FAILED),
@@ -217,6 +220,8 @@ fn run(
         while ended.is_ok() && Instant::now() < soon {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return ended,
+                // A picture it cannot read ends it in order, a crash does not.
+                Ok(Some(status)) if status.code().is_none() => ended = Err(Refused::Crashed),
                 Ok(None) => std::thread::sleep(Duration::from_millis(2)),
                 _ => break,
             }
@@ -238,6 +243,12 @@ fn limits() {
         // The two numbers are the limit and the most it may be raised to.
         fn setrlimit(what: i32, limit: *const [std::ffi::c_ulong; 2]) -> i32;
     }
+    #[cfg(target_os = "linux")]
+    unsafe extern "C" {
+        fn prctl(what: i32, ...) -> i32;
+    }
+    #[cfg(target_os = "linux")]
+    const PR_SET_PDEATHSIG: i32 = 1;
     const RLIMIT_CPU: i32 = 0;
     const RLIMIT_CORE: i32 = 4;
     #[cfg(target_os = "linux")]
@@ -245,6 +256,9 @@ fn limits() {
     let seconds = super::LONGEST.as_secs() as std::ffi::c_ulong;
     // SAFETY: plain system calls, with a limit that lives through the call.
     unsafe {
+        // Ends with the thread that waits for it, and so with the app.
+        #[cfg(target_os = "linux")]
+        prctl(PR_SET_PDEATHSIG, SIGKILL as std::ffi::c_ulong);
         nice(19);
         setrlimit(RLIMIT_CPU, &[seconds; 2]);
         setrlimit(RLIMIT_CORE, &[0; 2]);
@@ -308,10 +322,25 @@ mod tests {
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 
         // One that never stops printing, and one that fails.
-        for script in ["exec yes word", "echo word; exit 1"] {
+        for (script, why) in [
+            ("exec yes word", Refused::Crashed),
+            ("echo word; exit 1", FAILED),
+        ] {
             let file = stand_in("flood", script);
-            assert_eq!(run(&file, &[], None, &until(20_000)), Err(FAILED));
+            assert_eq!(run(&file, &[], None, &until(20_000)), Err(why));
             std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         }
+
+        // One that leaves most of the picture where it is, and one that
+        // crashes, which is not taken for a picture it cannot read.
+        let picture = vec![0; 4 << 20];
+        let file = stand_in("some", "echo word");
+        let read = run(&file, &[], Some(&picture), &until(20_000));
+        assert_eq!(read, Ok("word\n".into()));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let file = stand_in("crash", "kill -SEGV $$");
+        let read = run(&file, &[], Some(&picture), &until(20_000));
+        assert_eq!(read, Err(Refused::Crashed));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

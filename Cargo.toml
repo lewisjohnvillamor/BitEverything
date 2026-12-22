@@ -17,6 +17,11 @@ name = "biteverything"
 path = "src/main.rs"
 required-features = ["desktop"]
 
+# Starts itself again as the helper that reads pictures, so it has its own main.
+[[test]]
+name = "pictures"
+harness = false
+
 [dependencies]
 eframe = { optional = true, version = "0.32.3", default-features = false, features = ["accesskit", "glow", "x11", "wayland"] }
 memchr = "2.7"
@@ -37,7 +42,7 @@ eframe = { optional = true, version = "0.32.3", default-features = false, featur
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { optional = true, version = "0.6" }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 # To make a file that is only online, as OneDrive does, and see it left alone.
 [target.'cfg(windows)'.dev-dependencies]

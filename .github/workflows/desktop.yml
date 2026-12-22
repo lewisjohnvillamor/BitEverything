@@ -32,7 +32,7 @@ jobs:
         os: [windows-latest, windows-11-arm, macos-15-intel, macos-15]
     name: Words in pictures / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -53,6 +53,39 @@ jobs:
         run: cargo test --locked --no-default-features --lib --test ocr --no-fail-fast -- --nocapture ocr words picture
         env:
           BIT_EXPECT_OCR: 1
+      # Helpers that crash, hang and answer nonsense, and then the real one in
+      # the test's own program.
+      - name: Test the helper that reads pictures
+        if: always()
+        run: cargo test --locked --no-default-features --test pictures
+        env:
+          BIT_EXPECT_OCR: 1
+      # The same with the app as people get it: with no console on Windows, in
+      # its bundle on a Mac and as closed in as notarized apps are. With a
+      # damaged picture in the middle, and the helper killed once.
+      - name: Test the helper of the app itself
+        if: always()
+        run: |
+          cargo build --locked --release
+          if [ "$RUNNER_OS" = macOS ]; then
+            bash packaging/mac.sh
+            codesign --force --options runtime --sign - target/BitEverything.app
+            app=target/BitEverything.app/Contents/MacOS/BitEverything
+          else
+            app=target/release/biteverything.exe
+          fi
+          BIT_HELPER="$PWD/$app" cargo test --locked --no-default-features --test pictures -- real
+        env:
+          BIT_EXPECT_OCR: 1
+      - name: Test the helper from inside the Store package
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          Copy-Item target/release/biteverything.exe target/BitEverything.exe
+          Copy-Item target/release/bite.exe target/bite.exe
+          $built = cargo test --locked --no-default-features --test pictures --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'pictures' }
+          ./packaging/msix.ps1 -Test -Pictures $built.executable
       - name: Read made-up screenshots and receipts
         if: always()
         run: |
