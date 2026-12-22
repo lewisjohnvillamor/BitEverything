@@ -408,7 +408,10 @@ fn away(snapshot: &Snapshot, parent: &Path) -> bool {
         let is_one = !drive.as_os_str().is_empty();
         is_one.then(|| empty(&Path::new(place).join(drive)))
     };
+    // Set aside as far as it was read: a drive may go while it is still listed.
+    let aside = |p: &Path| empty(p) && snapshot.parked.iter().any(|v| v.find(p).is_some());
     snapshot.parked.iter().any(|v| v.find(parent).is_some())
+        || parent.ancestors().any(aside)
         || !parent.ancestors().any(|p| snapshot.find(p).is_some())
         || cfg!(unix) && DRIVES.iter().find_map(unplugged) == Some(true)
 }
@@ -797,9 +800,14 @@ mod tests {
         ]);
         let gone = index(&[("/data/trip", &["a.png"]), ("/home/me/old", &["a.png"])]);
         snapshot.parked = gone.views;
+        // It went before all of it was listed, and an empty folder stays.
+        let half = index(&[("/srv/disk", &[])]);
+        snapshot.views.extend(half.views.iter().cloned());
+        snapshot.parked.extend(half.views);
         let away = |parent: &str| away(&snapshot, parent.as_ref());
         assert!(!away("/home/me/Pictures"));
         assert!(!away("/home/me/Pictures/deleted/too"));
+        assert!(away("/srv/disk/photos"));
         // Set aside by the index, or in no location it has now.
         assert!(away("/data/trip") && away("/home/me/old") && away("/elsewhere"));
         if cfg!(unix) {

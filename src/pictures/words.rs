@@ -40,6 +40,9 @@ const MOST_PAYLOAD: usize = 128 << 10;
 // How much has to be of no use before a full file is written anew for it. For
 // less, one near its limit would be written over and over.
 const LEAST_WASTE: u64 = 1 << 20;
+// The same for once after each start, as what was due is not kept: a small
+// folder may have been taken off the list just before the app was closed.
+const LEAST_AT_START: u64 = 1 << 16;
 
 // The most earlier frames blanked one by one when opening. A crash leaves one
 // or two. Of a file with more it is quicker to write a new one.
@@ -287,6 +290,7 @@ impl Held {
             held.left = vec![];
             held.unclean = true;
         }
+        held.due = held.end + MOST_PAYLOAD as u64 > MOST && held.waste >= LEAST_AT_START;
         Ok(held)
     }
 
@@ -475,7 +479,10 @@ impl Words {
         let room = {
             let held = self.read();
             let fits = held.end - held.waste + size <= MOST;
-            full(&held) && fits && (held.due || held.waste >= LEAST_WASTE)
+            let worth = held.due || held.waste >= LEAST_WASTE;
+            // Not again for every picture where the disk has no room for it.
+            let may = held.waste + held.loose >= held.failed * 2;
+            full(&held) && fits && worth && may
         };
         if room {
             self.rewrite()?;
@@ -558,7 +565,9 @@ impl Words {
             },
         );
         if !keys.is_empty() {
-            self.change().due = true;
+            let mut held = self.change();
+            held.due = true;
+            held.failed = 0;
         }
         self.take_out(&keys)?;
         self.read().file()?.sync_data()
@@ -1308,7 +1317,50 @@ mod tests {
         words.change().waste = LEAST_WASTE - 1;
         assert!(!taken("/one/c.png") && words.bytes() == near);
         words.change().waste = LEAST_WASTE;
+        // Where writing it anew failed, not again for each picture.
+        words.change().failed = LEAST_WASTE;
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        // But again for the next folder.
+        words.remove_outside(&["/one".into()]).unwrap();
+        assert!(!taken("/one/c.png") && words.bytes() == near);
+        words.remove_outside(&["/none".into()]).unwrap();
         assert!(taken("/one/c.png") && words.bytes() < near);
+    }
+
+    #[test]
+    fn a_full_file_is_made_smaller_once_after_a_start() {
+        let temp = Temp::new("words-start");
+        let words = Words::open(&temp.file()).unwrap();
+        for n in 0..8 {
+            add(&words, &format!("/one/{n}.png"), &"word ".repeat(2000));
+        }
+        add(&words, "/two/a.png", "kept");
+        words.remove_outside(&["/two".into()]).unwrap();
+        // Closed before the next save, and as long as a full file.
+        words.close().unwrap();
+        let open = || {
+            let file = fs::OpenOptions::new().read(true).write(true).clone();
+            file.open(temp.file()).unwrap()
+        };
+        let due = || Held::load(open(), open()).unwrap().due;
+        assert!(!due());
+        // Blank frames up to near the end, as removal leaves them.
+        let size = HEAD + MOST_PAYLOAD;
+        let payload = vec![BLANK; MOST_PAYLOAD];
+        let mut frame = (MOST_PAYLOAD as u32).to_le_bytes().to_vec();
+        frame.extend(sum(&payload).to_le_bytes());
+        frame.extend(payload);
+        let file = open();
+        let mut at = file.metadata().unwrap().len();
+        while at + size as u64 <= MOST {
+            write_at(&file, &frame, at).unwrap();
+            at += size as u64;
+        }
+        assert!(due());
+        let words = Words::open(&temp.file()).unwrap();
+        words.sync().unwrap();
+        assert!(words.bytes() < 1000 && !words.read().due);
+        assert_eq!(text(&words, "/two/a.png").unwrap(), "kept");
     }
 
     #[test]

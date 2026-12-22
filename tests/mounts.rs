@@ -169,4 +169,5 @@ fn unmounted() {
         std::thread::sleep(every * 4);
         assert_eq!((words.known(a), words.known(b)), (Some(true), Some(true)));
     });
+    run("umount", &["--lazy", &text(&bound)]);
 }
