@@ -27,7 +27,7 @@ pub enum Stop {
     /// Damaged, locked with a password, or too much to be a real document.
     Unreadable,
     /// More work than any real document takes. Unlike damage in one part,
-    /// this ends all of it. Outside of here it is `Unreadable`.
+    /// this ends all of it.
     Spent,
 }
 
@@ -109,17 +109,13 @@ pub fn text(
     out: Out,
 ) -> Result<(), Stop> {
     let source = Source::new(file, len, cancel);
-    let result = match format {
+    match format {
         Format::Zip => zip::text(&source, scratch, out),
         Format::Pdf => pdf::text(&source, scratch, out),
         Format::Rtf => rtf::text(&source, out),
         Format::Ole => ole::text(&source, scratch, out),
         Format::Mail => mail::text(&source, out),
         Format::Html => xml::html(&source, out),
-    };
-    match result {
-        Err(Stop::Spent) => Err(Stop::Unreadable),
-        other => other,
     }
 }
 
@@ -144,8 +140,11 @@ pub struct Source<'a> {
 }
 
 // Longest work on one document, for one made to be slow in a way that
-// `spend` does not see. The largest real ones take a few seconds.
+// `spend` does not see, and how much longer for each MiB of it. The largest
+// real ones take a few seconds, and many times that on a slow computer or
+// beside other work.
 const LONGEST: Duration = Duration::from_secs(10);
+const LONGER: Duration = Duration::from_secs(1);
 
 impl<'a> Source<'a> {
     fn new(file: &'a File, len: u64, cancel: &'a dyn Fn() -> bool) -> Self {
@@ -186,8 +185,9 @@ impl<'a> Source<'a> {
             return Err(Stop::Enough);
         }
         self.spent.set(self.spent.get() + n as u64);
+        let longest = LONGEST + LONGER * (self.len >> 20) as u32;
         if self.spent.get() > ((64 << 20) + self.len * 64).min(1 << 30)
-            || self.begun.elapsed().saturating_sub(self.waited.get()) > LONGEST
+            || self.begun.elapsed().saturating_sub(self.waited.get()) > longest
         {
             return Err(Stop::Spent);
         }
@@ -248,6 +248,12 @@ mod tests {
         assert_eq!(source.spend(0), Err(Stop::Spent));
         source.waited.set(LONGEST);
         assert_eq!(source.spend(0), Ok(()));
+        // A large one may take longer.
+        source.waited.set(Duration::ZERO);
+        source.len = 50 << 20;
+        assert_eq!(source.spend(0), Ok(()));
+        source.begun -= LONGER * 50;
+        assert_eq!(source.spend(0), Err(Stop::Spent));
     }
 
     /// How reading `data` ends, and the text in it.

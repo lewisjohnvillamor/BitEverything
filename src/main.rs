@@ -460,7 +460,7 @@ impl App {
             self.results = result;
             self.loading = false;
             self.waiting = false;
-            if self.all {
+            if self.all && !self.results.partial {
                 self.pick_all();
             }
         }
@@ -653,7 +653,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 return;
             }
-            if self.many() {
+            if std::mem::take(&mut self.all) | self.many() {
                 self.selection.clear();
                 return;
             }

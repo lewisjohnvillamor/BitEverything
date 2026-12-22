@@ -16,12 +16,19 @@ impl App {
         // The count of the search before says nothing of this one.
         let stale = self.waiting && self.query.reads_contents();
         let cut = !self.waiting && !self.results.partial && self.results.cut_short();
+        // Each took more work than any should, so what is in the rest of it is
+        // not known.
+        let short = if stale { 0 } else { self.results.unfinished() };
         let (color, status) = if self.loading || s.scanning {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
         } else if self.results.partial || stale {
             (blue(), "Reading files…".into())
         } else if cut {
             (rgb(0xc77512), "Stopped early, not all read".into())
+        } else if short > 0 {
+            let documents = if short == 1 { "document" } else { "documents" };
+            let text = format!("{} {documents} not read to the end", number(short));
+            (rgb(0xc77512), text)
         } else if s.watch_failed {
             (
                 rgb(0xc77512),

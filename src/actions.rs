@@ -405,6 +405,7 @@ impl App {
         } else {
             self.selection.only(&self.results, i);
         }
+        self.all = false;
         self.row_focus = true;
         self.selected = i;
     }
@@ -468,20 +469,31 @@ impl App {
         } else {
             self.selection.only(&self.results, to);
         }
+        self.all = false;
         self.row_focus = true;
         self.selected = to;
     }
 
-    /// Pick every match. Those not loaded yet are asked for first.
+    /// Pick every match. Those not loaded yet are asked for first, once the
+    /// files are read where that goes on.
     pub(super) fn pick_all(&mut self) {
-        let most = self.results.total.min(ALL);
-        if !self.results.partial && self.results.hits.len() < most && !self.waiting {
-            self.query.limit = most;
-            self.all = true;
-            self.worker.submit(self.asking());
-            return;
+        let lacks = match self.waiting {
+            true => Lacks::Nothing,
+            false => lacks(&self.results),
+        };
+        self.all = lacks != Lacks::Nothing;
+        match lacks {
+            Lacks::Nothing => {}
+            Lacks::Page => {
+                self.query.limit = self.results.total.min(ALL);
+                self.worker.submit(self.asking());
+                return;
+            }
+            Lacks::Files => {
+                self.notify("All are selected once the files are read.");
+                return;
+            }
         }
-        self.all = false;
         self.selection.all(&self.results, ALL);
         if self.results.total > ALL {
             self.notify(format!(
@@ -615,6 +627,7 @@ impl App {
             ink(),
         );
         if clear {
+            self.all = false;
             self.selection.clear();
         }
         if let Some(does) = chosen {
@@ -1085,9 +1098,49 @@ pub(super) fn question(verb: &str, paths: &[PathBuf], to: &str) -> String {
     }
 }
 
+/// What picking every match has to wait for.
+#[derive(Debug, PartialEq)]
+enum Lacks {
+    // They are all there.
+    Nothing,
+    // A longer page, which can be asked for.
+    Page,
+    // Files are being read, and asking for more would begin that again.
+    Files,
+}
+
+fn lacks(results: &Results) -> Lacks {
+    match results.hits.len() < results.total.min(ALL) {
+        false => Lacks::Nothing,
+        true if results.partial => Lacks::Files,
+        true => Lacks::Page,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_are_picked_once_all_are_there() {
+        use biteverything::index::{Directory, Snapshot};
+        let mut dir = Directory::new(Arc::from(Path::new("/a")));
+        for i in 0..5 {
+            dir.push(&format!("{i}.txt"), false, 1, 1);
+        }
+        let query = Query {
+            limit: 3,
+            ..Query::default()
+        };
+        let index = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let mut some = query.search(index, || false).unwrap();
+        assert_eq!((some.hits.len(), some.total), (3, 5));
+        assert_eq!(lacks(&some), Lacks::Page);
+        some.partial = true;
+        assert_eq!(lacks(&some), Lacks::Files);
+        some.total = 3;
+        assert_eq!(lacks(&some), Lacks::Nothing);
+    }
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
         all.iter().map(PathBuf::from).collect()

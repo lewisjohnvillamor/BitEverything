@@ -542,13 +542,16 @@ impl Doc<'_> {
                 self.source.spend(head.len())?;
                 let holds = |what: &[u8]| memmem::find(head, what);
                 if holds(b"/ObjStm").is_some() {
-                    packs.push(number);
+                    if packs.len() < PLACES / 16 {
+                        packs.push(number);
+                    }
                 } else if holds(b"/Root").is_some() {
                     trailer = Some(from + at as u64 + 3);
                 } else if holds(b"/Catalog").is_some() {
                     root = Some(number);
                 } else if holds(b"/Page").is_some_and(|at| head.get(at + 5) != Some(&b's'))
                     && holds(b"/Contents").is_some()
+                    && self.loose.len() < PLACES
                 {
                     self.loose.push(number);
                 }
@@ -600,15 +603,31 @@ impl Doc<'_> {
         if next.is_empty() {
             next.extend(std::mem::take(&mut self.loose).into_iter().map(|n| (n, 0)));
         }
-        let mut done = HashSet::new();
-        let mut any = false;
+        // A bit for each place, as a file can name any number of objects that
+        // are not in it.
+        let mut done = vec![0_u64; self.places.len() / 64 + 1];
+        let (mut any, mut rebuilt) = (false, self.rebuilt);
         while let Some((number, given)) = next.pop() {
             next.truncate(PLACES);
+            source.spend(16)?;
+            let Ok(at) = self.places.binary_search_by_key(&number, |p| p.0) else {
+                continue;
+            };
             // One shown on many pages is read once.
-            if !done.insert(number) {
+            if done[at / 64] >> (at % 64) & 1 != 0 {
                 continue;
             }
-            let Some(object) = soft(self.object(number))? else {
+            done[at / 64] |= 1 << (at % 64);
+            let object = soft(self.object(number))?;
+            // The places are others now. That happens once.
+            if self.rebuilt != rebuilt {
+                rebuilt = true;
+                done = vec![0; self.places.len() / 64 + 1];
+                if let Ok(at) = self.places.binary_search_by_key(&number, |p| p.0) {
+                    done[at / 64] |= 1 << (at % 64);
+                }
+            }
+            let Some(object) = object else {
                 continue;
             };
             let dict = &object.value[..];

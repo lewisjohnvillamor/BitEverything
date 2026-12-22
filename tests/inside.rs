@@ -1,5 +1,6 @@
 //! Plain words looked for inside files and in the words read in pictures.
 use biteverything::{
+    folders::Folders,
     index::{Directory, Kind, Snapshot},
     pictures::words::{Found, Words},
     search::{Query, Results, Sort},
@@ -7,7 +8,7 @@ use biteverything::{
 };
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -713,4 +714,168 @@ fn a_longer_word_is_looked_for_where_the_shorter_one_was() {
     assert_eq!(paths(&next.unwrap()), paths(&alone));
     let changed = if cfg!(unix) { 22 } else { alone.total };
     assert_eq!(alone.total, changed);
+}
+
+// A search that stands while the disk changes opens what changed and nothing
+// else, and the names wait for none of it.
+#[test]
+fn a_standing_search_looks_again_only_at_what_changed() {
+    let t = Temp::new("standing");
+    let mut files = Files::new(&t.0);
+    for i in 0..40 {
+        let text = if i % 2 == 0 { "a budget" } else { "nothing" };
+        files.put(&format!("a/f{i}.txt"), text);
+        files.put(&format!("b/g{i}.txt"), text);
+    }
+    let q = inside("budget");
+    let first = run(&q, &files.index());
+    assert_eq!((first.total, first.owes(&q)), (40, false));
+    // Behind the back of the index, which shows whether a file is opened.
+    for (path, ..) in &files.all {
+        fs::write(path, "changed").unwrap();
+    }
+    files.put("a/budget new.txt", "x");
+    files.put("a/new.txt", "the budget");
+    files.put("a/f1.txt", "now a budget");
+    files.put("a/f2.txt", "no more");
+    let last = |path: &str| files.all.iter().rposition(|f| f.0.ends_with(path));
+    let all = files.all.iter().enumerate();
+    let all = all.filter(|(i, f)| last(f.0.to_str().unwrap()) == Some(*i));
+    let files = Files {
+        root: t.0.clone(),
+        all: all.map(|(_, f)| f.clone()).collect(),
+    };
+    let data = files.index();
+    // The names, and what was found before, are there at once.
+    let held = q.keep_up(&q, &first.basis(), data.clone(), false, || false);
+    let held = held.unwrap();
+    assert_eq!(rows(&held)[0], "budget new.txt");
+    assert_eq!((held.total, held.found_inside()), (41, 40));
+    assert!(held.owes(&q));
+    // Then what is in the files that changed.
+    let next = q.keep_up(&q, &held.basis(), data.clone(), true, || false);
+    let next = next.unwrap();
+    let mut late = rows(&next).split_off(1);
+    late.sort();
+    let mut want: Vec<_> = (0..40)
+        .filter(|i| i % 2 == 0)
+        .flat_map(|i| [format!("f{i}.txt*"), format!("g{i}.txt*")])
+        .filter(|n| n != "f2.txt*")
+        .chain(["f1.txt*".into(), "new.txt*".into()])
+        .collect();
+    want.sort();
+    assert_eq!(late, want);
+    assert!(!next.owes(&q) && !next.partial);
+    // A file that is gone, with the search kept as it was.
+    let fewer = Files {
+        root: t.0.clone(),
+        all: files.all[4..].to_vec(),
+    };
+    let r = q.keep_up(&q, &next.basis(), fewer.index(), false, || false);
+    let r = r.unwrap();
+    assert_eq!((r.total, r.owes(&q)), (next.total - 3, false));
+    // Given up at once.
+    let none = q.keep_up(&q, &held.basis(), data, true, || true);
+    assert!(none.is_none());
+}
+
+#[test]
+fn a_search_kept_up_finds_what_a_new_one_does() {
+    const TEXTS: &[&str] = &["a budget", "nothing", "budgets of tax", "tax", ""];
+    let t = Temp::new("kept");
+    let mut r = Rng(0x1234_5678_9abc_def1);
+    let (mut folders, mut held) = (Folders::default(), BTreeMap::<PathBuf, (u64, i64)>::new());
+    let kept = words(&t.0, &[]);
+    let places = ["", "one", "one/two", "three", "node_modules", "four"].map(|p| t.0.join(p));
+    let list = |held: &BTreeMap<PathBuf, (u64, i64)>, folder: &Path| {
+        let mut dir = Directory::new(Arc::from(folder));
+        for (path, (size, time)) in held.range(folder.to_owned()..) {
+            if path.parent() == Some(folder) {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                dir.push(name, false, *size, *time);
+            }
+        }
+        Arc::new(dir)
+    };
+    for p in &places {
+        fs::create_dir_all(p).unwrap();
+        folders.insert(list(&held, p));
+    }
+    let ask = |i: usize| Query {
+        words: Some(kept.clone()),
+        inside: i != 1,
+        pictures: i > 0,
+        limit: if i == 3 { 5 } else { 2000 },
+        sort: if i == 2 { Sort::Name } else { Sort::Best },
+        ..inside(if i == 4 { "budget -note" } else { "budget" })
+    };
+    let mut last: Vec<Option<Results>> = (0..5).map(|_| None).collect();
+    let mut found = 0;
+    for step in 0..400 {
+        for _ in 0..1 + r.below(4) {
+            let place = &places[r.below(places.len())];
+            let ending = r.one(&["txt", "md", "bin", "png"]);
+            let name = format!("{} {}.{ending}", r.one(&["note", "budget"]), r.below(12));
+            let path = place.join(name);
+            // Later than any before it.
+            let time = step as i64 * 10 + 1;
+            if r.below(4) == 0 {
+                let _ = fs::remove_file(&path);
+                held.remove(&path);
+            } else {
+                let text = r.one(TEXTS);
+                fs::write(&path, text).unwrap();
+                let entry = (text.len() as u64, time);
+                held.insert(path.clone(), entry);
+                if ending == "png" && r.below(3) > 0 {
+                    let shown = Found::Words(r.one(TEXTS));
+                    kept.add(&path, entry.0, entry.1, None, shown).unwrap();
+                }
+            }
+            folders.insert(list(&held, place));
+        }
+        match r.below(12) {
+            0..4 => folders.flush(),
+            4 => folders.compact(),
+            _ => {}
+        }
+        let data = Arc::new(Snapshot::of_view(folders.view()));
+        for (i, last) in last.iter_mut().enumerate() {
+            if r.below(3) == 0 {
+                continue;
+            }
+            let q = ask(i);
+            let fresh = run(&q, &data);
+            let Some(before) = last.take() else {
+                *last = Some(fresh.basis());
+                continue;
+            };
+            assert!(q.keeps_up(&q, &before));
+            let names = Query {
+                inside: false,
+                pictures: false,
+                ..q.clone()
+            };
+            let names = run(&names, &data);
+            let keep = |before: &Results, read| {
+                q.keep_up(&q, before, data.clone(), read, || false).unwrap()
+            };
+            let mut now = keep(&before, r.below(2) == 0);
+            for _ in 0..3 {
+                let n = names.hits.len();
+                assert_eq!(paths(&now)[..n], paths(&names)[..n], "{step} {i}");
+                if !now.owes(&q) {
+                    break;
+                }
+                now = keep(&now.basis(), true);
+            }
+            assert!(!now.owes(&q), "{step} {i}");
+            assert_eq!(paths(&now), paths(&fresh), "{step} {i}");
+            assert_eq!((now.total, now.partial), (fresh.total, false));
+            assert_eq!(now.found_inside(), fresh.found_inside());
+            found += now.found_inside();
+            *last = Some(now.basis());
+        }
+    }
+    assert!(found > 5000, "{found}");
 }

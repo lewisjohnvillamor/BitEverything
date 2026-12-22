@@ -860,6 +860,8 @@ pub struct Results {
     // After reading inside files: when that began, the files of which it is
     // not known what they hold, and the `revision` of the words in pictures.
     read: Option<(SystemTime, Vec<Hit>, u64)>,
+    // How many documents were given up before their end.
+    short: usize,
     // How many of `total` were found only inside files.
     deep: usize,
     // All of those, and what else is known of files, once that is done.
@@ -884,6 +886,7 @@ impl Results {
             problem: self.problem.clone(),
             totals: self.totals.clone(),
             read: self.read.clone(),
+            short: self.short,
             inside: self.inside.clone(),
             ..Results::default()
         }
@@ -901,6 +904,22 @@ impl Results {
     /// in: there were too many, or it took too long.
     pub fn cut_short(&self) -> bool {
         self.inside.as_ref().is_some_and(|i| i.cut)
+    }
+    /// How many documents were not read to their end because they take more
+    /// work than any should. What is looked for may be in the rest of them.
+    pub fn unfinished(&self) -> usize {
+        self.short
+    }
+    /// Whether files or pictures are still to be looked into for this search,
+    /// which gave these: they came or changed since, and were left for later,
+    /// or more words were read in pictures.
+    pub fn owes(&self, query: &Query) -> bool {
+        let behind = |revision| query.words.is_some() && revision != query.revision();
+        self.read.as_ref().is_some_and(|r| behind(r.2))
+            || self
+                .inside
+                .as_ref()
+                .is_some_and(|i| i.owes(|r| query.pictures && behind(r)))
     }
     pub fn row(&self, index: usize) -> (Folder<'_>, &Entry) {
         self.snapshot.resolve(self.hits[index])
@@ -1151,6 +1170,11 @@ impl Query {
         self.asks(|f| matches!(f, Field::Content(..)))
     }
 
+    /// Whether anything but names is looked into.
+    pub fn looks_inside(&self) -> bool {
+        self.inside || self.pictures || self.reads_contents()
+    }
+
     pub fn search(
         &self,
         snapshot: Arc<Snapshot>,
@@ -1259,12 +1283,6 @@ impl Query {
             return self.search_within(snapshot, None, cancel, show, None);
         }
         let old = &*earlier.snapshot;
-        let places: HashMap<*const Block, usize> = old
-            .shelves
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (Arc::as_ptr(&s.block), i))
-            .collect();
         let mut found = vec![0; old.shelves.len()];
         for &(shelf, n) in &earlier.folders {
             found[shelf as usize] = n;
@@ -1275,18 +1293,7 @@ impl Query {
         let mut folders = vec![];
         let mut search = vec![];
         let mut total = 0;
-        for (i, shelf) in snapshot.shelves.iter().enumerate() {
-            let known = places
-                .get(&Arc::as_ptr(&shelf.block))
-                .copied()
-                .filter(|&o| {
-                    let at = &old.shelves[o];
-                    let (a, b) = (
-                        &old.runs[at.run as usize],
-                        &snapshot.runs[shelf.run as usize],
-                    );
-                    now[o].is_none() && a.same_dead(at.start, b, shelf.start, shelf.block.len())
-                });
+        for (i, known) in carried(old, &snapshot).into_iter().enumerate() {
             match known {
                 Some(o) => {
                     now[o] = Some(i as u32);
@@ -1357,6 +1364,7 @@ impl Query {
             elapsed: start.elapsed(),
             folders,
             read: None,
+            short: 0,
             deep: 0,
             inside: None,
         })
@@ -1835,7 +1843,7 @@ impl Query {
         let mut total = 0;
         let mut hits = Vec::new();
         let mut folders = vec![];
-        let mut read = None;
+        let (mut read, mut short) = (None, 0);
         if reads {
             let named = self.names_media();
             let (began, revision) = (SystemTime::now(), self.revision());
@@ -1852,11 +1860,15 @@ impl Query {
                 words: self.words.as_deref(),
                 known,
                 unsure: Mutex::default(),
+                short: Mutex::default(),
                 until: None,
+                whole: false,
                 late: AtomicBool::new(false),
+                plain: false,
                 compose: None,
             };
             (total, hits, folders) = reading.run(&shares, &scan, &cancel, show)?;
+            short = reading.short.into_inner().unwrap().len();
             read = Some((began, reading.unsure.into_inner().unwrap(), revision));
         } else {
             for part in crate::system::spread(&shares, threads, |share| scan(share.clone())) {
@@ -1890,6 +1902,7 @@ impl Query {
             elapsed: start.elapsed(),
             folders,
             read,
+            short,
             deep: 0,
             inside: None,
         })
@@ -1943,6 +1956,42 @@ impl Query {
         let named = words.filter(|w| media(w));
         Some(named.map(String::from).collect())
     }
+}
+
+// For each block of `new` which one of `old` it is, if its folders still are
+// what they were.
+fn carried(old: &Snapshot, new: &Snapshot) -> Vec<Option<usize>> {
+    let shelves = old.shelves.iter().enumerate();
+    let mut places: HashMap<*const Block, usize> =
+        shelves.map(|(i, s)| (Arc::as_ptr(&s.block), i)).collect();
+    let was = |shelf: &crate::index::Shelf| {
+        let block = Arc::as_ptr(&shelf.block);
+        let o = *places.get(&block)?;
+        let at = &old.shelves[o];
+        let (a, b) = (&old.runs[at.run as usize], &new.runs[shelf.run as usize]);
+        let same = a.same_dead(at.start, b, shelf.start, shelf.block.len());
+        // Each stands for one.
+        same.then(|| places.remove(&block)).flatten()
+    };
+    new.shelves.iter().map(was).collect()
+}
+
+// Sorts, but for no longer than that is wanted.
+fn sort_while<T>(
+    some: &mut [T],
+    order: &impl Fn(&T, &T) -> Ordering,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<()> {
+    if cancel() {
+        return None;
+    }
+    if some.len() <= 1 << 13 {
+        some.sort_unstable_by(order);
+        return Some(());
+    }
+    let (first, _, last) = some.select_nth_unstable_by(some.len() / 2, order);
+    sort_while(first, order, cancel)?;
+    sort_while(last, order, cancel)
 }
 
 // What a finished search inside files says of files now: one that has not
@@ -2023,11 +2072,19 @@ struct Reading<'a> {
     known: Option<Known>,
     // Files that could not be read.
     unsure: Mutex<Vec<Hit>>,
-    // When to stop, and whether a file was given up on for that.
+    // Those of them given up before their end for the work they take.
+    short: Mutex<Vec<(u32, u32)>>,
+    // When to stop, and whether a file was given up on for that. With `whole`
+    // those begun by then are read to their end.
     until: Option<Instant>,
+    whole: bool,
     late: AtomicBool,
-    // For plain words, the page with what was found put after the names.
-    compose: Option<&'a (dyn Fn(Vec<Hit>) -> Results + Sync)>,
+    // For plain words, of which what is found has a place of its own and no
+    // picture is opened.
+    plain: bool,
+    // The page with what was found put after the names, unless it is not
+    // wanted any more.
+    compose: Option<&'a (dyn Fn(Vec<Hit>) -> Option<Results> + Sync)>,
 }
 
 // Whether the file is one that takes work to read.
@@ -2044,6 +2101,21 @@ fn is_document(snapshot: &Snapshot, hit: &Hit) -> bool {
 const WINDOW: usize = 1 << 16;
 
 impl Reading<'_> {
+    // The files that could not be read, or not to their end, in the order of
+    // the index, and whether that was for the work they take.
+    fn unread(self) -> Vec<((u32, u32), bool)> {
+        let mut short = self.short.into_inner().unwrap();
+        short.sort_unstable();
+        let unsure = self.unsure.into_inner().unwrap();
+        let of = |h: &Hit| {
+            let at = (h.dir, h.entry);
+            (at, short.binary_search(&at).is_ok())
+        };
+        let mut all: Vec<_> = unsure.iter().map(of).collect();
+        all.sort_unstable();
+        all
+    }
+
     fn run(
         &self,
         shares: &[std::ops::Range<usize>],
@@ -2159,11 +2231,14 @@ impl Reading<'_> {
                         let shown = self.words;
                         let shown = shown.and_then(|w| reader.shows(w, path, e, needle, cancel));
                         // No picture is opened for a plain word.
-                        if let Some(found) = shown.or(self.compose.map(|_| false)) {
+                        if let Some(found) = shown.or(self.plain.then_some(false)) {
                             return found;
                         }
                     }
-                    reader.holds(path, needle, &stop)
+                    match self.whole {
+                        true => reader.holds(path, needle, cancel),
+                        false => reader.holds(path, needle, &stop),
+                    }
                 };
                 let told = match (&self.known, &path) {
                     (Some(known), Some(path)) if e.kind() != Kind::Folder => {
@@ -2190,9 +2265,16 @@ impl Reading<'_> {
                 let fits = told.unwrap_or_else(|| self.terms.iter().all(&mut agrees));
                 // A file given up on half way was not found to lack it.
                 if fits && !cancel() {
-                    found.lock().unwrap().0.push(*hit);
+                    let place = match self.plain {
+                        true => self.order.place(d.block, e, INSIDE),
+                        false => hit.place,
+                    };
+                    found.lock().unwrap().0.push(Hit { place, ..*hit });
                 }
-                let late = !fits && late();
+                let late = !fits && !self.whole && late();
+                if std::mem::take(&mut reader.short) {
+                    self.short.lock().unwrap().push((hit.dir, hit.entry));
+                }
                 if late {
                     self.late.store(true, Relaxed);
                 }
@@ -2225,7 +2307,9 @@ impl Reading<'_> {
                 shown = new.len();
                 let mut hits = [before.1, &new].concat();
                 if let Some(compose) = self.compose {
-                    show(compose(hits));
+                    if let Some(page) = compose(hits) {
+                        show(page);
+                    }
                     pause = (pause * 2).min(Duration::from_millis(320));
                     held = found.lock().unwrap();
                     continue;

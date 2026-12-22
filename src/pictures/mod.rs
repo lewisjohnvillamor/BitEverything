@@ -10,7 +10,7 @@ pub mod words;
 pub use helper::{ASK, Helper, serve};
 pub use machine::Pause;
 pub use reader::{Background, Found, Passed, Picture, Progress, Shelf, State, Stop};
-pub use shelf::{IndexShelf, Pictures, Standing};
+pub use shelf::{IndexShelf, News, Pictures, Standing};
 
 use crate::ocr::Refused;
 use std::time::Duration;

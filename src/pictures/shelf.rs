@@ -36,6 +36,18 @@ pub struct Pictures {
     keeper: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// What someone who watches is told of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The words are others now. Told by whoever changed them, who must not
+    /// be kept waiting, nor may the words be asked anything meanwhile.
+    Words,
+    /// The words were opened, or the pictures counted anew.
+    Progress,
+}
+
+type Watch = Arc<dyn Fn(News) + Send + Sync>;
+
 /// How far reading has come. Written out as Settings says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
@@ -58,6 +70,7 @@ struct Shared {
     bell: Condvar,
     // Once they are open.
     words: OnceLock<Arc<Words>>,
+    watch: Mutex<Option<Watch>>,
     // Taken out of the lock before it is called, as that can wait for a look.
     background: Mutex<Option<Arc<Background>>>,
 }
@@ -114,6 +127,7 @@ impl Pictures {
             }),
             bell: Condvar::new(),
             words: OnceLock::new(),
+            watch: Mutex::new(None),
             background: Mutex::new(None),
         });
         let keeper = Keeper {
@@ -130,6 +144,15 @@ impl Pictures {
             shared,
             keeper: Mutex::new(Some(keeper)),
         })
+    }
+
+    /// Tells of what is new from now on.
+    pub fn watch(&self, tell: impl Fn(News) + Send + Sync + 'static) {
+        *lock(&self.shared.watch) = Some(Arc::new(tell));
+        // They may have been opened before that.
+        if self.shared.words.get().is_some() {
+            self.shared.tell(News::Progress);
+        }
     }
 
     /// The index has changed. Keep the newest one until there is another: it
@@ -209,6 +232,13 @@ impl Drop for Pictures {
 }
 
 impl Shared {
+    fn tell(&self, news: News) {
+        let watch = lock(&self.watch).clone();
+        if let Some(watch) = watch {
+            watch(news);
+        }
+    }
+
     fn background(&self) -> Option<Arc<Background>> {
         lock(&self.background).clone()
     }
@@ -459,8 +489,16 @@ impl Keeper {
             let why = match Words::open(&self.shared.path) {
                 Ok(words) => {
                     let words = Arc::new(words);
+                    // Not held on to by the words, which it holds itself.
+                    let shared = Arc::downgrade(&self.shared);
+                    words.watch(move || {
+                        if let Some(shared) = shared.upgrade() {
+                            shared.tell(News::Words);
+                        }
+                    });
                     let _ = self.shared.words.set(words.clone());
                     lock(&self.shared.desk).standing.state = State::Reading;
+                    self.shared.tell(News::Progress);
                     return Some(words);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Stop::Taken,
@@ -566,17 +604,22 @@ impl Keeper {
         });
         met.sort_unstable();
         let read = met.len();
-        {
+        let news = {
             let mut desk = lock(&self.shared.desk);
             if desk.kept != before {
                 // Read meanwhile, so not surely counted. Next time then.
                 desk.given.get_or_insert(begun);
             }
+            let was = desk.standing;
             if !desk.changed {
                 desk.standing.waiting = false;
                 (desk.standing.read, desk.standing.all) = (read, all);
                 desk.standing.unreadable = unreadable;
             }
+            desk.standing != was
+        };
+        if news {
+            self.shared.tell(News::Progress);
         }
         let mut gone = HashMap::new();
         if words.len() > read {
@@ -657,6 +700,13 @@ impl Keeper {
     }
 }
 
+impl Standing {
+    /// Whether pictures are still to be read, or it is not known yet.
+    pub fn unfinished(&self) -> bool {
+        self.waiting || self.read < self.all
+    }
+}
+
 impl fmt::Display for Standing {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         use super::Pause::*;
@@ -682,13 +732,15 @@ impl fmt::Display for Standing {
             State::Stopped(Stop::Unsaved) => " Stopped: the words could not be saved.",
         };
         let (read, all) = (number(self.read), number(self.all));
+        let pictures = if self.all == 1 { "picture" } else { "pictures" };
         if self.read < self.all {
-            return write!(f, "{read} of {all} pictures read.{why}");
+            return write!(f, "{read} of {all} {pictures} read.{why}");
         }
-        if self.all == 0 {
-            return f.write_str("No pictures found.");
+        match self.all {
+            0 => return f.write_str("No pictures found."),
+            1 => f.write_str("1 picture read.")?,
+            _ => write!(f, "All {all} pictures read.")?,
         }
-        write!(f, "All {all} pictures read.")?;
         if self.unreadable > 0 {
             write!(f, " {} could not be read.", number(self.unreadable))?;
         }
@@ -957,6 +1009,15 @@ mod tests {
         assert_eq!(standing.to_string(), all);
         standing.waiting = true;
         assert_eq!(standing.to_string(), "Waiting for the index.");
+        let mut one = Standing {
+            all: 1,
+            ..Standing::default()
+        };
+        assert_eq!(one.to_string(), "0 of 1 picture read.");
+        assert!(one.unfinished());
+        one.read = 1;
+        assert_eq!(one.to_string(), "1 picture read.");
+        assert!(!one.unfinished());
         assert_eq!(number(1_234_567), "1,234,567");
     }
 }

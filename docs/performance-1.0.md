@@ -22,7 +22,8 @@ The host had other work to do as well. Plain text is as quick as before: in quie
 
 - **Small files do not wait for large ones.** Documents take one thread a core, at most 8, and other files have the rest of the 16. With large documents, small ones and text together, the first match in a text file showed after 44 ms. Read in one line it took 1,133 ms.
 - **The window goes first.** The threads that read give way to others. A stand-in for the window, drawing 60 times a second beside a search in documents, was late for a third to a half of its frames before this and for none after. Beside the text files it was late for 37% before and 4% after.
-- **Letting go.** A search given up on ended within 8 ms, also in the middle of files of 60 MB made to be slow. A file like that can hold one thread for some seconds if the search goes on, and is given up after ten at most.
+- **Letting go.** A search given up on ended within 8 ms, also in the middle of files of 60 MB made to be slow, and with **Inside files** on over a made-up index of 2 million files. A file like that can hold one thread for some seconds if the search goes on. It is given up after ten seconds and one more for each MiB of it.
+- **Keeping up.** With a search in 210,000 files on screen, one more file in the index took 15 ms of processor time to take in, where looking at every file again took 431 ms.
 - **Memory.** A process of 4 MiB grew by 1 to 2 MiB at the most while it searched the 32 large documents or the 748 small ones. What a search used is free again at its end. Of the files made to take as much as possible, the worst, a PDF of a million empty pages, held 25 MiB while it was read, and there can be one such for each core at a time.
 - **Pictures, video and sound** are read for their first 256 KiB unless the search names their type.
 - **Size.** `bite` grew from 1.82 to 2.09 MB and the Linux app from 12.03 to 12.32 MB.

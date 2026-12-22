@@ -96,6 +96,7 @@ impl App {
         );
         if self.results.hits.is_empty() {
             let problem = self.results.problem.is_some();
+            let left = self.pictures_left().map(|s| s.to_string());
             let (title, sub) = if problem {
                 (
                     "Check your search",
@@ -126,6 +127,8 @@ impl App {
                     "No matches so far",
                     "Not every file was read. Choose a location or add a filter.",
                 )
+            } else if let Some(left) = &left {
+                ("No matches so far", left.as_str())
             } else {
                 ("No matches", "Try a shorter name or remove a filter.")
             };

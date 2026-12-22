@@ -913,7 +913,8 @@ fn screen_reader_controls() {
             let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
             let _ = super::sidebar::nav_button(ui, 85., 34., "Documents", Icon::Doc, true, false);
             for (on, name) in [(true, "Inside files"), (false, "Pictures")] {
-                let _ = foot_switch(ui, 300., 200., on, name, "What it does", "Ctrl I");
+                let one = (name, on, "What it does", "Ctrl I");
+                let _ = foot_switches(ui, 300., 200., [one]);
             }
         });
     });
@@ -1280,22 +1281,42 @@ pub fn tag(p: &Painter, right: Pos2, text: &str) -> f32 {
     size.x
 }
 
-/// A small switch with its name, for the footer, ending at `right`. Its knob
-/// is on the right while it is on, beside a tick. Returns where it begins.
-pub fn foot_switch(
+/// Small switches for the footer, ending at `right`, each with its name,
+/// whether it is on, its tip and its keys. A knob is on the right while its
+/// switch is on, beside a tick. Returns where they begin.
+pub fn foot_switches<const N: usize>(
     ui: &mut Ui,
     right: f32,
     y: f32,
-    on: bool,
-    name: &str,
-    tip: &str,
-    keys: &str,
-) -> (Response, f32) {
+    all: [(&str, bool, &str, &str); N],
+) -> (f32, [Response; N]) {
+    let texts = all.map(|(name, on, ..)| {
+        let color = if on { ink() } else { muted() };
+        let font = FontId::proportional(12.);
+        ui.painter().layout_no_wrap(name.to_owned(), font, color)
+    });
+    let width = |text: &std::sync::Arc<Galley>| 8. + 26. + 6. + text.size().x + 8.;
+    let left = right - texts.iter().map(width).sum::<f32>();
+    // The first on screen is added first, as the Tab key goes by that.
+    let mut x = left;
+    let mut texts = texts.into_iter();
+    let switches = all.map(|switch| {
+        let text = texts.next().unwrap();
+        let r = rect(x, y - 13., width(&text), 26.);
+        x = r.right();
+        foot_switch(ui, r, text, switch)
+    });
+    (left, switches)
+}
+
+fn foot_switch(
+    ui: &mut Ui,
+    r: Rect,
+    text: std::sync::Arc<Galley>,
+    (name, on, tip, keys): (&str, bool, &str, &str),
+) -> Response {
     let color = if on { ink() } else { muted() };
-    let font = FontId::proportional(12.);
-    let text = ui.painter().layout_no_wrap(name.to_owned(), font, color);
-    let width = 8. + 26. + 6. + text.size().x + 8.;
-    let r = rect(right - width, y - 13., width, 26.);
+    let y = r.center().y;
     let resp = ui
         .interact(r, Id::new(("foot", name)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -1329,7 +1350,7 @@ pub fn foot_switch(
         let ring = Stroke::new(2_f32, blue());
         p.rect_stroke(r, 7, ring, StrokeKind::Inside);
     }
-    (resp.on_hover_text(format!("{tip}\n\n{keys}")), r.left())
+    resp.on_hover_text(format!("{tip}\n\n{keys}"))
 }
 
 /// A key as printed on a keyboard, then what it does; returns the width.
@@ -1353,6 +1374,44 @@ pub fn keycap(p: &Painter, right: f32, y: f32, key: &str, does: &str) -> f32 {
         x -= w + 3.;
     }
     right - x - 3.
+}
+
+#[cfg(test)]
+mod order {
+    use super::*;
+
+    #[test]
+    fn the_tab_key_goes_through_the_footer_from_the_left() {
+        let ctx = Context::default();
+        let mut on = vec![];
+        for _ in 0..3 {
+            let tab = Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let input = RawInput {
+                screen_rect: Some(rect(0., 0., 800., 600.)),
+                focused: true,
+                events: vec![tab],
+                ..RawInput::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let all = ["Inside files", "Pictures"].map(|name| (name, true, "", ""));
+                    let (left, all) = foot_switches(ui, 700., 500., all);
+                    assert_eq!(all[0].rect.left(), left);
+                    assert_eq!(all[0].rect.right(), all[1].rect.left());
+                    assert!((all[1].rect.right() - 700.).abs() < 0.1);
+                    on.push(all.map(|r| r.has_focus()));
+                });
+            });
+        }
+        on.retain(|on| on.contains(&true));
+        assert_eq!(on[..2], [[true, false], [false, true]]);
+    }
 }
 
 #[cfg(all(test, not(windows)))]

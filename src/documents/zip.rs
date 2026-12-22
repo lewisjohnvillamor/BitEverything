@@ -226,7 +226,7 @@ mod tests {
         let (end, n) = read(&|| false);
         // 64 MiB and 64 times its own size, both read and given out, of the
         // 1.2 GB it would come to.
-        assert_eq!(end, Err(Stop::Unreadable));
+        assert_eq!(end, Err(Stop::Spent));
         let whole = method == 0;
         assert!(!whole || (60_000_000..75_000_000).contains(&n), "{n}");
         // Given up at once when the search is.

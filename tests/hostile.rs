@@ -106,6 +106,24 @@ fn no_document_stops_a_search_or_fills_the_memory() {
             let turn: String = (100..170).map(|n| format!("/F{n} 1 Tf ")).collect();
             pdf(&[(4, stream("", &turn.repeat(10_000)))])
         }),
+        // Pages of a book that are not there, each another one.
+        ("kids.pdf", {
+            const LISTS: u32 = 52;
+            let list = |n: u32| {
+                let from = 10_000_000 + n * 75_000;
+                let kids: String = (from..from + 75_000).map(|k| format!("{k} 0 R ")).collect();
+                (n, format!("<</Kids[{kids}{} 0 R]>>", n + 1))
+            };
+            let mut lists: Vec<_> = (10..10 + LISTS).map(list).collect();
+            lists.insert(0, (2, "<</Kids[10 0 R]>>".into()));
+            pdf(&lists)
+        }),
+        // A word that may go on after each of many signs.
+        ("signs.html", {
+            let mut block = "n&".repeat(14_000) + &"&;".repeat(14_000) + "z";
+            block += &" ".repeat((1 << 16) - block.len());
+            block.repeat(128).into_bytes()
+        }),
         ("good.pdf", pdf(&[(4, stream("", "BT (a needle) Tj ET"))])),
         ("good.txt", b"a needle".to_vec()),
     ];
@@ -128,11 +146,15 @@ fn no_document_stops_a_search_or_fills_the_memory() {
             text: "content:needle".into(),
             ..Query::default()
         };
-        let _ = tx.send(query.search(data, || false).unwrap().total);
+        let r = query.search(data, || false).unwrap();
+        let _ = tx.send((r.total, r.unfinished()));
     });
     let found = rx.recv_timeout(Duration::from_secs(90));
     let most = (MOST.load(Relaxed) - before) >> 20;
     let _ = fs::remove_dir_all(&root);
-    assert_eq!(found, Ok(2), "no answer, or not the right one");
+    let (total, unfinished) = found.expect("an answer in time");
+    assert_eq!(total, 2);
+    // The large ones were given up, and that is told.
+    assert!((1..10).contains(&unfinished), "{unfinished} given up");
     assert!(most < 40, "{most} MiB held");
 }

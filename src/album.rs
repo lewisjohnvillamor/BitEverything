@@ -3,7 +3,7 @@
 use super::*;
 use biteverything::{
     ocr::Refused,
-    pictures::{Pictures, State, Stop, words},
+    pictures::{Pictures, Standing, State, Stop, words},
 };
 use dialogs::List;
 
@@ -26,6 +26,7 @@ pub struct Reading {
 }
 
 const TITLE: &str = "Read words in pictures";
+const TAKEN: &str = "Another copy of the app has the saved words, so they were not deleted. Close it, then press Forget in Settings.";
 
 /// Where the words are kept, beside the index.
 fn file() -> Option<PathBuf> {
@@ -77,7 +78,10 @@ impl App {
             return Ok(());
         }
         let gone = before.map_or_else(|| words::forget(&file), |p| p.forget());
-        gone.map_err(|e| format!("Could not delete the saved words. {e}"))
+        gone.map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock => TAKEN.into(),
+            _ => format!("Could not delete the saved words. {e}"),
+        })
     }
 
     /// Turn reading off and delete the words, at once.
@@ -250,6 +254,8 @@ impl App {
     // Also while it is off, for what is still there then.
     fn saved_words(&mut self, ui: &mut Ui) {
         let bytes = match self.album.ask(Pictures::progress) {
+            // Not open here, but there all the same.
+            Some(standing) if standing.state == State::Stopped(Stop::Taken) => left(),
             Some(standing) => standing.bytes,
             None if self.reading.left > 0 => self.reading.left,
             None => return,
@@ -303,35 +309,42 @@ impl App {
         }
     }
 
-    /// The two switches, right to left from `right`. Returns where they begin.
+    /// How far reading pictures has come, for a search that asks for their
+    /// words and may find more once all are read.
+    pub(super) fn pictures_left(&self) -> Option<Standing> {
+        let asks = self.query.pictures || self.query.words.is_some();
+        let standing = self.album.ask(Pictures::progress).filter(|_| asks);
+        standing.filter(Standing::unfinished)
+    }
+
+    /// The two switches, up to `right`. Returns where they begin.
     pub(super) fn foot_switches(&mut self, ui: &mut Ui, right: f32, y: f32) -> f32 {
         let ctx = ui.ctx().clone();
-        let there = self.album.ask(|_| ()).is_some();
-        let taken = self.album.ask(Pictures::progress).map(|s| s.state);
-        let tip = if !there {
+        let standing = self.album.ask(Pictures::progress);
+        let read;
+        let pictures = if standing.is_none() {
             "Finds pictures by the words in them, such as screenshots and scans. Choose the folders to read in Settings first: a click opens it."
-        } else if taken == Some(State::Stopped(Stop::Taken)) {
+        } else if standing.is_some_and(|s| s.state == State::Stopped(Stop::Taken)) {
             "Another copy of the app has the saved words, so they cannot be searched here."
         } else {
-            "Also looks for your words in the pictures read so far. Quick, as it searches the saved words and opens no picture. Reading them is set in Settings."
+            let about = "Also looks for your words in the pictures read so far. Quick, as it searches the saved words and opens no picture. Reading them is set in Settings.";
+            read = match standing.filter(Standing::unfinished) {
+                Some(standing) => format!("{about}\n\n{standing}"),
+                None => about.into(),
+            };
+            &read
         };
-        let (pictures, left) = foot_switch(
-            ui,
-            right,
-            y,
-            self.pictures_on(),
-            "Pictures",
-            tip,
-            &format!("{MOD} P"),
-        );
-        if pictures.clicked() {
-            self.switch_pictures(&ctx);
-        }
-        let tip = "Also looks for your words inside documents, text and code. Names show at once, what is found inside follows below them. Reads your files while you search, so it uses more of the disk and processor. Off searches names only.";
-        let on = self.prefs.search_inside;
-        let (inside, left) = foot_switch(ui, left, y, on, "Inside files", tip, &format!("{MOD} I"));
+        let inside = "Also looks for your words inside documents, text and code. Names show at once, what is found inside follows below them. Reads your files while you search, so it uses more of the disk and processor. Off searches names only.";
+        let (on, keys) = (self.prefs.search_inside, format!("{MOD} I"));
+        let inside = ("Inside files", on, inside, &*keys);
+        let (on, keys) = (self.pictures_on(), format!("{MOD} P"));
+        let pictures = ("Pictures", on, pictures, &*keys);
+        let (left, [inside, pictures]) = foot_switches(ui, right, y, [inside, pictures]);
         if inside.clicked() {
             self.switch_inside();
+        }
+        if pictures.clicked() {
+            self.switch_pictures(&ctx);
         }
         left
     }

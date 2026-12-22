@@ -156,6 +156,9 @@ pub struct Reader<'a> {
     /// Whether a file could not be read, or not to its end, so that nothing
     /// is known of it. Stays set until taken.
     pub unsure: bool,
+    /// Whether a document was given up before its end for the work it takes.
+    /// Stays set until taken.
+    pub short: bool,
 }
 
 // How much of a file is read at once.
@@ -171,6 +174,7 @@ impl<'a> Reader<'a> {
             picture: vec![],
             named,
             unsure: false,
+            short: false,
         }
     }
 
@@ -296,10 +300,12 @@ impl<'a> Reader<'a> {
 
     // Whether a web page may show `word`, in small letters, with tags or signs
     // such as &shy; inside it: the first part of it stands before one of them
-    // and the next letter behind.
+    // and the next letter behind. Where many follow each other it may.
     fn cut(&mut self, file: &File, word: &[u8], cancel: &dyn Fn() -> bool) -> bool {
+        const NEAR: usize = 512;
         let mut file = file.take(CONTENT_LIMIT);
-        let goes_on = |mut rest: &[u8], next: u8| {
+        let goes_on = |rest: &[u8], next: u8| {
+            let mut rest = &rest[..rest.len().min(NEAR)];
             loop {
                 let end = match rest {
                     // Cut off here, a comment, or a letter by its number.
@@ -321,14 +327,16 @@ impl<'a> Reader<'a> {
                 return false;
             }
             let data = &self.buffer[..held + n];
-            let mut marks = memchr::memchr2_iter(b'<', b'&', data);
-            if marks.any(|at| {
-                (1..word.len().min(at + 1)).any(|n| {
+            for (i, at) in memchr::memchr2_iter(b'<', b'&', data).enumerate() {
+                if i % 1024 == 1023 && cancel() {
+                    return false;
+                }
+                if (1..word.len().min(at + 1)).any(|n| {
                     data[at - n..at].eq_ignore_ascii_case(&word[..n])
                         && goes_on(&data[at..], word[n])
-                })
-            }) {
-                return true;
+                }) {
+                    return true;
+                }
             }
             let from = data.len() - data.len().min(word.len()).min(PIECE / 2);
             held = data.len() - from;
@@ -394,7 +402,8 @@ impl<'a> Reader<'a> {
         // is a file that could not be read, and the search goes on.
         let end = catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Stop::Unreadable));
         let found = search.finish();
-        self.unsure |= !found && end == Err(Stop::Unreadable);
+        self.unsure |= !found && matches!(end, Err(Stop::Unreadable | Stop::Spent));
+        self.short |= !found && end == Err(Stop::Spent);
         found
     }
 }
@@ -633,12 +642,16 @@ impl<'a> Search<'a> {
         }
         // The last letter and any combining accents after it wait for the
         // next piece: an accent there may join it, and e and U+0301 is é,
-        // which cafe does not find.
-        let held = text
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !('\u{300}'..='\u{36f}').contains(&c))
-            .map_or(0, |(i, _)| i);
+        // which cafe does not find. No real letter has so many accents that
+        // more of them have to wait.
+        const ACCENTS: usize = 64;
+        let mut held = text.len();
+        for (i, c) in text.char_indices().rev().take(ACCENTS) {
+            held = i;
+            if !('\u{300}'..='\u{36f}').contains(&c) {
+                break;
+            }
+        }
         let found = if rare {
             beyond(&text[..held], keep).any(|t| crate::index::canonical(t).contains(folded))
         } else {
@@ -647,9 +660,8 @@ impl<'a> Search<'a> {
         if found {
             return Some(true);
         }
-        let skip = text.chars().count().saturating_sub(keep);
-        let tail = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
-        *carry = text.split_off(tail.min(held));
+        let tail = text[..held].char_indices().rev().take(keep).last();
+        *carry = text.split_off(tail.map_or(held, |(i, _)| i));
         None
     }
 }
@@ -771,6 +783,40 @@ mod tests {
         assert!(!reader.holds(&path, &needle, &|| panic!("made to")));
         assert!(std::mem::take(&mut reader.unsure));
         assert!(reader.holds(&path, &needle, &|| false) && !reader.unsure);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // Accents without end are no letter to wait for.
+    #[test]
+    fn little_is_carried_from_piece_to_piece() {
+        let (needle, mut buffer) = (Needle::new("q\u{e9}"), vec![0; PIECE]);
+        let mut search = Search::new(&needle, &mut buffer);
+        for _ in 0..40 {
+            search.push("\u{301}".repeat(PIECE / 2).as_bytes()).unwrap();
+            assert!(search.carry.len() < 1024, "{}", search.carry.len());
+        }
+        // A word over the end of a piece, with a few accents too many there.
+        let filled = "x".repeat(PIECE - search.kept - search.pushed - 24);
+        let _ = search.push(filled.as_bytes());
+        let _ = search.push("qe\u{301}".as_bytes());
+        let _ = search.push("\u{302}".repeat(20).as_bytes());
+        assert!(search.finish());
+    }
+
+    // However much markup is in the middle of it.
+    #[test]
+    fn a_word_cut_by_much_markup_is_found() {
+        let path = std::env::temp_dir().join(format!("bit-cut-{}.html", std::process::id()));
+        for inside in [
+            "&shy;".repeat(300),
+            format!("<b title='{}'>", "x".repeat(900)),
+            "<i></i>".repeat(200),
+        ] {
+            std::fs::write(&path, format!("<p>nee{inside}dle")).unwrap();
+            let mut reader = Reader::new(None);
+            assert!(reader.holds(&path, &Needle::new("needle"), &|| false));
+            assert!(!reader.holds(&path, &Needle::new("needles"), &|| false));
+        }
         let _ = std::fs::remove_file(&path);
     }
 

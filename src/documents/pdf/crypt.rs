@@ -563,4 +563,45 @@ mod tests {
             assert!(Lock::open(other.as_bytes(), b"0123456789abcdef").is_err());
         }
     }
+
+    // As text is written that is longer than one piece of it.
+    #[test]
+    fn long_text_in_letters_is_whole_under_a_cipher() {
+        use super::super::{
+            super::{Source, inflate::Inflate},
+            filter::{Ascii, Method, Packed},
+        };
+        // Fours of `Man ` and fives of what stands for them, as in the
+        // description of this way to write bytes.
+        let (plain, letters) = (b"Man ".repeat(9000), b"9jqo^".repeat(9000));
+        let mut sealed = [&letters[..], b"~>"].concat();
+        sealed.resize(sealed.len().next_multiple_of(16), 16);
+        let (aes, mut before) = (Aes::new(&[7; 16]), [9; 16]);
+        let mut file = before.to_vec();
+        for block in sealed.as_chunks::<16>().0 {
+            before = aes.encrypt(std::array::from_fn(|i| block[i] ^ before[i]));
+            file.extend(before);
+        }
+        let path = std::env::temp_dir().join(format!("bit-sealed-{}", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let from = std::fs::File::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let packed = Packed {
+            at: 0,
+            end: file.len() as u64,
+            cipher: Cipher::Aes(Box::new(aes), None),
+            ascii: Ascii::Base85,
+            method: Method::Stored,
+            rows: None,
+        };
+        let source = Source::new(&from, file.len() as u64, &|| false);
+        let mut all = vec![];
+        let mut out = |piece: &[u8]| {
+            all.extend_from_slice(piece);
+            Ok(())
+        };
+        let end = packed.unfold(&source, &mut Inflate::default(), &mut out);
+        assert_eq!(end, Ok(()));
+        assert!(all == plain, "{} of {} bytes", all.len(), plain.len());
+    }
 }

@@ -163,6 +163,8 @@ impl App {
                         "Indexing…"
                     } else if self.results.partial {
                         "Reading files…"
+                    } else if self.pictures_left().is_some() {
+                        "No matches so far"
                     } else {
                         "No matches"
                     },

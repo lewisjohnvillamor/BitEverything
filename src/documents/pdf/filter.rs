@@ -40,7 +40,8 @@ impl Packed {
         let start = *at;
         let mut raw = |into: &mut [u8]| {
             let left = end.saturating_sub(*at).try_into().unwrap_or(usize::MAX);
-            let most = left.min(into.len());
+            // Whole blocks of the cipher, as what is over would be lost to it.
+            let most = left.min(into.len() / 16 * 16);
             let into = &mut into[..most];
             // Most streams end long before their first piece does.
             let read = match *at == start {

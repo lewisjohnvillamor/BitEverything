@@ -15,7 +15,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
 };
@@ -334,6 +334,8 @@ pub struct Words {
     held: RwLock<Held>,
     stop: AtomicBool,
     revision: AtomicU64,
+    // Called after each change, and never to ask anything of the words.
+    watch: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 // The very same ones, and not only as many words.
@@ -354,9 +356,17 @@ impl Words {
             held: RwLock::default(),
             stop: AtomicBool::new(false),
             revision: AtomicU64::new(1),
+            watch: OnceLock::new(),
         };
         words.begin()?;
         Ok(words)
+    }
+
+    /// Calls `tell` for each change from now on, just before it can be seen.
+    /// It must be quick and not ask the words anything. Only the first one
+    /// that is set counts.
+    pub fn watch(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.watch.set(Box::new(tell));
     }
 
     // Take what is at `path`, or begin with none. Until that is done nothing
@@ -782,6 +792,10 @@ impl Words {
         // Before the change, so whoever reads the words after it has seen this
         // too, and whoever saw less looks again.
         self.revision.fetch_add(1, Relaxed);
+        // Whoever it wakes waits for this change to be done.
+        if let Some(tell) = self.watch.get() {
+            tell();
+        }
         held
     }
     fn write_to_file(&self) -> MutexGuard<'_, ()> {

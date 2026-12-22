@@ -45,7 +45,7 @@ A phrase is found wherever it reads as one: over a line break in a PDF, or with 
 It does not find:
 
 - Words in the scanned pages of a PDF. They are pictures, with no text in them. Words in picture files are found once [reading them](#words-in-pictures) is turned on.
-- Anything in a document that needs a password to open, or that is made to take more work than any real one.
+- Anything in a document that needs a password to open. One made to take more work than any real one is given up before its end, and the footer says how many were.
 - Files over 64 MiB, links, and files that are only in the cloud on Windows and Mac.
 - Text more than 256 KiB into a picture, video or sound. Captions and titles are near the start. To have such files read whole, name their type, as in `ext:jpg`, or choose Images, Videos or Audio at the side.
 - Text in a zip or other archive, apart from what lies in it as it is, such as the names of its files.
@@ -59,9 +59,9 @@ Matches show while the search goes on. A document costs more work than a plain f
 
 **Inside files** (Ctrl I, Cmd I on a Mac) also looks for plain words in documents, text and code. Names show at once. 0.15 s after the last letter files begin to be read, and what is found in them is listed below the names with the mark *in file*. Each word has to be in the name or in the file. It works for words of 3 letters or more, 2 in Chinese, Japanese and Korean. A shorter word is looked for only beside a longer one. Words with `*` or `?`, `regex:` and searches made of filters alone look at names, and `-word` leaves out names. Accents count inside files, so `cafe` does not find café there.
 
-It reads files of up to 32 MiB, your own folder first and the newest first, and not in hidden folders or where programs keep their files. After 200,000 files or 10 seconds it stops, and the footer says so. `content:` has no such limit and looks at every kind of file. While such a search stands, files that change are read again now and then, so it takes more of the disk and processor than a search by name.
+It reads files of up to 32 MiB, your own folder first and the newest first, and not in hidden folders or where programs keep their files. After 200,000 files or 10 seconds it stops, and the footer says so. `content:` has no such limit and looks at every kind of file. While such a search stands, new and changed names show as fast as in a search by name. Of the files only those that came or changed are read, every 2 seconds at most, and less often where that takes long. Up to 10,000 names can be scrolled while files are still being read, and Ctrl A selects all matches once they are.
 
-**Pictures** (Ctrl P, Cmd P on a Mac) also looks for the words in the pictures that were read, and marks what it finds *in picture*. It searches the saved words and opens no picture. Until reading is set up, a click on it opens that part of Settings.
+**Pictures** (Ctrl P, Cmd P on a Mac) also looks for the words in the pictures that were read, and marks what it finds *in picture*. It searches the saved words and opens no picture. A search on screen follows as more pictures are read, and the switch's tooltip says how many are. Until reading is set up, a click on it opens that part of Settings.
 
 ### Words in pictures
 
