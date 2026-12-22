@@ -1,4 +1,4 @@
-# Desktop 1.0.0
+# The desktop app
 
 ![Dark theme with saved queries](dark.png)
 

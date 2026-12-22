@@ -30,9 +30,9 @@ cat >"$root/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDesktopFolderUsageDescription</key><string>Search file names on your Desktop.</string>
-<key>NSDocumentsFolderUsageDescription</key><string>Search file names in Documents.</string>
-<key>NSDownloadsFolderUsageDescription</key><string>Search file names in Downloads.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Search the names of files on your Desktop, and what is inside them when you ask.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Search the names of files in Documents, and what is inside them when you ask.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Search the names of files in Downloads, and what is inside them when you ask.</string>
 </dict></plist>
 PLIST
 plutil -lint "$root/Info.plist"

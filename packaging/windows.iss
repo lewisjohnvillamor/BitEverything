@@ -25,3 +25,6 @@ Name: "{autoprograms}\BitEverything"; Filename: "{app}\BitEverything.exe"
 
 [UninstallDelete]
 Type: files; Name: "{userstartup}\BitEverything.cmd"
+; The index, the words from pictures and what was opened. Settings stay.
+Type: filesandordirs; Name: "{localappdata}\BitEverything\BitEverything"
+Type: dirifempty; Name: "{localappdata}\BitEverything"

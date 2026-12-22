@@ -128,7 +128,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Developed by | `listing/en-us/developed-by.txt` | 24 | 255 |
 | Short title, Sort title, Voice title, Additional system requirements | Leave empty | | 50 / 255 / 255 / 11 items |
 
-Feature lengths: 58, 31, 74, 42, 51, 25, 42, 51, 61, 14, 38, 45, 38, 48, 49, 42.
+Feature lengths: 58, 31, 74, 42, 51, 25, 69, 59, 51, 61, 14, 38, 45, 38, 48, 49, 42.
 
 The listing text does not claim the fast first index from reading the NTFS file table: that needs administrator rights, which the Store copy never has. It also does not mention BitEverything Pro.
 
@@ -172,7 +172,7 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
 | Notes for certification | `certification-notes.txt` (1,828 characters). |
-| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,180 characters). |
+| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,327 characters). |
 | Submission notification audience | Optional. |
 
 Then, on the app overview page, **Submit for certification**.
