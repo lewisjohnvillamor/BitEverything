@@ -62,7 +62,7 @@ export const ISSUES_URL = `${GITHUB_URL}/issues`;
 export const HEADTOHEAD_URL = `${GITHUB_URL}/blob/main/docs/headtohead.md`;
 export const PRIVACY_SOURCE_URL = `${GITHUB_URL}/blob/main/docs/privacy.md`;
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
-export const APP_VERSION = "1.0.2";
+export const APP_VERSION = "1.1.0";
 
 export type TierId = "personal" | "professional" | "team";
 

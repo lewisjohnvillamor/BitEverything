@@ -1,1 +1,10 @@
-First release in the Microsoft Store.
+New in 1.1.0
+
+• Inside files: turn it on at the foot of the window to find words inside text, code, Word, Excel, PowerPoint, PDF and more. Matches by name come first.
+• Pictures: find screenshots, scans and photos by the words in them. Off until you pick the folders. The reading happens on your PC, and Forget deletes the saved words.
+• See what fills your disk, with the full size of every folder.
+• Rename, move to the Recycle Bin, or export many results at once.
+• Whole words and your own files now rank first, and search ignores accents.
+• Leave names out of the index by pattern, such as node_modules or *.tmp.
+• OneDrive files that are only online are no longer downloaded by a search inside files.
+• A new logo.

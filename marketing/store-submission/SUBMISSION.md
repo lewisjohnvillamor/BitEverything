@@ -2,6 +2,16 @@
 
 A checklist for the first Partner Center submission of BitEverything as an MSIX app. It follows the order of the submission pages: Pricing and availability, Properties, Age ratings, Packages, Store listings, Submission options. Every value to type is in a file in this folder. Where this list says what Partner Center requires, the source is Microsoft Learn, *Publish your MSIX app* pages, read on 18 December 2026 (links at the end).
 
+## Sending 1.1.0
+
+1.0.1 is live, so this is an update. In Partner Center open BitEverything and choose **Start update**. The rest of this page describes the first submission and still holds for the fields not named here.
+
+1. **Packages:** remove 1.0.1.0 and upload `BitEverything-1.1.0.0-x64.msixupload` from the *Store certification check* run on the release commit.
+2. **Store listing:** paste `description.txt`, `features.txt` and `whats-new.txt` again, and replace the screenshots, which show the old logo.
+3. **Submission options:** paste `certification-notes.txt` and `runfulltrust-justification.txt` again. Both now tell of reading inside files and pictures.
+4. **Properties:** the privacy policy address stays the same. The policy itself has changed, so publish the website first.
+5. Press **Submit for certification**.
+
 ## Product identity (Partner Center, Product management, Product identity)
 
 | Field | Value | In the package? |
@@ -119,7 +129,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
 | Description | `listing/en-us/description.txt` | 1,994 | 10,000, plain text, no URLs |
-| What's new in this version | `listing/en-us/whats-new.txt` | 37 | 1,500. **Leave blank on this first submission**, as Microsoft advises; use the file's text, or real release notes, from the first update. |
+| What's new in this version | `listing/en-us/whats-new.txt` | 720 | 1,500 |
 | Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 17 features, longest 74 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
