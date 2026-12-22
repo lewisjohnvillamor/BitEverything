@@ -429,6 +429,8 @@ mod tests {
     #[test]
     fn copied_files_are_read_back_from_the_clipboard() {
         use windows_sys::Win32::{System::DataExchange::*, UI::Shell::DragQueryFileW};
+        // No window of another test comes or goes meanwhile.
+        let _shown = crate::tray::SHOWN.read().unwrap_or_else(|e| e.into_inner());
         let paths = [PathBuf::from("C:\\a b\\é.txt"), PathBuf::from("D:\\")];
         let list = system::list(&paths);
         // Two names, a NUL each and one more, after the header.

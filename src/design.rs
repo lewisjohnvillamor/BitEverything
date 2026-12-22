@@ -1432,6 +1432,16 @@ mod mark {
     #[test]
     fn a_mark_without_room_for_words_is_a_small_drawing_that_tells_them() {
         let ctx = Context::default();
+        // The same letters everywhere. On Windows egui brings none of its
+        // own, and words without letters have no width.
+        let inter = include_bytes!("../assets/Inter-420.ttf").as_slice();
+        let mut fonts = FontDefinitions::empty();
+        let named = FontData::from_static(inter).into();
+        fonts.font_data.insert("Inter".into(), named);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.insert(family, vec!["Inter".into()]);
+        }
+        ctx.set_fonts(fonts);
         ctx.enable_accesskit();
         let mut all = vec![];
         // The pointer rests on the first until its tip shows.

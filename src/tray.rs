@@ -183,6 +183,9 @@ unsafe extern "system" fn procedure(
                 update(hwnd, NIM_DELETE);
                 RemovePropW(hwnd, PROPERTY);
                 RemoveWindowSubclass(hwnd, Some(procedure), 1);
+                // One that is gone is not one put away.
+                let (is, none) = (hwnd as isize, 0);
+                let _ = WINDOW.compare_exchange(is, none, Ordering::Relaxed, Ordering::Relaxed);
             }
             m if m != 0 && m == RESTART.load(Ordering::Relaxed) => {
                 update(hwnd, NIM_ADD);
@@ -196,8 +199,15 @@ unsafe extern "system" fn procedure(
     }
 }
 
+/// The window of the test below is the app's own to every other test in the
+/// program. It takes this for itself, and those that ask for the window or
+/// whether it is hidden share it.
+#[cfg(test)]
+pub static SHOWN: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[test]
 fn window_close_and_restore() {
+    let _alone = SHOWN.write().unwrap();
     // A native top-level test window exercises the same subclass as winit
     // without requiring a GPU or sending input to the user's desktop.
     unsafe {
@@ -234,5 +244,6 @@ fn window_close_and_restore() {
         ACTIVE.store(false, Ordering::Relaxed);
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         assert_eq!(IsWindow(hwnd), 0);
+        assert!(window().is_null() && !hidden());
     }
 }

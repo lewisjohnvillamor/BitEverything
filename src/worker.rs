@@ -336,6 +336,27 @@ struct Searches {
     current: Arc<AtomicU64>,
     quit: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    #[cfg(test)]
+    slow: Arc<Slow>,
+}
+
+/// Files as slow to read as a test needs them, however fast the machine is.
+#[cfg(test)]
+#[derive(Default)]
+struct Slow {
+    // While set, reading the files that changed does not come to its end.
+    on: AtomicBool,
+    // Such a reading has begun.
+    begun: AtomicBool,
+}
+
+#[cfg(test)]
+impl Slow {
+    fn end(&self, quit: &AtomicBool) {
+        while self.on.load(Ordering::Acquire) && !quit.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl Searches {
@@ -352,6 +373,8 @@ impl Searches {
             current,
             quit,
             seen,
+            #[cfg(test)]
+            slow,
         } = self;
         let mut data: Option<Arc<Snapshot>> = None;
         let mut id = 0;
@@ -449,7 +472,14 @@ impl Searches {
                 let (query, r) = (query.clone(), r.basis());
                 let cancel =
                     move || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
-                reader = Some(scope.spawn(move || look_into(&query, &r, snapshot, cancel)));
+                reader = Some(scope.spawn(move || {
+                    #[cfg(test)]
+                    slow.begun.store(true, Ordering::Release);
+                    let read = look_into(&query, &r, snapshot, cancel);
+                    #[cfg(test)]
+                    slow.end(quit);
+                    read
+                }));
                 continue;
             }
             let busy = biteverything::usage();
@@ -684,6 +714,8 @@ impl Worker {
             current: revision.clone(),
             quit: stop.clone(),
             seen: seen.clone(),
+            #[cfg(test)]
+            slow: Arc::default(),
         };
         thread::spawn(move || searches.keep(query));
         Self {
@@ -754,6 +786,8 @@ impl Worker {
             current: revision.clone(),
             quit: stop.clone(),
             seen: seen.clone(),
+            #[cfg(test)]
+            slow: Arc::default(),
         };
         thread::spawn(move || searches.keep(Query::default()));
         Self {
@@ -855,6 +889,7 @@ mod tests {
         tx: Sender<Request>,
         output: Arc<Tray>,
         quit: Arc<AtomicBool>,
+        slow: Arc<Slow>,
         thread: Option<thread::JoinHandle<()>>,
     }
     impl Desk {
@@ -869,6 +904,7 @@ mod tests {
             let (tx, requests) = channel();
             let output = Arc::new(Tray::default());
             let quit = Arc::new(AtomicBool::new(false));
+            let slow = Arc::new(Slow::default());
             let searches = Searches {
                 requests,
                 window: Arc::default(),
@@ -876,6 +912,7 @@ mod tests {
                 current: Arc::default(),
                 quit: quit.clone(),
                 seen: Arc::new(AtomicBool::new(true)),
+                slow: slow.clone(),
             };
             let query = query(&folder);
             Self {
@@ -883,6 +920,7 @@ mod tests {
                 tx,
                 output,
                 quit,
+                slow,
                 thread: Some(thread::spawn(move || searches.keep(query))),
             }
         }
@@ -986,10 +1024,9 @@ mod tests {
     fn names_are_followed_while_a_slow_file_is_read() {
         let desk = Desk::new("slow", |folder| {
             std::fs::write(folder.join("a.txt"), "the budgét").unwrap();
-            let text = long_text(match cfg!(debug_assertions) {
-                true => 600_000,
-                false => 1_400_000,
-            }) + "budgét";
+            // Little, as reading gives way to all else on a busy machine. What
+            // is slow about it is said below.
+            let text = long_text(20_000) + "budgét";
             for i in 0..4 {
                 std::fs::write(folder.join(format!("slow {i}.txt")), &text).unwrap();
             }
@@ -1003,20 +1040,24 @@ mod tests {
         desk.index(&names);
         desk.until(|r| !r.partial && r.total == 1);
         names.extend(["slow 0.txt", "slow 1.txt", "slow 2.txt", "slow 3.txt"]);
+        // A fast machine would be done with them before the name comes.
+        desk.slow.on.store(true, Ordering::Release);
         desk.index(&names);
         desk.until(|r| r.unread == 4);
-        // They are being read by now, for some seconds on most machines.
-        let began = Instant::now();
-        thread::sleep(Duration::from_millis(100));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !desk.slow.begun.load(Ordering::Acquire) {
+            assert!(Instant::now() < end, "the files are never read");
+            thread::sleep(Duration::from_millis(1));
+        }
         names.push("budgét.txt");
         desk.index(&names);
         desk.until(|r| {
             r.total - r.found_inside() == 1 && {
-                let quick = began.elapsed() < Duration::from_secs(2);
-                assert!(r.unread >= 4 || quick, "the name waited for the files");
+                assert_eq!((r.unread, r.found_inside()), (4, 1));
                 true
             }
         });
+        desk.slow.on.store(false, Ordering::Release);
         // What was read of the index before is there with what came since.
         desk.until(|r| r.unread == 0 && r.total == 6 && r.found_inside() == 5);
     }
@@ -1062,6 +1103,7 @@ mod tests {
             current: Arc::default(),
             quit: Arc::default(),
             seen: Arc::new(AtomicBool::new(true)),
+            slow: Arc::default(),
         };
         let query = Query {
             text: "qr26".into(),
@@ -1122,6 +1164,7 @@ mod tests {
             current: Arc::default(),
             quit: Arc::default(),
             seen: Arc::new(AtomicBool::new(true)),
+            slow: Arc::default(),
         };
         let query = Query {
             text: "budget".into(),

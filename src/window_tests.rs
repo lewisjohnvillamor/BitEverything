@@ -12,10 +12,15 @@ struct Desk {
     names: Vec<String>,
     size: Vec2,
     minimized: bool,
+    // No other test hides a window meanwhile.
+    #[cfg(windows)]
+    _shown: std::sync::RwLockReadGuard<'static, ()>,
 }
 
 impl Desk {
     fn new(tag: &str, names: &[&str]) -> Self {
+        #[cfg(windows)]
+        let shown = tray::SHOWN.read().unwrap_or_else(|e| e.into_inner());
         let folder = std::env::temp_dir().join(format!("bit-desk-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -46,6 +51,8 @@ impl Desk {
             names: names.iter().map(|n| n.to_string()).collect(),
             size: vec2(1080., 720.),
             minimized: false,
+            #[cfg(windows)]
+            _shown: shown,
         };
         for name in names {
             std::fs::write(desk.folder.join(name), "1").unwrap();
