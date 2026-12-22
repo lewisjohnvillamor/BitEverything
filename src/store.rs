@@ -427,7 +427,7 @@ fn read_run(run: &[u8], version: u32) -> Option<Vec<(Directory, u64)>> {
 // replaced once `stop` is set, so a superseded indexer cannot overwrite the
 // file its successor has already written. `fill` starts past a header it
 // leaves zeroed for now, and may seek back to write it.
-fn replace<T>(
+pub(crate) fn replace<T>(
     path: &Path,
     stop: &AtomicBool,
     fill: impl FnOnce(&mut fs::File) -> io::Result<T>,

@@ -1,0 +1,1276 @@
+//! The words recognised in pictures, in one file beside the index.
+//!
+//! The file is a header and then one frame a picture, each with a check of
+//! its own, added at the end. In memory there are only 24 bytes a picture.
+//! The words stay on the disk and are read when a search asks for them. A
+//! picture that goes has its frame blanked where it lies, so its words are
+//! gone at once, and the file is written anew when much of it is blank.
+//!
+//! What is in the file is not trusted: a frame that is not sound counts as
+//! not there, and its picture is read again.
+use crate::store::{self, sum};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
+
+/// How the file starts. A search inside files passes over one that does.
+pub const MAGIC: &[u8; 8] = b"BitEvWrd";
+const VERSION: u32 = 1;
+const HEADER: usize = 32;
+/// The largest the file gets. Then no more pictures are taken.
+pub const MOST: u64 = 256 << 20;
+/// The most words kept of one picture, in bytes.
+pub const MOST_WORDS: usize = 16 << 10;
+
+// Before each frame's payload: its length in 4 bytes and its sum in 8.
+const HEAD: usize = 12;
+// In a payload before the path: what was found, the key, the file and the
+// length of the path. The words follow the path.
+const FIXED: usize = 21;
+const MOST_PAYLOAD: usize = 128 << 10;
+
+// What a payload starts with.
+const WORDS: u8 = 0;
+const NOTHING: u8 = 1;
+const UNREADABLE: u8 = 2;
+const BLANK: u8 = 3;
+
+/// A picture as the index tells of it. One that was changed has another key,
+/// so words found by key are never those of an earlier picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key(u64);
+
+impl Key {
+    /// `path` as the index spells it, `size` and `modified` as its `Entry`
+    /// has them.
+    pub fn new(path: &Path, size: u64, modified: i64) -> Self {
+        let mut of = path.as_os_str().as_encoded_bytes().to_vec();
+        of.push(0);
+        of.extend_from_slice(&size.to_le_bytes());
+        of.extend_from_slice(&modified.to_le_bytes());
+        Self(sum(&of))
+    }
+}
+
+/// What reading a picture came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found<'a> {
+    Words(&'a str),
+    Nothing,
+    Unreadable,
+}
+
+// One picture. `place` is where its frame starts, the length of its payload
+// in 18 bits and what was found in 2.
+#[derive(Clone, Copy)]
+struct Row {
+    key: u64,
+    file: u64,
+    place: u64,
+}
+
+impl Row {
+    fn new(frame: &Frame, at: u64, len: usize) -> Self {
+        Self {
+            key: frame.key,
+            file: frame.file,
+            place: at << 20 | (len as u64) << 2 | u64::from(frame.kind),
+        }
+    }
+    fn at(&self) -> u64 {
+        self.place >> 20
+    }
+    fn len(&self) -> usize {
+        (self.place >> 2) as usize & 0x3ffff
+    }
+    fn size(&self) -> u64 {
+        (HEAD + self.len()) as u64
+    }
+    fn kind(&self) -> u8 {
+        self.place as u8 & 3
+    }
+}
+
+struct Frame<'a> {
+    kind: u8,
+    key: u64,
+    file: u64,
+    path: &'a str,
+    words: &'a str,
+}
+
+impl<'a> Frame<'a> {
+    fn parse(payload: &'a [u8]) -> Option<Self> {
+        let (fixed, rest) = payload.split_at_checked(FIXED)?;
+        let number = |at: usize| u64::from_le_bytes(fixed[at..at + 8].try_into().unwrap());
+        let len = u32::from_le_bytes(fixed[17..].try_into().unwrap());
+        let (path, words) = rest.split_at_checked(len as usize)?;
+        Some(Self {
+            kind: Some(fixed[0]).filter(|&k| k < BLANK)?,
+            key: number(1),
+            file: number(9),
+            path: std::str::from_utf8(path).ok()?,
+            words: std::str::from_utf8(words).ok()?,
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = vec![0; HEAD];
+        out.push(self.kind);
+        out.extend_from_slice(&self.key.to_le_bytes());
+        out.extend_from_slice(&self.file.to_le_bytes());
+        out.extend_from_slice(&(self.path.len() as u32).to_le_bytes());
+        out.extend_from_slice(self.path.as_bytes());
+        out.extend_from_slice(self.words.as_bytes());
+        seal(&mut out);
+        out
+    }
+}
+
+// Fill in the length and sum before a payload.
+fn seal(frame: &mut [u8]) {
+    let (head, payload) = frame.split_at_mut(HEAD);
+    head[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    head[4..].copy_from_slice(&sum(payload).to_le_bytes());
+}
+
+// The payload's length and sum, as the bytes before it say.
+fn head(bytes: &[u8]) -> (usize, u64) {
+    (
+        u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize,
+        u64::from_le_bytes(bytes[4..HEAD].try_into().unwrap()),
+    )
+}
+
+fn header() -> [u8; HEADER] {
+    let mut out = [0; HEADER];
+    out[..8].copy_from_slice(MAGIC);
+    out[8..12].copy_from_slice(&VERSION.to_le_bytes());
+    let check = sum(&out[..24]);
+    out[24..].copy_from_slice(&check.to_le_bytes());
+    out
+}
+
+struct Held {
+    // None once closed.
+    file: Option<File>,
+    // The right to write, which only one program has at a time.
+    claim: Option<File>,
+    // In the order of their keys.
+    rows: Vec<Row>,
+    // Where the last frame ends, and how much before that is of no use.
+    end: u64,
+    waste: u64,
+    // How much was added since the file was last in the order of the paths.
+    // Pictures are read newest first, so a search would go back and forth.
+    loose: u64,
+    // To be written anew whatever the waste.
+    due: bool,
+    // How much was waste or loose when writing anew last failed. It is not
+    // tried again for as little: on a full disk it would fail every time.
+    failed: u64,
+}
+
+impl Held {
+    // Walk the file once. What follows the last sound frame, as a crash
+    // leaves it, is cut off.
+    fn load(file: File, claim: File) -> io::Result<Self> {
+        let mut held = Self {
+            file: None,
+            claim: Some(claim),
+            rows: vec![],
+            end: HEADER as u64,
+            waste: 0,
+            loose: 0,
+            due: false,
+            failed: 0,
+        };
+        let total = file.metadata()?.len();
+        let mut from = BufReader::with_capacity(1 << 18, &file);
+        let mut payload = vec![0; HEADER];
+        if total < HEADER as u64 || {
+            from.read_exact(&mut payload)?;
+            payload != header()
+        } {
+            file.set_len(0)?;
+            write_at(&file, &header(), 0)?;
+            held.file = Some(file);
+            return Ok(held);
+        }
+        let last = total.min(MOST);
+        let mut at = held.end;
+        let mut furthest = String::new();
+        while at + HEAD as u64 <= last {
+            let mut start = [0; HEAD];
+            from.read_exact(&mut start)?;
+            let (len, check) = head(&start);
+            let size = (HEAD + len) as u64;
+            if len > MOST_PAYLOAD || at + size > last {
+                break;
+            }
+            payload.resize(len, 0);
+            from.read_exact(&mut payload)?;
+            let sound = sum(&payload) == check;
+            let frame = Frame::parse(&payload).filter(|_| sound);
+            if frame.is_some() || sound && payload.first() == Some(&BLANK) {
+                // A frame that is not sound with a sound one after it was
+                // damaged, or its blanking was cut short. Words may be left
+                // in it.
+                if at > held.end {
+                    held.waste += at - held.end;
+                    held.due = true;
+                }
+                match frame {
+                    Some(frame) => {
+                        held.rows.push(Row::new(&frame, at, len));
+                        if frame.path < furthest.as_str() {
+                            held.loose += size;
+                        } else {
+                            furthest.clear();
+                            furthest.push_str(frame.path);
+                        }
+                    }
+                    None => held.waste += size,
+                }
+                held.end = at + size;
+            }
+            at += size;
+        }
+        if total > held.end {
+            file.set_len(held.end)?;
+        }
+        held.file = Some(file);
+        // Of two frames for one picture the later counts.
+        held.rows.sort_unstable_by_key(|r| (r.key, r.place));
+        let mut old = vec![];
+        held.rows.dedup_by(|later, earlier| {
+            let same = later.key == earlier.key;
+            if same {
+                old.push(std::mem::replace(earlier, *later));
+            }
+            same
+        });
+        held.rows.shrink_to_fit();
+        for row in &old {
+            held.waste += row.size();
+            held.due |= held.blank(row).is_err();
+        }
+        Ok(held)
+    }
+
+    fn find(&self, key: Key) -> Result<usize, usize> {
+        self.rows.binary_search_by_key(&key.0, |r| r.key)
+    }
+
+    fn file(&self) -> io::Result<&File> {
+        self.file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("The saved words are closed."))
+    }
+
+    // The whole frame of `row` into `buffer`, if it is still as written.
+    fn read(&self, row: &Row, buffer: &mut Vec<u8>) -> Option<()> {
+        buffer.resize(HEAD + row.len(), 0);
+        read_at(self.file.as_ref()?, buffer, row.at()).ok()?;
+        (head(buffer) == (row.len(), sum(&buffer[HEAD..]))).then_some(())
+    }
+
+    fn blank(&self, row: &Row) -> io::Result<()> {
+        let mut frame = vec![0; HEAD + row.len()];
+        frame[HEAD] = BLANK;
+        seal(&mut frame);
+        write_at(self.file()?, &frame, row.at())
+    }
+}
+
+/// The saved words. Shared between the thread that reads pictures, which
+/// calls what changes the file, and searches, which only wait for a change in
+/// memory and never for one on the disk.
+pub struct Words {
+    path: PathBuf,
+    // Held by whoever changes the file, for as long as that takes. Taken
+    // before `held`.
+    writing: Mutex<()>,
+    held: RwLock<Held>,
+    stop: AtomicBool,
+}
+
+impl Words {
+    /// Open the words kept at `path`, or begin with none. Fails while another
+    /// program has them open. Reads the whole file, so not for the window's
+    /// own thread.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let claim = store::claim(path).ok_or(io::ErrorKind::WouldBlock)?;
+        let words = Self {
+            path: path.to_owned(),
+            writing: Mutex::new(()),
+            held: RwLock::new(Held::load(open(path)?, claim)?),
+            stop: AtomicBool::new(false),
+        };
+        if words.read().due {
+            // Tried again by `sync`.
+            let _ = words.rewrite();
+        }
+        Ok(words)
+    }
+
+    /// Whether `within` finds what it looks for in the words of a picture, by
+    /// its path, size and time as in the index. None if the picture was not
+    /// read, or was changed since. `buffer` is memory to keep between calls.
+    pub fn holds(
+        &self,
+        path: &Path,
+        size: u64,
+        modified: i64,
+        buffer: &mut Vec<u8>,
+        cancel: &dyn Fn() -> bool,
+        within: impl FnOnce(&str) -> bool,
+    ) -> Option<bool> {
+        {
+            let held = self.read();
+            let row = held.rows[held.find(Key::new(path, size, modified)).ok()?];
+            if row.kind() != WORDS || cancel() {
+                return Some(false);
+            }
+            held.read(&row, buffer)?;
+        }
+        let frame = Frame::parse(&buffer[HEAD..])?;
+        (Path::new(frame.path) == path).then(|| within(frame.words))
+    }
+
+    /// Whether a picture was read, and if so whether it could be.
+    pub fn known(&self, key: Key) -> Option<bool> {
+        let held = self.read();
+        let at = held.find(key).ok()?;
+        Some(held.rows[at].kind() != UNREADABLE)
+    }
+
+    /// How many pictures were read.
+    pub fn len(&self) -> usize {
+        self.read().rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How large the file is.
+    pub fn bytes(&self) -> u64 {
+        self.read().end
+    }
+
+    /// Keep what was found in a picture. `file` is its `identity`, taken
+    /// before it was read. False when the file has no room left. On an error
+    /// the file is as it was.
+    pub fn add(
+        &self,
+        path: &Path,
+        size: u64,
+        modified: i64,
+        file: Option<u64>,
+        found: Found,
+    ) -> io::Result<bool> {
+        let (kind, words) = match found {
+            Found::Words(words) if !words.trim().is_empty() => (WORDS, words),
+            Found::Unreadable => (UNREADABLE, ""),
+            _ => (NOTHING, ""),
+        };
+        let _writing = self.write_to_file();
+        self.append(&Frame {
+            kind,
+            key: Key::new(path, size, modified).0,
+            file: file.unwrap_or(0),
+            // The index has no such names either.
+            path: path.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+            words: &words[..words.floor_char_boundary(MOST_WORDS)],
+        })
+    }
+
+    /// Give a picture the words it had under another name or in another
+    /// folder. False if its `identity` is not known.
+    pub fn carry(&self, path: &Path, size: u64, modified: i64, file: u64) -> io::Result<bool> {
+        let _writing = self.write_to_file();
+        let mut buffer = vec![];
+        {
+            let held = self.read();
+            let Some(row) = held.rows.iter().find(|r| file != 0 && r.file == file) else {
+                return Ok(false);
+            };
+            if held.read(row, &mut buffer).is_none() {
+                return Ok(false);
+            }
+        }
+        let Some(old) = Frame::parse(&buffer[HEAD..]) else {
+            return Ok(false);
+        };
+        self.append(&Frame {
+            key: Key::new(path, size, modified).0,
+            path: path.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+            ..old
+        })
+    }
+
+    fn append(&self, frame: &Frame) -> io::Result<bool> {
+        let bytes = frame.bytes();
+        if bytes.len() > HEAD + MOST_PAYLOAD {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let full = |h: &Held| h.end + bytes.len() as u64 > MOST;
+        let blank = {
+            let held = self.read();
+            full(&held) && held.waste >= MOST / 16
+        };
+        if blank {
+            self.rewrite()?;
+        }
+        let end = {
+            let held = self.read();
+            if full(&held) {
+                return Ok(false);
+            }
+            let file = held.file()?;
+            if let Err(error) = write_at(file, &bytes, held.end) {
+                let _ = file.set_len(held.end);
+                return Err(error);
+            }
+            held.end
+        };
+        let row = Row::new(frame, end, bytes.len() - HEAD);
+        let old = {
+            let mut held = self.change();
+            held.end += bytes.len() as u64;
+            held.loose += bytes.len() as u64;
+            match held.find(Key(row.key)) {
+                Ok(at) => {
+                    let old = std::mem::replace(&mut held.rows[at], row);
+                    held.waste += old.size();
+                    Some(old)
+                }
+                Err(at) => {
+                    // Not twice the room, as a list otherwise takes.
+                    if held.rows.len() == held.rows.capacity() {
+                        held.rows.reserve_exact(4096);
+                    }
+                    held.rows.insert(at, row);
+                    None
+                }
+            }
+        };
+        if let Some(old) = old {
+            self.read().blank(&old)?;
+        }
+        Ok(true)
+    }
+
+    /// Calls `each` for every picture that `met` does not know, with where it
+    /// was: those that are gone, or on a drive that is not there.
+    pub fn missing(&self, met: impl Fn(Key) -> bool, mut each: impl FnMut(Key, &Path)) {
+        let mut rows = self.read().rows.clone();
+        rows.retain(|r| !met(Key(r.key)));
+        rows.sort_unstable_by_key(|r| r.place);
+        let mut buffer = vec![];
+        for row in rows {
+            // Not one that was moved or removed since.
+            let there = self.read().read(&row, &mut buffer);
+            if let Some(frame) = there.and_then(|()| Frame::parse(&buffer[HEAD..]))
+                && frame.key == row.key
+            {
+                each(Key(row.key), Path::new(frame.path));
+            }
+        }
+    }
+
+    /// Delete the words of these pictures.
+    pub fn remove(&self, keys: &[Key]) -> io::Result<()> {
+        let _writing = self.write_to_file();
+        self.take_out(keys)
+    }
+
+    /// Delete the words of all pictures in `folder` and below it.
+    pub fn remove_folder(&self, folder: &Path) -> io::Result<()> {
+        let _writing = self.write_to_file();
+        let mut keys = vec![];
+        self.missing(
+            |_| false,
+            |key, path| {
+                if path.starts_with(folder) {
+                    keys.push(key);
+                }
+            },
+        );
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.take_out(&keys)?;
+        self.change().due = true;
+        self.read().file()?.sync_data()
+    }
+
+    fn take_out(&self, keys: &[Key]) -> io::Result<()> {
+        let keys: HashSet<u64> = keys.iter().map(|k| k.0).collect();
+        let mut out = vec![];
+        {
+            let mut held = self.change();
+            held.rows.retain(|row| {
+                let stays = !keys.contains(&row.key);
+                if !stays {
+                    out.push(*row);
+                }
+                stays
+            });
+            held.waste += out.iter().map(Row::size).sum::<u64>();
+        }
+        out.sort_unstable_by_key(|r| r.place);
+        let mut done = Ok(());
+        for row in &out {
+            // The rest are blanked even where one could not be.
+            done = done.and(self.read().blank(row));
+        }
+        done
+    }
+
+    /// Make sure of what was added, for the thread that reads pictures to
+    /// call about once a minute and when it pauses. Also writes the file anew
+    /// when a quarter of it is of no use or out of order, which can take a
+    /// second or two.
+    pub fn sync(&self) -> io::Result<()> {
+        let _writing = self.write_to_file();
+        let due = {
+            let held = self.read();
+            held.file()?.sync_data()?;
+            let wrong = held.waste + held.loose;
+            let much = wrong >= 1 << 20 && wrong * 4 >= held.end;
+            (held.due || much) && wrong >= held.failed * 2
+        };
+        // Deleted under the app, by a cleaning tool or by hand: then those
+        // words are not wanted, and what comes after needs a file.
+        if !self.path.try_exists().unwrap_or(true) {
+            let mut held = self.change();
+            held.file = None;
+            let claim = held.claim.take().ok_or(io::ErrorKind::WouldBlock)?;
+            *held = Held::load(open(&self.path)?, claim)?;
+            return Ok(());
+        }
+        if due { self.rewrite() } else { Ok(()) }
+    }
+
+    // Write the file anew without what is of no use, in the order of the
+    // paths, which is about the order a search asks in. Searches go on
+    // meanwhile. If it fails, the file is as it was.
+    fn rewrite(&self) -> io::Result<()> {
+        let mut live = vec![];
+        self.missing(
+            |_| false,
+            |key, path| live.push((path.as_os_str().to_owned(), key)),
+        );
+        live.sort_unstable();
+        let mut rows = Vec::with_capacity(live.len());
+        let mut at = HEADER as u64;
+        let mut swapping = None;
+        let done = store::replace(&self.path, &self.stop, |new| {
+            new.rewind()?;
+            let mut out = BufWriter::with_capacity(1 << 20, &mut *new);
+            out.write_all(&header())?;
+            let mut buffer = vec![];
+            for (_, key) in &live {
+                if self.stop.load(Relaxed) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let held = self.read();
+                let Ok(found) = held.find(*key) else { continue };
+                let row = held.rows[found];
+                // Read a moment ago. If not now, the disk is failing.
+                held.read(&row, &mut buffer)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                drop(held);
+                out.write_all(&buffer)?;
+                rows.push(Row {
+                    place: at << 20 | row.place & 0xfffff,
+                    ..row
+                });
+                at += row.size();
+            }
+            out.flush()?;
+            drop(out);
+            new.sync_data()?;
+            // Windows does not replace a file that is open.
+            let mut held = self.change();
+            held.file = None;
+            swapping = Some(held);
+            Ok(())
+        });
+        let mut held = swapping.unwrap_or_else(|| self.change());
+        match done {
+            Ok(()) => {
+                rows.sort_unstable_by_key(|r| r.key);
+                held.rows = rows;
+                held.end = at;
+                (held.waste, held.loose, held.failed) = (0, 0, 0);
+                held.due = false;
+            }
+            Err(_) => held.failed = held.waste + held.loose,
+        }
+        if held.file.is_none() {
+            held.file = Some(open(&self.path)?);
+        }
+        drop(held);
+        drop(live);
+        crate::system::hand_back();
+        done
+    }
+
+    /// Let go of the file, so another program may have it. Nothing is found
+    /// or taken after that.
+    pub fn close(&self) -> io::Result<()> {
+        let (_writing, mut held) = self.end();
+        let done = held.file.take().map_or(Ok(()), |f| f.sync_data());
+        held.claim = None;
+        done
+    }
+
+    /// Delete all words and the file. Nothing is found or taken after that:
+    /// a picture just being read does not bring the file back.
+    pub fn forget(&self) -> io::Result<()> {
+        let (_writing, mut held) = self.end();
+        // Not after `close`: another program may have the file by now.
+        if held.claim.is_none() {
+            return Ok(());
+        }
+        held.file = None;
+        let done = delete(&self.path);
+        held.claim = None;
+        done
+    }
+
+    fn end(&self) -> (MutexGuard<'_, ()>, RwLockWriteGuard<'_, Held>) {
+        // Also ends writing anew.
+        self.stop.store(true, Relaxed);
+        let writing = self.write_to_file();
+        let mut held = self.change();
+        held.rows = vec![];
+        (writing, held)
+    }
+
+    // A panic elsewhere leaves nothing half done that a check would not find.
+    fn read(&self) -> RwLockReadGuard<'_, Held> {
+        self.held.read().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn change(&self) -> RwLockWriteGuard<'_, Held> {
+        self.held.write().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn write_to_file(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Delete the words kept at `path` without opening them. Fails while another
+/// program has them open.
+pub fn forget(path: &Path) -> io::Result<()> {
+    // Where there never were any, nothing is made to delete them.
+    if !path.exists() && !path.with_extension("lock").exists() {
+        return Ok(());
+    }
+    // This also clears what an interrupted write left.
+    let _claim = store::claim(path).ok_or(io::ErrorKind::WouldBlock)?;
+    delete(path)
+}
+
+// Emptied first: on Windows a file another program looks at can stay for a
+// while after it is deleted.
+fn delete(path: &Path) -> io::Result<()> {
+    let regular = fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let emptied = regular
+        && File::options()
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .is_ok();
+    match fs::remove_file(path) {
+        Err(e) if !emptied && e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// What stays the same when a picture is renamed or moved on its drive, and
+/// changes with its contents. None where the system cannot tell.
+pub fn identity(file: &File) -> Option<u64> {
+    #[cfg(unix)]
+    let of = {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().ok()?;
+        let time = [m.mtime() as u64, m.mtime_nsec() as u64];
+        [m.dev(), m.ino(), m.size(), time[0], time[1]]
+    };
+    #[cfg(windows)]
+    let of = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        // The handle is open and the structure is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut i) } == 0 {
+            return None;
+        }
+        let whole = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        let time = i.ftLastWriteTime;
+        [
+            i.dwVolumeSerialNumber.into(),
+            whole(i.nFileIndexHigh, i.nFileIndexLow),
+            whole(i.nFileSizeHigh, i.nFileSizeLow),
+            whole(time.dwHighDateTime, time.dwLowDateTime),
+            0,
+        ]
+    };
+    // Some network drives number no files. 0 stands for not known.
+    let all: Vec<u8> = of.iter().flat_map(|n| n.to_le_bytes()).collect();
+    (of[1] != 0).then(|| sum(&all).max(1))
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    // A pipe put there would be waited on for ever.
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // Also where it was put back from a backup. Some drives keep no such
+    // rights, which is no reason to do without the words.
+    let _ = private(path, &file);
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn private(_: &Path, file: &File) -> io::Result<()> {
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+}
+
+// For this user and the system alone, whatever the folder would pass on.
+#[cfg(windows)]
+fn private(path: &Path, _: &File) -> io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree},
+        Security::{Authorization::*, *},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let ok = |done: i32| {
+        (done != 0)
+            .then_some(())
+            .ok_or_else(io::Error::last_os_error)
+    };
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // As u64 so that it is aligned for the structure at its start.
+    let mut user = [0_u64; 32];
+    // Every pointer is to memory of the size stated, and what the system
+    // allocates is freed once.
+    unsafe {
+        let mut token = null_mut();
+        ok(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let (into, room) = (user.as_mut_ptr().cast(), size_of_val(&user) as u32);
+        let told = ok(GetTokenInformation(token, TokenUser, into, room, &mut 0));
+        CloseHandle(token);
+        told?;
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let mut text = null_mut();
+        ok(ConvertSidToStringSidW(sid, &mut text))?;
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        let rights = format!("D:P(A;;FA;;;{name})(A;;FA;;;SY)\0");
+        let rights: Vec<u16> = rights.encode_utf16().collect();
+        let mut made = null_mut();
+        ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
+            SDDL_REVISION_1,
+            &mut made,
+            null_mut(),
+        ))?;
+        let set = ok(SetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            made,
+        ));
+        LocalFree(made);
+        set
+    }
+}
+
+// Many searches read at once, so no read may move a place they share.
+#[cfg(unix)]
+fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buffer, at)
+}
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
+#[cfg(windows)]
+fn read_at(file: &File, mut buffer: &mut [u8], mut at: u64) -> io::Result<()> {
+    while !buffer.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(file, buffer, at)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buffer = &mut buffer[n..];
+                at += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match std::os::windows::fs::FileExt::seek_write(file, bytes, at)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            n => {
+                bytes = &bytes[n..];
+                at += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(tag: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("bit-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("pictures.bin")
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn add(words: &Words, path: &str, text: &str) {
+        let found = Found::Words(text);
+        assert!(words.add(path.as_ref(), 10, 20, None, found).unwrap());
+    }
+    // The words of a picture as a search is given them.
+    fn text(words: &Words, path: &str) -> Option<String> {
+        let mut text = String::new();
+        let take = |t: &str| {
+            text = t.to_owned();
+            true
+        };
+        let held = words.holds(path.as_ref(), 10, 20, &mut vec![], &|| false, take)?;
+        held.then_some(text)
+    }
+    fn has(path: &Path, text: &str) -> bool {
+        let all = fs::read(path).unwrap();
+        memchr::memmem::find(&all, text.as_bytes()).is_some()
+    }
+
+    #[test]
+    fn come_back_after_closing() {
+        let temp = Temp::new("words-back");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "Résumé\nInvoice 48213");
+        add(&words, "/p/b.png", " \n");
+        let c = Path::new("/p/c.png");
+        words.add(c, 10, 20, None, Found::Unreadable).unwrap();
+        // The same picture read again has its later words, and no others.
+        add(&words, "/p/d.png", "before");
+        add(&words, "/p/d.png", "after");
+        for _ in 0..2 {
+            words.close().unwrap();
+            assert_eq!(text(&words, "/p/a.png"), None);
+            let words = Words::open(&temp.file()).unwrap();
+            assert_eq!(words.len(), 4);
+            assert_eq!(text(&words, "/p/a.png").unwrap(), "Résumé\nInvoice 48213");
+            assert_eq!(text(&words, "/p/d.png").unwrap(), "after");
+            assert!(!has(&temp.file(), "before"));
+            assert_eq!(words.known(Key::new(c, 10, 20)), Some(false));
+            assert_eq!(words.known(Key::new(c, 11, 20)), None);
+            let within = |_: &str| unreachable!();
+            let ask = |path: &str, size, time| {
+                words.holds(path.as_ref(), size, time, &mut vec![], &|| false, within)
+            };
+            assert_eq!(ask("/p/b.png", 10, 20), Some(false));
+            assert_eq!(ask("/p/c.png", 10, 20), Some(false));
+            // Changed since, and never read.
+            assert_eq!(ask("/p/a.png", 10, 21), None);
+            assert_eq!(ask("/p/e.png", 10, 20), None);
+            // Given up on without a look at the disk.
+            let a = Path::new("/p/a.png");
+            let given_up = words.holds(a, 10, 20, &mut vec![], &|| true, within);
+            assert_eq!(given_up, Some(false));
+        }
+    }
+
+    #[test]
+    fn a_torn_end_is_dropped() {
+        let temp = Temp::new("words-torn");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        let sound = words.bytes() as usize;
+        add(&words, "/p/b.png", "second");
+        words.close().unwrap();
+        let whole = fs::read(temp.file()).unwrap();
+        for cut in 0..whole.len() {
+            fs::write(temp.file(), &whole[..cut]).unwrap();
+            let words = Words::open(&temp.file()).unwrap();
+            assert_eq!(words.len(), usize::from(cut >= sound), "{cut}");
+            add(&words, "/p/c.png", "third");
+            words.close().unwrap();
+            let words = Words::open(&temp.file()).unwrap();
+            assert_eq!(text(&words, "/p/c.png").unwrap(), "third");
+            assert_eq!(text(&words, "/p/a.png").is_some(), cut >= sound);
+            words.close().unwrap();
+        }
+    }
+
+    #[test]
+    fn damage_costs_only_the_picture_it_is_in() {
+        let temp = Temp::new("words-flip");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        let (from, to) = (words.bytes() as usize, "/p/b.png");
+        add(&words, to, "second");
+        let end = words.bytes() as usize;
+        add(&words, "/p/c.png", "third");
+        words.close().unwrap();
+        let whole = fs::read(temp.file()).unwrap();
+        for at in 0..whole.len() {
+            for bit in [0, 7] {
+                let mut bytes = whole.clone();
+                bytes[at] ^= 1 << bit;
+                fs::write(temp.file(), &bytes).unwrap();
+                let words = Words::open(&temp.file()).unwrap();
+                for (path, right) in [("a", "first"), ("b", "second"), ("c", "third")] {
+                    let found = text(&words, &format!("/p/{path}.png"));
+                    assert!(found.is_none_or(|t| t == right));
+                }
+                // Beyond its length, which leads to the next.
+                if (from + 4..end).contains(&at) {
+                    assert!(text(&words, "/p/a.png").is_some());
+                    assert!(text(&words, "/p/c.png").is_some());
+                    // What was left of it is not kept.
+                    assert!(!has(&temp.file(), "/p/b.png") && !has(&temp.file(), "second"));
+                }
+                words.close().unwrap();
+            }
+        }
+        // Damaged while open.
+        fs::write(temp.file(), &whole).unwrap();
+        let words = Words::open(&temp.file()).unwrap();
+        write_at(words.read().file().unwrap(), b"x", end as u64 - 1).unwrap();
+        assert_eq!(text(&words, "/p/b.png"), None);
+        assert_eq!(text(&words, "/p/c.png").unwrap(), "third");
+    }
+
+    #[test]
+    fn strange_files_start_empty() {
+        let temp = Temp::new("words-strange");
+        let mut long = header().to_vec();
+        long.extend_from_slice(&[0xff; 40]);
+        let mut newer = header();
+        newer[8] = 2;
+        let check = sum(&newer[..24]);
+        newer[24..].copy_from_slice(&check.to_le_bytes());
+        // A sound sum over a payload that is none.
+        let mut nonsense = header().to_vec();
+        for payload in [&[][..], &[0; 5], &[0xff; 60], &[WORDS; 21], &[9; 21]] {
+            let mut frame = vec![0; HEAD];
+            frame.extend_from_slice(payload);
+            seal(&mut frame);
+            nonsense.extend_from_slice(&frame);
+        }
+        let mut zeros = header().to_vec();
+        zeros.resize(5000, 0);
+        for bytes in [
+            &b"not ours"[..],
+            &[0; 5000],
+            &long,
+            &newer,
+            &zeros,
+            &nonsense,
+        ] {
+            fs::write(temp.file(), bytes).unwrap();
+            let words = Words::open(&temp.file()).unwrap();
+            assert!(text(&words, "/p/a.png").is_none());
+            add(&words, "/p/a.png", "first");
+            words.close().unwrap();
+            let words = Words::open(&temp.file()).unwrap();
+            assert_eq!(text(&words, "/p/a.png").unwrap(), "first");
+            words.close().unwrap();
+        }
+        fs::remove_file(temp.file()).unwrap();
+        fs::create_dir(temp.file()).unwrap();
+        assert!(Words::open(&temp.file()).is_err());
+    }
+
+    #[test]
+    fn removed_words_are_not_in_the_file() {
+        let temp = Temp::new("words-gone");
+        let words = Words::open(&temp.file()).unwrap();
+        for n in 0..50 {
+            add(&words, &format!("/one/{n}.png"), &format!("apple{n}."));
+            add(&words, &format!("/one two/{n}.png"), &format!("pear{n}."));
+        }
+        // One picture: gone at once, from the bytes too.
+        let key = Key::new("/one/7.png".as_ref(), 10, 20);
+        words.remove(&[key]).unwrap();
+        assert_eq!(text(&words, "/one/7.png"), None);
+        assert!(!has(&temp.file(), "apple7.") && has(&temp.file(), "apple8."));
+        // A folder, and not one whose name starts the same.
+        let before = words.bytes();
+        words.remove_folder("/one".as_ref()).unwrap();
+        assert!(!has(&temp.file(), "apple") && !has(&temp.file(), "/one/"));
+        assert_eq!(words.len(), 50);
+        // Then the file shrinks, and goes on.
+        words.sync().unwrap();
+        assert!(words.bytes() < before * 6 / 10);
+        assert_eq!(fs::metadata(temp.file()).unwrap().len(), words.bytes());
+        add(&words, "/one/new.png", "plum");
+        words.close().unwrap();
+        let words = Words::open(&temp.file()).unwrap();
+        assert_eq!(words.len(), 51);
+        assert_eq!(text(&words, "/one two/7.png").unwrap(), "pear7.");
+        assert_eq!(text(&words, "/one/new.png").unwrap(), "plum");
+        // What a look over the index did not meet.
+        let mut gone = vec![];
+        let met = |key| key != Key::new("/one two/3.png".as_ref(), 10, 20);
+        words.missing(met, |key, path| gone.push((key, path.to_owned())));
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].1, Path::new("/one two/3.png"));
+    }
+
+    #[test]
+    fn forgetting_leaves_nothing() {
+        let temp = Temp::new("words-forget");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "secret");
+        words.forget().unwrap();
+        assert!(!temp.file().exists());
+        assert_eq!(text(&words, "/p/a.png"), None);
+        // A picture that was being read does not bring it back.
+        let late = words.add("/p/b.png".as_ref(), 1, 2, None, Found::Words("late"));
+        assert!(late.is_err() && words.sync().is_err() && !temp.file().exists());
+        // Without opening it, with what an interrupted write left.
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "secret");
+        assert!(forget(&temp.file()).is_err());
+        words.close().unwrap();
+        fs::write(temp.0.join("pictures.77-0.tmp"), "secret").unwrap();
+        // One that let go does not delete what another may have by now.
+        words.forget().unwrap();
+        assert!(temp.file().exists());
+        forget(&temp.file()).unwrap();
+        let left: Vec<_> = fs::read_dir(&temp.0).unwrap().flatten().collect();
+        assert!(left.len() == 1 && left[0].file_name() == "pictures.lock");
+        // Where there never was one, nothing is made.
+        forget(&temp.0.join("other/pictures.bin")).unwrap();
+        assert!(!temp.0.join("other").exists());
+    }
+
+    #[test]
+    fn one_writer_at_a_time() {
+        let temp = Temp::new("words-two");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        let second = Words::open(&temp.file()).err().unwrap();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        // Also after the file was replaced.
+        words.rewrite().unwrap();
+        assert!(Words::open(&temp.file()).is_err());
+        words.close().unwrap();
+        assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_moved_picture_keeps_its_words() {
+        let temp = Temp::new("words-move");
+        let words = Words::open(&temp.file()).unwrap();
+        let (old, new) = (temp.0.join("old.png"), temp.0.join("new.png"));
+        fs::write(&old, "picture").unwrap();
+        let of = |path: &Path| identity(&File::open(path).unwrap()).unwrap();
+        let file = of(&old);
+        let found = Found::Words("invoice");
+        words.add(&old, 10, 20, Some(file), found).unwrap();
+        fs::rename(&old, &new).unwrap();
+        assert_eq!(of(&new), file);
+        assert!(words.carry(&new, 10, 20, file).unwrap());
+        words.remove(&[Key::new(&old, 10, 20)]).unwrap();
+        assert_eq!(text(&words, new.to_str().unwrap()).unwrap(), "invoice");
+        assert_eq!(text(&words, old.to_str().unwrap()), None);
+        // Other contents or a copy are another picture. So is one of a drive
+        // that numbers no files.
+        fs::copy(&new, &old).unwrap();
+        fs::write(&new, "pictures").unwrap();
+        assert!(!words.carry(&old, 10, 20, of(&old)).unwrap());
+        assert!(!words.carry(&new, 10, 20, of(&new)).unwrap());
+        add(&words, "/p/a.png", "first");
+        assert!(!words.carry("/p/b.png".as_ref(), 10, 20, 0).unwrap());
+    }
+
+    #[test]
+    fn long_words_are_cut_and_a_full_file_takes_no_more() {
+        let temp = Temp::new("words-cap");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", &format!("x{}", "é".repeat(MOST_WORDS)));
+        let kept = text(&words, "/p/a.png").unwrap();
+        assert!(kept.len() == MOST_WORDS - 1 && kept.ends_with('é'));
+        let long = "/".repeat(MOST_PAYLOAD);
+        let refused = words.add(long.as_ref(), 1, 2, None, Found::Nothing);
+        assert!(refused.is_err());
+        let end = std::mem::replace(&mut words.change().end, MOST - 40);
+        let full = words.add("/p/b.png".as_ref(), 1, 2, None, Found::Words("more"));
+        assert!(!full.unwrap());
+        assert_eq!(words.len(), 1);
+        words.change().end = end;
+        add(&words, "/p/b.png", "more");
+        assert_eq!(fs::metadata(temp.file()).unwrap().len(), words.bytes());
+    }
+
+    #[test]
+    fn a_file_deleted_under_the_app_begins_again() {
+        let temp = Temp::new("words-cleaned");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        fs::remove_file(temp.file()).unwrap();
+        words.sync().unwrap();
+        assert!(words.is_empty() && temp.file().exists());
+        add(&words, "/p/a.png", "again");
+        words.close().unwrap();
+        assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_file_is_put_in_order() {
+        let temp = Temp::new("words-order");
+        let words = Words::open(&temp.file()).unwrap();
+        let long = "word ".repeat(3000);
+        for n in (10..99).rev() {
+            add(&words, &format!("/p/{n}.png"), &long);
+        }
+        words.close().unwrap();
+        let words = Words::open(&temp.file()).unwrap();
+        assert!(words.read().loose > 1 << 20);
+        words.sync().unwrap();
+        let held = words.read();
+        let first = held.find(Key::new("/p/10.png".as_ref(), 10, 20)).unwrap();
+        assert_eq!(held.rows[first].at(), HEADER as u64);
+        drop(held);
+        words.close().unwrap();
+        assert_eq!(Words::open(&temp.file()).unwrap().read().loose, 0);
+    }
+
+    #[test]
+    fn a_rewrite_that_fails_leaves_the_words() {
+        let temp = Temp::new("words-fail");
+        let words = Words::open(&temp.file()).unwrap();
+        for n in 0..10 {
+            add(&words, &format!("/p/{n}.png"), "words");
+        }
+        words
+            .remove(&[Key::new("/p/0.png".as_ref(), 10, 20)])
+            .unwrap();
+        words.stop.store(true, Relaxed);
+        assert!(words.rewrite().is_err());
+        assert_eq!(words.len(), 9);
+        assert_eq!(text(&words, "/p/9.png").unwrap(), "words");
+        add(&words, "/p/10.png", "more");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
+        // Not tried again for as little.
+        words.change().due = true;
+        words.stop.store(false, Relaxed);
+        let before = words.bytes();
+        words.sync().unwrap();
+        assert_eq!(words.bytes(), before);
+    }
+
+    #[test]
+    fn searches_go_on_while_the_file_changes() {
+        let temp = Temp::new("words-both");
+        let words = Arc::new(Words::open(&temp.file()).unwrap());
+        for n in 0..300 {
+            add(&words, &format!("/keep/{n}.png"), &format!("word{n}"));
+        }
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Relaxed) {
+                        for n in 0..300 {
+                            let found = text(&words, &format!("/keep/{n}.png"));
+                            assert_eq!(found.unwrap(), format!("word{n}"));
+                        }
+                    }
+                });
+            }
+            for round in 0..20 {
+                for n in 0..30 {
+                    add(&words, &format!("/go/{n}.png"), &format!("round {round}"));
+                }
+                words.remove_folder("/go".as_ref()).unwrap();
+                words.sync().unwrap();
+            }
+            done.store(true, Relaxed);
+        });
+        assert_eq!(words.len(), 300);
+        assert_eq!(words.read().waste, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_may_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new("words-mode");
+        let mode = || fs::metadata(temp.file()).unwrap().permissions().mode() & 0o777;
+        let words = Words::open(&temp.file()).unwrap();
+        assert_eq!(mode(), 0o600);
+        add(&words, "/p/a.png", "first");
+        words.rewrite().unwrap();
+        assert_eq!(mode(), 0o600);
+        words.close().unwrap();
+        // As a backup may put it back.
+        fs::set_permissions(temp.file(), fs::Permissions::from_mode(0o644)).unwrap();
+        Words::open(&temp.file()).unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_user_may_read_it() {
+        let temp = Temp::new("words-rights");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        words.rewrite().unwrap();
+        words.close().unwrap();
+        // One line a right: this user and the system, and none passed on by
+        // the folder.
+        let told = std::process::Command::new("icacls")
+            .arg(temp.file())
+            .output();
+        let told = String::from_utf8_lossy(&told.unwrap().stdout).into_owned();
+        assert_eq!(told.matches(":(F)").count(), 2, "{told}");
+        assert!(!told.contains("(I)"), "{told}");
+        assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
+    }
+}
