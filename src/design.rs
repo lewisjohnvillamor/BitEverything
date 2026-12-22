@@ -526,6 +526,11 @@ pub fn setup(ctx: &Context, #[cfg(not(windows))] fallback: Fallback) {
             style.visuals.widgets.inactive.weak_bg_fill = hover();
             style.visuals.widgets.inactive.bg_fill = hover();
             style.visuals.widgets.hovered.weak_bg_fill = select();
+            // What scroll bars are drawn in: at full strength once the pointer
+            // is over one, where it is nearly black in the light theme.
+            style.visuals.widgets.inactive.fg_stroke.color = muted();
+            style.visuals.widgets.hovered.fg_stroke.color = rgb(0x617087);
+            style.visuals.widgets.active.fg_stroke.color = rgb(0x617087);
             style.visuals.window_corner_radius = 14.into();
             if fluent() {
                 // Windows 11: dialogs 8, menus 6 and controls 4 points round.
@@ -906,7 +911,7 @@ fn screen_reader_controls() {
     let frame = ctx.run(RawInput::default(), |ctx| {
         CentralPanel::default().show(ctx, |ui| {
             let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
-            let _ = super::sidebar::nav_button(ui, 85., "Documents", Icon::Doc, true, false);
+            let _ = super::sidebar::nav_button(ui, 85., 34., "Documents", Icon::Doc, true, false);
         });
     });
     let nodes = frame.platform_output.accesskit_update.unwrap().nodes;

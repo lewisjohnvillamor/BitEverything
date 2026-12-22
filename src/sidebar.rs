@@ -3,6 +3,28 @@ use super::*;
 const RAIL: f32 = 56.;
 const FULL: f32 = 206.;
 const STEP: f32 = 36.;
+/// Rows go this close where there is no room for all of them.
+const TIGHT: f32 = 30.;
+
+/// From one row to the next, so that `rows` of them and `rest` go in `room`
+/// where they can.
+fn step(room: f32, rows: usize, rest: f32) -> f32 {
+    ((room - rest) / rows as f32).floor().clamp(TIGHT, STEP)
+}
+
+/// The rows of the sidebar, which scroll where they do not fit.
+fn list(ui: &mut Ui, area: Rect, rows: impl FnOnce(&mut Ui)) {
+    let mut nav = ui.new_child(UiBuilder::new().max_rect(area));
+    // Seen before the pointer is there, as a sign that there is more.
+    let bar = &mut nav.spacing_mut().scroll;
+    bar.dormant_handle_opacity = bar.active_handle_opacity;
+    // The rows are drawn where they belong and not laid out, so the list
+    // would take itself to have no width and no use for the wheel.
+    ScrollArea::vertical()
+        .id_salt("nav")
+        .auto_shrink([false; 2])
+        .show(&mut nav, rows);
+}
 
 fn snapped(x: f32) -> bool {
     x >= (RAIL + FULL) / 2.
@@ -88,11 +110,14 @@ impl App {
             next = !expanded
         }
         let first = if expanded { 29. } else { 0. };
+        let area = rect(0., 68., width, h - 129.);
+        let rest = if expanded { 29. + 44. + 21. } else { 17. + 21. };
+        let rows = LIBRARY.len() + self.locations.len() + 3 + self.prefs.saved.len();
+        let step = step(area.height(), rows, rest);
         let row = |ui: &mut Ui, y, name: &str, icon, active| {
-            nav_button(ui, y, name, icon, active, expanded)
+            nav_button(ui, y, step - 2., name, icon, active, expanded)
         };
-        let mut nav = ui.new_child(UiBuilder::new().max_rect(rect(0., 68., width, h - 129.)));
-        ScrollArea::vertical().id_salt("nav").show(&mut nav, |ui| {
+        list(ui, area, |ui| {
             let top = ui.max_rect().top();
             let p = ui.painter().clone();
             if expanded {
@@ -111,7 +136,7 @@ impl App {
                     }
                     self.focus = true;
                 }
-                y += STEP;
+                y += step;
             }
             if expanded {
                 y += 15.;
@@ -141,7 +166,7 @@ impl App {
                     self.query.scope = if active { None } else { Some(path.clone()) };
                     self.focus = true;
                 }
-                y += STEP;
+                y += step;
             }
             p.hline(13. ..=width - 13., y + 8., Stroke::new(1_f32, line()));
             y += 17.;
@@ -153,14 +178,14 @@ impl App {
                 let at = self.query.scope.clone();
                 self.show_usage(ui.ctx(), at);
             }
-            y += STEP;
+            y += step;
             if row(ui, y, "Quick search", Icon::Search, false)
                 .on_hover_text(format!("{MOD} J"))
                 .clicked()
             {
                 self.switch_mode(ui.ctx(), true)
             }
-            y += STEP;
+            y += step;
             let saved = self.prefs.saved.contains(&self.query.text);
             if row(
                 ui,
@@ -178,7 +203,7 @@ impl App {
             {
                 self.bookmark()
             }
-            y += STEP;
+            y += step;
             for name in &self.prefs.saved {
                 if row(ui, y, name, Icon::Search, *name == self.query.text).clicked() {
                     self.disk = None;
@@ -188,12 +213,21 @@ impl App {
                     };
                     self.focus = true;
                 }
-                y += STEP;
+                y += step;
             }
             ui.set_min_height(y - top + 4.);
         });
         p.hline(13. ..=width - 13., h - 53., Stroke::new(1_f32, line()));
-        if row(ui, h - 44., "Settings", Icon::Settings, false).clicked() {
+        let settings = nav_button(
+            ui,
+            h - 44.,
+            34.,
+            "Settings",
+            Icon::Settings,
+            false,
+            expanded,
+        );
+        if settings.clicked() {
             self.settings(ui.ctx())
         }
         if next != expanded {
@@ -206,27 +240,32 @@ impl App {
 pub(super) fn nav_button(
     ui: &mut Ui,
     y: f32,
+    height: f32,
     name: &str,
     icon: Icon,
     active: bool,
     expanded: bool,
 ) -> Response {
     let r = if expanded {
-        rect(12., y, FULL - 24., 34.)
+        rect(12., y, FULL - 24., height)
     } else {
-        rect(10., y, 36., 34.)
+        rect(10., y, 36., height)
     };
     let resp = ui
         .interact(r, ui.auto_id_with("nav"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     ui.skip_ahead_auto_ids(1);
+    if resp.gained_focus() {
+        // At once: one Tab after another would stop a movement half way.
+        resp.scroll_to_me_animation(None, style::ScrollAnimation::none());
+    }
     let p = ui.painter();
     if active || resp.hovered() {
         p.rect_filled(r, 8, if active { rgb(0xdfeeff) } else { rgb(0xecf0f5) });
     }
     symbol(
         p,
-        pos2(if expanded { 34. } else { RAIL / 2. }, y + 17.),
+        pos2(if expanded { 34. } else { RAIL / 2. }, r.center().y),
         19.,
         if active { blue() } else { rgb(0x617087) },
         icon,
@@ -235,7 +274,7 @@ pub(super) fn nav_button(
     if expanded {
         clipped(
             p,
-            pos2(54., y + 17.),
+            pos2(54., r.center().y),
             FULL - 78.,
             name,
             if active {
@@ -264,4 +303,69 @@ fn sidebar_defaults_and_snap() {
     assert!(restored.sidebar_expanded);
     assert_eq!(restored.saved, ["invoice"]);
     assert_eq!(restored.theme, "Dark");
+}
+
+#[test]
+fn every_row_is_reached_in_the_smallest_window() {
+    // As they are where there is room, closer where there is less, and never
+    // so close that they are hard to hit.
+    assert_eq!(step(600., 14, 38.), STEP);
+    assert_eq!(step(517., 15, 38.), 31.);
+    assert_eq!(step(391., 15, 38.), TIGHT);
+
+    // The room in a window 520 high, and more rows than go in it.
+    let area = rect(0., 68., RAIL, 520. - 129.);
+    let last = std::cell::Cell::new(Rect::NOTHING);
+    let focused = std::cell::Cell::new(false);
+    let ctx = Context::default();
+    let frame = |events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(rect(0., 0., 780., 520.)),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                list(ui, area, |ui| {
+                    let top = ui.max_rect().top();
+                    for i in 0..20 {
+                        let y = top + i as f32 * TIGHT;
+                        let r = nav_button(ui, y, TIGHT - 2., "Row", Icon::Doc, false, false);
+                        last.set(r.rect);
+                        focused.set(r.has_focus());
+                    }
+                    ui.set_min_height(20. * TIGHT + 4.);
+                });
+            });
+        });
+        last.get()
+    };
+    let at = area.center();
+    assert!(frame(vec![Event::PointerMoved(at)]).top() > area.bottom());
+    frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., -1000.),
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..60 {
+        frame(vec![]);
+    }
+    assert!(area.contains_rect(last.get()), "{:?}", last.get());
+    // And with Tab, from the first row to the last.
+    let tab = |pressed| Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let mut tabs = 0;
+    while !focused.get() {
+        frame(vec![tab(true)]);
+        frame(vec![tab(false)]);
+        tabs += 1;
+        assert!(tabs < 30, "never on the last row");
+    }
+    frame(vec![]);
+    assert!(area.contains_rect(last.get()), "{:?}", last.get());
 }
