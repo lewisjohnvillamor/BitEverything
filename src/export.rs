@@ -57,19 +57,17 @@ pub fn export(
     open.write(true).create_new(true);
     // Whoever may not read the file it replaces may not read this one.
     #[cfg(unix)]
-    let rights = fs::metadata(file).ok().map(|m| m.permissions());
+    let older = fs::metadata(file).ok();
     #[cfg(unix)]
-    if rights.is_some() {
+    if older.is_some() {
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     }
     match open.open(beside) {
         Ok(out) => {
             let done = fill(out);
             #[cfg(unix)]
-            if let (Ok(()), Some(rights)) = (&done, rights) {
-                // Some disks keep no rights and refuse. What is there then is
-                // no more open than it was.
-                let _ = fs::set_permissions(beside, rights);
+            if let (Ok(()), Some(older)) = (&done, older) {
+                pass_on(&older, file, beside);
             }
             if let Err(e) = done.and_then(|()| fs::rename(beside, file)) {
                 let _ = fs::remove_file(beside);
@@ -79,6 +77,137 @@ pub fn export(
         Err(_) => fill(fs::File::create(file)?)?,
     }
     Ok(found.hits.len())
+}
+
+/// Let those read `new` who may read `old`, which it is to replace, and nobody
+/// else. Until then only its owner may.
+#[cfg(unix)]
+fn pass_on(older: &fs::Metadata, old: &Path, new: &Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+    let mut mode = older.mode() & 0o777;
+    // Only root may give a file away, and others only to a group of theirs.
+    let kept = chown(new, Some(older.uid()), Some(older.gid())).is_ok()
+        || chown(new, None, Some(older.gid())).is_ok()
+        || fs::metadata(new).is_ok_and(|m| m.gid() == older.gid());
+    if !kept {
+        mode = without_group(mode);
+    }
+    // With a list of its own the group's part of the mode is the most anyone
+    // on that list may do, and not what the group may.
+    if !pass_on_list(old, new) {
+        mode &= 0o700;
+    }
+    // Some disks keep no rights and refuse. What is there then is no more
+    // open than it was.
+    let _ = fs::set_permissions(new, fs::Permissions::from_mode(mode));
+}
+
+/// The rights of a file whose group could not be kept. Those of the old group
+/// are now anyone, and those of the new one were, so both get only what both
+/// had.
+#[cfg(unix)]
+fn without_group(mode: u32) -> u32 {
+    let both = mode >> 3 & mode & 0o7;
+    mode & 0o700 | both << 3 | both
+}
+
+/// Copy the list of people and groups with rights of their own, and tell
+/// whether `new` now has the same as `old`, be it none.
+#[cfg(target_os = "linux")]
+fn pass_on_list(old: &Path, new: &Path) -> bool {
+    match lists::get(old) {
+        Ok(None) => true,
+        Ok(Some(list)) => lists::set(new, &list).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// The access list of a file, as the kernel lays it out.
+#[cfg(target_os = "linux")]
+mod lists {
+    use std::{
+        ffi::{CStr, CString, c_char, c_int, c_void},
+        io,
+        os::unix::ffi::OsStrExt,
+        path::Path,
+    };
+    unsafe extern "C" {
+        // Paths and names are NUL terminated. The first returns how many
+        // bytes it wrote to `value`, at most `size`, or -1.
+        fn getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            size: usize,
+        ) -> isize;
+        fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            flags: c_int,
+        ) -> c_int;
+    }
+    const NAME: &CStr = c"system.posix_acl_access";
+
+    pub fn get(path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // The most the kernel hands out.
+        let mut list = vec![0_u8; 1 << 16];
+        let value = list.as_mut_ptr().cast();
+        let size = unsafe { getxattr(path.as_ptr(), NAME.as_ptr(), value, list.len()) };
+        if size >= 0 {
+            list.truncate(size as usize);
+            return Ok(Some(list));
+        }
+        const ENODATA: i32 = 61;
+        const EOPNOTSUPP: i32 = 95;
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // There is none, or the disk does not know of any.
+            Some(ENODATA | EOPNOTSUPP) => Ok(None),
+            _ => Err(e),
+        }
+    }
+
+    pub fn set(path: &Path, list: &[u8]) -> io::Result<()> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        let value = list.as_ptr().cast();
+        match unsafe { setxattr(path.as_ptr(), NAME.as_ptr(), value, list.len(), 0) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pass_on_list(old: &Path, new: &Path) -> bool {
+    use std::{
+        ffi::{CString, c_char, c_int, c_void},
+        os::unix::ffi::OsStrExt,
+    };
+    unsafe extern "C" {
+        // Both paths are NUL terminated, and the state may be null.
+        fn copyfile(
+            from: *const c_char,
+            to: *const c_char,
+            state: *mut c_void,
+            flags: u32,
+        ) -> c_int;
+    }
+    const COPYFILE_ACL: u32 = 1;
+    let text = |p: &Path| CString::new(p.as_os_str().as_bytes());
+    let (Ok(old), Ok(new)) = (text(old), text(new)) else {
+        return false;
+    };
+    unsafe {
+        copyfile(
+            old.as_ptr(),
+            new.as_ptr(),
+            std::ptr::null_mut(),
+            COPYFILE_ACL,
+        ) >= 0
+    }
 }
 
 fn list(found: &Results, out: &mut impl Write) -> io::Result<()> {
@@ -186,6 +315,88 @@ mod tests {
             assert_eq!(cell(name), format!("\"'{name}\""));
         }
         assert_eq!(cell("a=1"), "\"a=1\"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_that_is_lost_opens_the_file_to_nobody() {
+        for (had, has) in [
+            (0o640, 0o600),
+            (0o644, 0o644),
+            (0o604, 0o600),
+            (0o664, 0o644),
+            (0o600, 0o600),
+            (0o666, 0o666),
+            (0o755, 0o755),
+        ] {
+            assert_eq!(without_group(had), has, "{had:o}");
+        }
+    }
+
+    /// Root may give a file to any group, as the tests on Linux often run.
+    /// Anyone else can only try with the groups they are in.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_written_over_keeps_its_owner_and_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+        let folder = std::env::temp_dir().join(format!("bit-group-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.txt");
+        fs::write(&file, "older").unwrap();
+        let given = chown(&file, Some(4321), Some(1234)).is_ok();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let old = fs::metadata(&file).unwrap();
+        let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
+        export(&file, Query::default(), snapshot, false).unwrap();
+        let new = fs::metadata(&file).unwrap();
+        assert_ne!((new.ino(), new.len()), (old.ino(), old.len()));
+        assert_eq!(new.mode(), old.mode());
+        assert_eq!((new.uid(), new.gid()), (old.uid(), old.gid()));
+        assert!(!given || (new.uid(), new.gid()) == (4321, 1234));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Someone with a right of their own keeps it, and the group does not get
+    /// what only they had.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_written_over_keeps_its_list_of_rights() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let folder = std::env::temp_dir().join(format!("bit-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let (old, new) = (folder.join("old"), folder.join("new"));
+        fs::write(&old, "").unwrap();
+        fs::write(&new, "").unwrap();
+        // Version 2, then what, which rights and whose: the owner writes, user
+        // 4321 reads, the group and all others do nothing, and nobody listed
+        // may do more than read.
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        let any = u32::MAX;
+        for (what, rights, whose) in [
+            (1_u16, 6_u16, any),
+            (2, 4, 4321),
+            (4, 0, any),
+            (16, 4, any),
+            (32, 0, any),
+        ] {
+            list.extend(what.to_le_bytes());
+            list.extend(rights.to_le_bytes());
+            list.extend(whose.to_le_bytes());
+        }
+        // Not every disk has such lists.
+        if lists::set(&old, &list).is_ok() {
+            let older = fs::metadata(&old).unwrap();
+            // The mode alone would let the group read.
+            assert_eq!(older.permissions().mode() & 0o777, 0o640);
+            pass_on(&older, &old, &new);
+            assert_eq!(lists::get(&new).unwrap().unwrap(), list);
+            assert_eq!(fs::metadata(&new).unwrap().mode(), older.mode());
+        } else {
+            println!("Export: no lists of rights on this disk");
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
