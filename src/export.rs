@@ -116,7 +116,8 @@ fn without_group(mode: u32) -> u32 {
 #[cfg(target_os = "linux")]
 fn pass_on_list(old: &Path, new: &Path) -> bool {
     match lists::get(old) {
-        Ok(None) => true,
+        // A new file may have taken one from its folder.
+        Ok(None) => lists::clear(new).is_ok(),
         Ok(Some(list)) => lists::set(new, &list).is_ok(),
         Err(_) => false,
     }
@@ -147,8 +148,11 @@ mod lists {
             size: usize,
             flags: c_int,
         ) -> c_int;
+        fn removexattr(path: *const c_char, name: *const c_char) -> c_int;
     }
     const NAME: &CStr = c"system.posix_acl_access";
+    const ENODATA: i32 = 61;
+    const EOPNOTSUPP: i32 = 95;
 
     pub fn get(path: &Path) -> io::Result<Option<Vec<u8>>> {
         let path = CString::new(path.as_os_str().as_bytes())?;
@@ -160,8 +164,6 @@ mod lists {
             list.truncate(size as usize);
             return Ok(Some(list));
         }
-        const ENODATA: i32 = 61;
-        const EOPNOTSUPP: i32 = 95;
         let e = io::Error::last_os_error();
         match e.raw_os_error() {
             // There is none, or the disk does not know of any.
@@ -171,15 +173,33 @@ mod lists {
     }
 
     pub fn set(path: &Path, list: &[u8]) -> io::Result<()> {
+        put(path, NAME, list)
+    }
+
+    pub fn put(path: &Path, name: &CStr, list: &[u8]) -> io::Result<()> {
         let path = CString::new(path.as_os_str().as_bytes())?;
         let value = list.as_ptr().cast();
-        match unsafe { setxattr(path.as_ptr(), NAME.as_ptr(), value, list.len(), 0) } {
+        match unsafe { setxattr(path.as_ptr(), name.as_ptr(), value, list.len(), 0) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
         }
     }
+
+    pub fn clear(path: &Path) -> io::Result<()> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        if unsafe { removexattr(path.as_ptr(), NAME.as_ptr()) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(ENODATA | EOPNOTSUPP) => Ok(()),
+            _ => Err(e),
+        }
+    }
 }
 
+/// Copy the list of people and groups with rights of their own, and tell
+/// whether `new` now has the same as `old`, be it none.
 #[cfg(target_os = "macos")]
 fn pass_on_list(old: &Path, new: &Path) -> bool {
     use std::{
@@ -187,26 +207,35 @@ fn pass_on_list(old: &Path, new: &Path) -> bool {
         os::unix::ffi::OsStrExt,
     };
     unsafe extern "C" {
-        // Both paths are NUL terminated, and the state may be null.
-        fn copyfile(
-            from: *const c_char,
-            to: *const c_char,
-            state: *mut c_void,
-            flags: u32,
-        ) -> c_int;
+        // Paths are NUL terminated. A list handed out is ours to free, and
+        // null when there is none or it cannot be read.
+        fn acl_get_file(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_set_file(path: *const c_char, kind: c_int, list: *mut c_void) -> c_int;
+        fn acl_free(list: *mut c_void) -> c_int;
     }
-    const COPYFILE_ACL: u32 = 1;
+    const EXTENDED: c_int = 0x100;
+    const ENOENT: i32 = 2;
     let text = |p: &Path| CString::new(p.as_os_str().as_bytes());
     let (Ok(old), Ok(new)) = (text(old), text(new)) else {
         return false;
     };
     unsafe {
-        copyfile(
-            old.as_ptr(),
-            new.as_ptr(),
-            std::ptr::null_mut(),
-            COPYFILE_ACL,
-        ) >= 0
+        let mut list = acl_get_file(old.as_ptr(), EXTENDED);
+        if list.is_null() {
+            // The file is there, so this says that it has no list. The new one
+            // may have taken one from its folder, which an empty one replaces.
+            if io::Error::last_os_error().raw_os_error() != Some(ENOENT) {
+                return false;
+            }
+            list = acl_init(1);
+            if list.is_null() {
+                return false;
+            }
+        }
+        let done = acl_set_file(new.as_ptr(), EXTENDED, list) == 0;
+        acl_free(list);
+        done
     }
 }
 
@@ -357,6 +386,19 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A list as the kernel has it: version 2, then what, which rights and
+    /// whose.
+    #[cfg(target_os = "linux")]
+    fn rights(of: [(u16, u16, u32); 5]) -> Vec<u8> {
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (what, rights, whose) in of {
+            list.extend(what.to_le_bytes());
+            list.extend(rights.to_le_bytes());
+            list.extend(whose.to_le_bytes());
+        }
+        list
+    }
+
     /// Someone with a right of their own keeps it, and the group does not get
     /// what only they had.
     #[cfg(target_os = "linux")]
@@ -369,22 +411,15 @@ mod tests {
         let (old, new) = (folder.join("old"), folder.join("new"));
         fs::write(&old, "").unwrap();
         fs::write(&new, "").unwrap();
-        // Version 2, then what, which rights and whose: the owner writes, user
-        // 4321 reads, the group and all others do nothing, and nobody listed
-        // may do more than read.
-        let mut list = 2_u32.to_le_bytes().to_vec();
-        let any = u32::MAX;
-        for (what, rights, whose) in [
-            (1_u16, 6_u16, any),
+        // The owner writes, user 4321 reads, the group and all others do
+        // nothing, and nobody listed may do more than read.
+        let list = rights([
+            (1, 6, u32::MAX),
             (2, 4, 4321),
-            (4, 0, any),
-            (16, 4, any),
-            (32, 0, any),
-        ] {
-            list.extend(what.to_le_bytes());
-            list.extend(rights.to_le_bytes());
-            list.extend(whose.to_le_bytes());
-        }
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ]);
         // Not every disk has such lists.
         if lists::set(&old, &list).is_ok() {
             let older = fs::metadata(&old).unwrap();
@@ -395,6 +430,79 @@ mod tests {
             assert_eq!(fs::metadata(&new).unwrap().mode(), older.mode());
         } else {
             println!("Export: no lists of rights on this disk");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A folder may give every new file in it a list. A file that had none is
+    /// not opened to those on it by being written over.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_written_over_takes_no_list_from_its_folder() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let folder = std::env::temp_dir().join(format!("bit-taken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.txt");
+        fs::write(&file, "older").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        // User 4321 may read whatever is made here.
+        let list = rights([
+            (1, 6, u32::MAX),
+            (2, 4, 4321),
+            (4, 4, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ]);
+        let given = lists::put(&folder, c"system.posix_acl_default", &list).is_ok();
+        if given {
+            let other = folder.join("other");
+            fs::write(&other, "").unwrap();
+            assert!(lists::get(&other).unwrap().is_some());
+        } else {
+            println!("Export: no lists of rights on this disk, so none to take");
+        }
+        let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
+        export(&file, Query::default(), snapshot, false).unwrap();
+        assert!(lists::get(&file).unwrap().is_none());
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The same on a Mac, and a file with a list keeps it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_written_over_keeps_its_own_list_and_takes_no_other() {
+        use std::process::Command;
+        let folder = std::env::temp_dir().join(format!("bit-taken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let (plain, listed) = (folder.join("plain.txt"), folder.join("listed.txt"));
+        fs::write(&plain, "older").unwrap();
+        fs::write(&listed, "older").unwrap();
+        let allow = |rule: &str, path: &Path| {
+            let done = Command::new("chmod").args(["+a", rule]).arg(path).status();
+            assert!(done.unwrap().success());
+        };
+        let shown = |path: &Path| {
+            let out = Command::new("ls").arg("-le").arg(path).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        allow("staff allow read", &listed);
+        allow("everyone allow read,file_inherit", &folder);
+        let other = folder.join("other");
+        fs::write(&other, "").unwrap();
+        assert!(shown(&other).contains("everyone"), "{}", shown(&other));
+        for file in [&plain, &listed] {
+            let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
+            export(file, Query::default(), snapshot, false).unwrap();
+            assert!(!shown(file).contains("everyone"), "{}", shown(file));
+            assert_eq!(
+                shown(file).contains("staff allow read"),
+                file == &listed,
+                "{}",
+                shown(file)
+            );
         }
         fs::remove_dir_all(&folder).unwrap();
     }
