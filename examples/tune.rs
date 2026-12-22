@@ -186,6 +186,12 @@ fn main() {
         ("path+name", "path:config readme", Sort::Best, false),
         ("date:today", "date:today", Sort::Best, false),
         ("size:>1gb", "size:>1gb", Sort::Size, true),
+        ("either", "invoice|quokka", Sort::Best, false),
+        ("either type", "ext:ttf|ext:mkv", Sort::Best, false),
+        ("group", "<invoice 7>|<lib config>", Sort::Best, false),
+        ("wildcard", "inv*7*.pdf", Sort::Best, false),
+        ("folder:", "folder:lib", Sort::Best, false),
+        ("size range", "size:1mb..5mb", Sort::Size, true),
         ("regex", "regex:^scan-\\d+1\\.png$", Sort::Best, false),
     ] {
         if value("--only").is_some_and(|o| !label.contains(o.as_str())) {

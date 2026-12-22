@@ -1214,6 +1214,9 @@ impl Query {
         // The kinds a file with one of the wanted extensions can be: its
         // kind comes from its extension alone.
         let mut kinds = [true; Kind::ALL.len()];
+        // Within which sizes and dates it all is: compared straight away,
+        // which is the quickest to do for every entry there is.
+        let (mut sizes, mut dates) = (0..=u64::MAX, i64::MIN..=i64::MAX);
         terms.retain(|term| {
             let mut these = [false; Kind::ALL.len()];
             match &term.field {
@@ -1226,10 +1229,19 @@ impl Query {
                     these = [term.negate; Kind::ALL.len()];
                     these[Kind::Folder as usize] = !term.negate;
                 }
+                Field::Size(from, to) if !term.negate => {
+                    sizes = *sizes.start().max(from)..=*sizes.end().min(to);
+                    these = [true; Kind::ALL.len()];
+                    these[Kind::Folder as usize] = false;
+                }
+                Field::Date(from, to) if !term.negate => {
+                    dates = *dates.start().max(from)..=*dates.end().min(to);
+                    return false;
+                }
                 _ => return true,
             }
             kinds.iter_mut().zip(these).for_each(|(k, t)| *k &= t);
-            !matches!(term.field, Field::Folder)
+            matches!(term.field, Field::Extension(_))
         });
         if let Some(kind) = self.kind {
             for (i, k) in kinds.iter_mut().enumerate() {
@@ -1383,7 +1395,9 @@ impl Query {
             .map(|f| Needs::of(std::iter::once(f.needle())))
             .collect();
         // Every entry of an allowed folder matches.
-        let every = required.is_none() && terms.is_empty() && kinds == [true; Kind::ALL.len()];
+        let ranged = sizes != (0..=u64::MAX) || dates != (i64::MIN..=i64::MAX);
+        let every =
+            required.is_none() && terms.is_empty() && !ranged && kinds == [true; Kind::ALL.len()];
         let bar = AtomicU64::new(u64::MAX);
         // The best k of all blocks are among the best k of each share of
         // them, so shares can be searched apart and merged exactly.
@@ -1473,6 +1487,7 @@ impl Query {
                 // Whether an entry agrees with the terms still to be tested.
                 let test = |ei: usize, e: &Entry| -> bool {
                     kinds[e.kind() as usize]
+                        && (!ranged || sizes.contains(&e.size()) && dates.contains(&e.modified()))
                         && terms.iter().all(|term| {
                             let found = match &term.field {
                                 // Read later, once everything else agrees.
