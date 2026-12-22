@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     rename::{self, rename},
-    trash::{MOVE_TO_TRASH, TRASH, trash},
+    trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
 
 /// Opening more than this at once asks first.
@@ -104,17 +104,37 @@ fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// What became of moving `paths` to the trash, in a sentence.
-fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<(), String>) -> String {
+fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>) -> String {
     let mut stayed: Option<(&Path, String)> = None;
+    let mut lost = vec![];
     let mut done = 0;
     for path in paths {
         match each(path) {
-            Ok(()) => done += 1,
+            Ok(Went::ToTrash) => done += 1,
+            Ok(Went::ForGood) => lost.push(path),
             Err(e) if stayed.is_none() => stayed = Some((path, e)),
             Err(_) => {}
         }
     }
-    match (stayed, paths) {
+    // What cannot be brought back comes first.
+    let lost = match &lost[..] {
+        [] => String::new(),
+        [one] => format!(
+            "{} was deleted for good. The {TRASH} did not take it. ",
+            quoted(one)
+        ),
+        some => format!(
+            "{} were deleted for good. The {TRASH} did not take them. ",
+            items(some.len())
+        ),
+    };
+    if !lost.is_empty() && done == 0 && stayed.is_none() {
+        return lost.trim_end().into();
+    }
+    let rest = match (stayed, paths) {
+        (None, all) if !lost.is_empty() => {
+            format!("Moved {} of {}.", number(done), items(all.len()))
+        }
         (None, [one]) => format!("Moved {} to the {TRASH}", quoted(one)),
         (None, all) => format!("Moved {} to the {TRASH}", items(all.len())),
         (Some((path, e)), [_]) => format!("{} was not moved. {e}", quoted(path)),
@@ -124,7 +144,8 @@ fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<(), String>) -
             items(all.len()),
             quoted(path)
         ),
-    }
+    };
+    lost + &rest
 }
 
 /// Types the system runs as programs or settings rather than opens as
@@ -818,13 +839,13 @@ impl App {
     ) -> bool {
         some(ui, &paths.iter().collect::<Vec<_>>());
         let about = format!(
-            "{}You can bring {} back from the {TRASH}.",
+            "{}{}",
             if folders {
                 "Folders go with everything in them. "
             } else {
                 ""
             },
-            if paths.len() == 1 { "it" } else { "them" },
+            promise(paths.len() == 1),
         );
         ui.label(RichText::new(about).size(12.).color(muted()));
         let (go, cancel) = self.choice(ui, MOVE_TO_TRASH);
@@ -969,11 +990,11 @@ mod tests {
     fn the_message_says_what_stayed() {
         let all = paths(&["/a/one.txt", "/a/two.txt", "/a/three.txt"]);
         assert_eq!(
-            moved(&all[..1], |_| Ok(())),
+            moved(&all[..1], |_| Ok(Went::ToTrash)),
             format!("Moved “one.txt” to the {TRASH}")
         );
         assert_eq!(
-            moved(&all, |_| Ok(())),
+            moved(&all, |_| Ok(Went::ToTrash)),
             format!("Moved 3 items to the {TRASH}")
         );
         assert_eq!(
@@ -984,12 +1005,40 @@ mod tests {
             if p.ends_with("two.txt") {
                 Err("No.".into())
             } else {
-                Ok(())
+                Ok(Went::ToTrash)
             }
         };
         assert_eq!(
             moved(&all, two),
             "Moved 2 of 3 items. “two.txt” was not moved. No."
+        );
+        // One deleted for good is never said to have moved.
+        assert_eq!(
+            moved(&all[..1], |_| Ok(Went::ForGood)),
+            format!("“one.txt” was deleted for good. The {TRASH} did not take it.")
+        );
+        assert_eq!(
+            moved(&all, |_| Ok(Went::ForGood)),
+            format!("3 items were deleted for good. The {TRASH} did not take them.")
+        );
+        let some = |p: &Path| match p.file_stem().unwrap().to_str().unwrap() {
+            "one" => Ok(Went::ForGood),
+            "two" => two(p),
+            _ => Ok(Went::ToTrash),
+        };
+        assert_eq!(
+            moved(&all, some),
+            format!(
+                "“one.txt” was deleted for good. The {TRASH} did not take it. \
+                 Moved 1 of 3 items. “two.txt” was not moved. No."
+            )
+        );
+        assert_eq!(
+            moved(&[all[0].clone(), all[2].clone()], some),
+            format!(
+                "“one.txt” was deleted for good. The {TRASH} did not take it. \
+                 Moved 1 of 2 items."
+            )
         );
     }
 

@@ -42,7 +42,7 @@ You can always [build from source](#build-from-source).
 - Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
-- Select several results to open, copy, cut, drag or move to the trash, and rename one in place. Nothing is ever deleted for good. [What each action does](docs/desktop.md#acting-on-results).
+- Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
 - Export every match as CSV or a list of paths.
 - A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
 - A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.

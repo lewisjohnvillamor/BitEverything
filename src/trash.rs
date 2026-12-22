@@ -1,6 +1,7 @@
-//! Move files and folders to the system's trash. Nothing here deletes: when
-//! the trash cannot take an item, it stays where it is and the reason is
-//! returned.
+//! Move files and folders to the system's trash. Nothing here asks for an
+//! item to be deleted: when the trash cannot take it, it stays where it is
+//! and the reason is returned. Windows alone may delete one for good all the
+//! same, such as a file larger than the Recycle Bin, and that is told.
 use std::path::Path;
 
 /// What the system calls it.
@@ -19,8 +20,30 @@ pub const MOVE_TO_TRASH: &str = if cfg!(windows) {
     "Move to trash"
 };
 
+/// Where an item went that is no longer in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Went {
+    ToTrash,
+    /// Deleted by Windows, which did not put it in the Recycle Bin.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ForGood,
+}
+
+/// Whether it can be had back, for whoever is asked before it goes.
+pub fn promise(one: bool) -> String {
+    let it = if one { "it" } else { "them" };
+    // Windows is to ask before it deletes such an item for good, but nowhere
+    // says that it always will.
+    let but = match (cfg!(windows), one) {
+        (false, _) => "",
+        (true, true) => ", unless it is too large to fit there",
+        (true, false) => ", except any too large to fit there",
+    };
+    format!("You can bring {it} back from the {TRASH}{but}.")
+}
+
 /// Move `path` to the trash. A link goes there itself, not what it leads to.
-pub fn trash(path: &Path) -> Result<(), String> {
+pub fn trash(path: &Path) -> Result<Went, String> {
     // The shell would take the file beside it.
     if !crate::rename::reachable(path) {
         return Err(crate::rename::UNREACHABLE.into());
@@ -28,12 +51,119 @@ pub fn trash(path: &Path) -> Result<(), String> {
     if path.symlink_metadata().is_err() {
         return Err("It has moved or been deleted.".into());
     }
-    system::trash(path)?;
     // Nothing is claimed that did not happen.
-    if path.symlink_metadata().is_ok() {
-        return Err(format!("The {TRASH} did not take it."));
+    #[cfg(windows)]
+    return system::trash(path).verdict(path.symlink_metadata().is_ok());
+    #[cfg(not(windows))]
+    {
+        system::trash(path)?;
+        if path.symlink_metadata().is_ok() {
+            return Err(format!("The {TRASH} did not take it."));
+        }
+        Ok(Went::ToTrash)
     }
-    Ok(())
+}
+
+/// What Windows told of one item it was to recycle.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Told {
+    // How the whole call ended, and whether something was called off.
+    status: i32,
+    aborted: bool,
+    // It was about to be deleted for good, which was refused.
+    refused: bool,
+    // How the last thing it dealt with ended, and whether that is in the
+    // bin. The item comes after what is in it.
+    last: Option<(i32, bool)>,
+    // Something was deleted for good, be it only a file in the folder.
+    lost: bool,
+}
+
+#[cfg(any(windows, test))]
+impl Told {
+    fn done(&mut self, status: i32, in_bin: bool) {
+        // Other codes that are no failure say that it was passed over.
+        const CHILDREN_TOO: i32 = 0x0027_0008;
+        self.last = Some((status, in_bin));
+        self.lost |= !in_bin && matches!(status, 0 | CHILDREN_TOO);
+    }
+
+    fn verdict(self, there: bool) -> Result<Went, String> {
+        if !there {
+            return match self.last {
+                Some((0.., true)) => Ok(Went::ToTrash),
+                // Gone, and not a word of the bin.
+                Some((0.., false)) => Ok(Went::ForGood),
+                _ if self.status >= 0 && !self.aborted => Ok(Went::ForGood),
+                _ => Err(self.reason()),
+            };
+        }
+        let reason = self.reason();
+        Err(if self.lost {
+            format!("Some of what was in it was deleted for good. {reason}")
+        } else {
+            reason
+        })
+    }
+
+    // Whether nothing here says why it is still there.
+    fn unclear(&self) -> bool {
+        let told = |l: (i32, bool)| l.0 < 0 || l.0 == USER_IGNORED;
+        !self.refused
+            && !self.last.is_some_and(told)
+            && (self.status >= 0 || self.status == ABORTED)
+    }
+
+    fn reason(self) -> String {
+        match (self.last, self.status) {
+            _ if self.refused => "The Recycle Bin is not available for it.".into(),
+            (Some((USER_IGNORED, _)), _) => words(CANCELLED),
+            (Some((status @ ..0, _)), _) | (_, status @ ..0) => words(status),
+            _ if self.aborted => words(ABORTED),
+            _ => format!("The {TRASH} did not take it."),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+const CANCELLED: i32 = 0x8027_0000_u32 as i32;
+#[cfg(any(windows, test))]
+const USER_IGNORED: i32 = 0x0027_0005;
+// E_ABORT, with which a call is given up for any reason at all.
+#[cfg(any(windows, test))]
+const ABORTED: i32 = 0x8000_4004_u32 as i32;
+
+/// What a code of the shell says, which has no words of its own for most of
+/// them. They are those of sherrors.h that a file going to the bin may meet.
+#[cfg(any(windows, test))]
+fn words(code: i32) -> String {
+    match code as u32 {
+        // By the person, in a question Windows asked. The last is the
+        // system's own code for it.
+        0x8027_0000 | 0x8027_0001 | 0x8007_04c7 => "You cancelled it.",
+        0x8000_4004 => "The move was cancelled.",
+        // The file, or one in the folder. Then the system's codes for that.
+        0x8027_0027 | 0x8027_0028 | 0x8007_0020 | 0x8007_0021 => {
+            "It is open in another program. Close it there and try again."
+        }
+        0x8027_0002 | 0x8027_0021 | 0x8027_0022 | 0x8027_003f | 0x8007_0005 => {
+            "You do not have permission to move it."
+        }
+        0x8027_0036 | 0x8027_003a => "The Recycle Bin is not available for it.",
+        0x8027_0037 => "It is too large for the Recycle Bin.",
+        0x8027_001d | 0x8027_001e | 0x8027_0038 => "Its path is too long for the Recycle Bin.",
+        0x8027_0023 | 0x8027_0024 | 0x8007_0002 | 0x8007_0003 => "It has moved or been deleted.",
+        0x8027_0025 | 0x8027_0026 => "The network drive is not connected.",
+        0x8027_0032 | 0x8027_0033 => "The disk is full.",
+        // A code of the system's inside one of the shell's.
+        0x8007_0000..=0x8007_ffff => {
+            let e = std::io::Error::from_raw_os_error(code & 0xffff);
+            return crate::rename::reason(&e);
+        }
+        code => return format!("Windows could not move it. Error 0x{code:08X}."),
+    }
+    .into()
 }
 
 /// The trash as freedesktop.org describes it, which every Linux file manager
@@ -336,15 +466,30 @@ mod system {
 /// asks beforehand, and that calls it off unless the item is to be recycled.
 #[cfg(windows)]
 mod system {
-    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut};
+    use super::{ABORTED as E_ABORT, Told};
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+        path::Path,
+        ptr::null_mut,
+        sync::{
+            Mutex, MutexGuard, PoisonError,
+            atomic::{AtomicU32, Ordering},
+        },
+    };
     use windows_sys::{
-        Win32::{System::Com::*, UI::Shell::*},
+        Win32::{
+            Storage::FileSystem::{
+                DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            },
+            System::Com::*,
+            UI::Shell::*,
+        },
         core::{GUID, HRESULT, PCWSTR},
     };
 
     const S_OK: HRESULT = 0;
     const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
-    const E_ABORT: HRESULT = 0x8000_4004_u32 as i32;
     const UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
     const OPERATION: GUID = GUID::from_u128(0x947aab5f_0a5c_4c13_b4d6_4bf7836fc9f8);
     const PROGRESS_SINK: GUID = GUID::from_u128(0x04b0f1a7_9490_44bc_96e1_4296a31252e2);
@@ -430,31 +575,85 @@ mod system {
         };
         let known = same(&UNKNOWN) || same(&PROGRESS_SINK);
         unsafe { *out = if known { this } else { null_mut() } };
-        if known { S_OK } else { E_NOINTERFACE }
+        if known {
+            unsafe { add(this) };
+            S_OK
+        } else {
+            E_NOINTERFACE
+        }
     }
-    // The one sink is never freed, so there is nothing to count.
-    unsafe extern "system" fn count(_: This) -> u32 {
-        1
+
+    /// The sink of one item: its table of calls, how many hold it, and what
+    /// it has heard so far, on whichever thread.
+    #[repr(C)]
+    struct Sink {
+        table: &'static SinkTable,
+        held: AtomicU32,
+        told: Mutex<Told>,
+    }
+    impl Sink {
+        // Held once, by what is returned.
+        fn made() -> Owned {
+            let sink = Self {
+                table: &SINK,
+                held: AtomicU32::new(1),
+                told: Mutex::default(),
+            };
+            Owned(Box::into_raw(Box::new(sink)).cast())
+        }
+        // `this` has to be a sink, held for as long as the answer is.
+        unsafe fn told<'a>(this: This) -> MutexGuard<'a, Told> {
+            let sink = unsafe { &*this.cast::<Self>() };
+            sink.told.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+    unsafe extern "system" fn add(this: This) -> u32 {
+        // Whoever calls holds it.
+        unsafe { &*this.cast::<Sink>() }
+            .held
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
+    unsafe extern "system" fn release(this: This) -> u32 {
+        // Whoever calls held it until now.
+        let left = unsafe { &*this.cast::<Sink>() }
+            .held
+            .fetch_sub(1, Ordering::AcqRel)
+            - 1;
+        if left == 0 {
+            // It came out of a box, and nobody has it any more.
+            drop(unsafe { Box::from_raw(this.cast::<Sink>()) });
+        }
+        left
     }
     unsafe extern "system" fn pass(_: This) -> HRESULT {
         S_OK
     }
-    unsafe extern "system" fn pre_delete(_: This, flags: u32, _: This) -> HRESULT {
+    unsafe extern "system" fn pre_delete(this: This, flags: u32, _: This) -> HRESULT {
         // Without this flag the item would be gone for good.
         if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE as u32 != 0 {
             S_OK
         } else {
+            unsafe { Sink::told(this) }.refused = true;
             E_ABORT
         }
     }
+    unsafe extern "system" fn post_delete(
+        this: This,
+        _: u32,
+        _: This,
+        status: HRESULT,
+        in_bin: This,
+    ) -> HRESULT {
+        // The item as it is in the bin, or none when it was deleted for good.
+        unsafe { Sink::told(this) }.done(status, !in_bin.is_null());
+        S_OK
+    }
 
-    // Nothing but a pointer to constant functions, shared by every call.
-    #[repr(C)]
-    struct Sink(&'static SinkTable);
-    static SINK: Sink = Sink(&SinkTable {
+    static SINK: SinkTable = SinkTable {
         query,
-        add: count,
-        release: count,
+        add,
+        release,
         start: pass,
         finish: {
             unsafe extern "system" fn f(_: This, _: HRESULT) -> HRESULT {
@@ -486,12 +685,7 @@ mod system {
         pre_copy: pre_transfer,
         post_copy: post_transfer,
         pre_delete,
-        post_delete: {
-            unsafe extern "system" fn f(_: This, _: u32, _: This, _: HRESULT, _: This) -> HRESULT {
-                S_OK
-            }
-            f
-        },
+        post_delete,
         pre_new: {
             unsafe extern "system" fn f(_: This, _: u32, _: This, _: PCWSTR) -> HRESULT {
                 S_OK
@@ -522,7 +716,7 @@ mod system {
         reset: pass,
         pause: pass,
         resume: pass,
-    });
+    };
     unsafe extern "system" fn pre_transfer(
         _: This,
         _: u32,
@@ -544,17 +738,11 @@ mod system {
         S_OK
     }
 
-    fn ok(status: HRESULT) -> Result<(), String> {
-        if status >= 0 {
-            Ok(())
-        } else if status == E_ABORT {
-            Err("The Recycle Bin is not available for it.".into())
-        } else {
-            Err(crate::rename::reason(&io::Error::from_raw_os_error(status)))
-        }
+    fn ok(status: HRESULT) -> Result<(), HRESULT> {
+        if status >= 0 { Ok(()) } else { Err(status) }
     }
 
-    pub fn trash(path: &Path) -> Result<(), String> {
+    pub fn trash(path: &Path) -> Told {
         // The shell reads / as a separator only at times, and wants a full
         // path that ends in NUL.
         let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -566,14 +754,31 @@ mod system {
                 (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
             )
         };
-        let done = recycle(&name);
+        let sink = Sink::made();
+        let aborted = recycle(&name, &sink);
         if began >= 0 {
             unsafe { CoUninitialize() };
         }
-        done
+        // Copied out while `sink` still holds it.
+        let mut told = *unsafe { Sink::told(sink.0) };
+        told.status = aborted.err().unwrap_or(S_OK);
+        told.aborted = aborted == Ok(true);
+        // The system says what stands in the way when the shell does not.
+        if told.unclear()
+            && let Err(e) = std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+            && let Some(code) = e.raw_os_error()
+            && path.symlink_metadata().is_ok()
+        {
+            told.done(0x8007_0000_u32 as i32 | code & 0xffff, false);
+        }
+        told
     }
 
-    fn recycle(name: &[u16]) -> Result<(), String> {
+    /// Whether some of it was called off, or how it failed.
+    fn recycle(name: &[u16], sink: &Owned) -> Result<bool, HRESULT> {
         // Windows itself asks before it would delete something for good, such
         // as a file larger than the bin.
         let flags = FOFX_RECYCLEONDELETE
@@ -584,7 +789,7 @@ mod system {
             | FOF_NOERRORUI
             | FOF_SILENT;
         // Each pointer is checked before use and released by Owned, after
-        // the last call made on it. The sink outlives everything.
+        // the last call made on it, and so is the sink by whoever made it.
         unsafe {
             let mut raw = null_mut();
             ok(CoCreateInstance(
@@ -605,28 +810,35 @@ mod system {
                 &mut raw,
             ))?;
             let item = Owned(raw);
-            let sink = (&raw const SINK).cast_mut().cast();
-            ok((calls.delete)(operation.0, item.0, sink))?;
+            ok((calls.delete)(operation.0, item.0, sink.0))?;
             ok((calls.perform)(operation.0))?;
             let mut aborted = 0;
             ok((calls.aborted)(operation.0, &mut aborted))?;
-            if aborted != 0 {
-                return ok(E_ABORT);
-            }
+            Ok(aborted != 0)
         }
-        Ok(())
     }
 
     #[test]
     fn only_what_goes_to_the_bin_may_go() {
-        let sink = (&raw const SINK).cast_mut().cast();
+        let made = Sink::made();
+        let sink = made.0;
+        // The calls the shell makes, through the table as it does. The sink
+        // is held by `made` until the end.
         unsafe {
-            assert_eq!(pre_delete(sink, 0x80, null_mut()), S_OK);
-            assert_eq!(pre_delete(sink, 0, null_mut()), E_ABORT);
+            assert_eq!((SINK.pre_delete)(sink, 0x80, null_mut()), S_OK);
+            assert_eq!(*Sink::told(sink), Told::default());
+            assert_eq!((SINK.pre_delete)(sink, 0, null_mut()), E_ABORT);
+            assert!(Sink::told(sink).refused);
+            for (in_bin, lost) in [(sink, false), (null_mut(), true)] {
+                (SINK.post_delete)(sink, 0x80, sink, S_OK, in_bin);
+                assert_eq!(Sink::told(sink).last, Some((S_OK, !lost)));
+                assert_eq!(Sink::told(sink).lost, lost);
+            }
             let mut out = null_mut();
-            assert_eq!(query(sink, &PROGRESS_SINK, &mut out), S_OK);
+            assert_eq!((SINK.query)(sink, &PROGRESS_SINK, &mut out), S_OK);
             assert_eq!(out, sink);
-            assert_eq!(query(sink, &ITEM, &mut out), E_NOINTERFACE);
+            assert_eq!((SINK.release)(out), 1);
+            assert_eq!((SINK.query)(sink, &ITEM, &mut out), E_NOINTERFACE);
             assert!(out.is_null());
         }
     }
@@ -653,6 +865,95 @@ mod tests {
     fn a_vanished_file_is_reported() {
         let dir = folder("gone");
         assert!(trash(&dir.join("never")).unwrap_err().contains("deleted"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_windows_tells_is_what_is_said() {
+        let kept = |mut told: Told| {
+            told.done(0, true);
+            told
+        };
+        let gone = |mut told: Told| {
+            told.done(0, false);
+            told
+        };
+        let no = Told::default();
+        assert_eq!(kept(no).verdict(false), Ok(Went::ToTrash));
+        // Deleted for good, whether or not that was said, is never moved.
+        assert_eq!(gone(no).verdict(false), Ok(Went::ForGood));
+        assert_eq!(no.verdict(false), Ok(Went::ForGood));
+        // A folder deleted for good after what was in it, then one recycled.
+        assert_eq!(gone(gone(no)).verdict(false), Ok(Went::ForGood));
+        assert_eq!(kept(gone(no)).verdict(false), Ok(Went::ToTrash));
+
+        let failed = |status: u32| {
+            let mut told = no;
+            told.done(status as i32, false);
+            told.aborted = true;
+            // The item's own code says more than that of the whole.
+            told.status = 0x8000_4004_u32 as i32;
+            told.verdict(true).unwrap_err()
+        };
+        let refused = Told {
+            refused: true,
+            status: 0x8000_4004_u32 as i32,
+            aborted: true,
+            ..no
+        };
+        let says = |told: Told| told.verdict(true).unwrap_err();
+        assert_eq!(says(refused), "The Recycle Bin is not available for it.");
+        let stopped = Told {
+            aborted: true,
+            ..no
+        };
+        // Called off, but by whom was not said.
+        assert_eq!(says(stopped), "The move was cancelled.");
+        assert!(stopped.unclear() && !refused.unclear());
+        let mut in_use = stopped;
+        in_use.done(0x8007_0020_u32 as i32, false);
+        assert!(!in_use.unclear() && says(in_use).starts_with("It is open"));
+        assert_eq!(failed(0x8027_0000), "You cancelled it.");
+        assert_eq!(failed(0x0027_0005), "You cancelled it.");
+        for code in [0x8027_0027, 0x8007_0020] {
+            assert!(failed(code).starts_with("It is open in another program."));
+        }
+        for code in [0x8027_0021, 0x8007_0005, 0x8027_003f] {
+            assert_eq!(failed(code), "You do not have permission to move it.");
+        }
+        assert_eq!(failed(0x8027_0037), "It is too large for the Recycle Bin.");
+        assert_eq!(
+            failed(0x8027_0046),
+            "Windows could not move it. Error 0x80270046."
+        );
+        // A call that failed before anything was done, and one that did
+        // nothing without a word.
+        let early = Told {
+            status: 0x8007_0002_u32 as i32,
+            ..no
+        };
+        assert_eq!(says(early), "It has moved or been deleted.");
+        assert!(says(no).ends_with("did not take it."));
+        // Part of a folder went before the rest was found to be in use.
+        let mut part = gone(no);
+        part.done(0x8027_0027_u32 as i32, false);
+        assert!(says(part).starts_with("Some of what was in it was deleted for good. It is open"));
+    }
+
+    /// A file held open by another program stays, and that is said.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("use");
+        let file = dir.join("open.txt");
+        fs::write(&file, "keep me").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+        let said = trash(&file).unwrap_err();
+        println!("Recycle Bin: a file in use, {said}");
+        assert!(said.starts_with("It is open in another program."), "{said}");
+        drop(held);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -685,11 +986,16 @@ mod tests {
                 })
         };
         match trash(&file) {
-            Ok(()) => {
+            // A drive set to have no bin.
+            Ok(Went::ForGood) => {
+                assert!(!file.exists() && find(&tag).is_none());
+                println!("Recycle Bin: deleted for good here, and says so");
+            }
+            Ok(Went::ToTrash) => {
                 assert!(!file.exists());
                 let kept = find(&tag).expect("the file is in the bin");
                 assert_eq!(fs::read_to_string(&kept).unwrap(), "keep me");
-                trash(&full).unwrap();
+                assert_eq!(trash(&full), Ok(Went::ToTrash));
                 assert!(!full.exists());
                 let kept = find(&format!("{tag}d")).expect("the folder is in the bin");
                 assert_eq!(
@@ -723,7 +1029,8 @@ mod tests {
         println!("Trash: link {:?}", trash(&link));
         assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
         match trash(&file) {
-            Ok(()) => {
+            Ok(went) => {
+                assert_eq!(went, Went::ToTrash);
                 assert!(!file.exists());
                 let kept = home.join(".Trash").join(&name);
                 println!("Trash: kept there, {}", kept.exists());
