@@ -298,3 +298,17 @@ fn a_message_waits_until_the_window_can_be_seen() {
     desk.frame(vec![]);
     assert_eq!(since(&desk), shown);
 }
+
+#[test]
+fn the_button_for_updates_opens_the_download_page() {
+    let desk = Desk::new("updates", &["a.sh"]);
+    let asked = desk.ctx.run(RawInput::default(), |ctx| {
+        platform::updates(ctx).unwrap();
+    });
+    let opened = asked.platform_output.commands;
+    assert!(
+        matches!(&opened[..], [OutputCommand::OpenUrl(page)]
+            if page.url == "https://github.com/lewisjohnvillamor/BitEverything/releases/latest"),
+        "{opened:?}"
+    );
+}

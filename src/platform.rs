@@ -32,6 +32,43 @@ pub fn packaged() -> bool {
     false
 }
 
+/// Show where a newer version would be: the Store's page for a copy from the
+/// Store, else the download page in the browser. The app itself connects to
+/// nothing, so it cannot tell whether there is one.
+pub fn updates(ctx: &eframe::egui::Context) -> io::Result<()> {
+    #[cfg(windows)]
+    if packaged() {
+        let page = "ms-windows-store://pdp/?ProductId=9PL00NB221S7";
+        return shown(page.encode_utf16().chain([0]).collect());
+    }
+    let page = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
+    ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
+    Ok(())
+}
+
+// Have Windows open `what`, which ends with a NUL and is never shell text.
+#[cfg(windows)]
+fn shown(what: Vec<u16>) -> io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // The text ends with a NUL and outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            what.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other("Windows could not open this item."))
+    }
+}
+
 /// Where the index is kept between launches.
 pub fn cache() -> Option<PathBuf> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")
@@ -434,27 +471,9 @@ pub fn launch(
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
         let _ = failed;
         if !reveal {
-            let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-            // file is a NUL-terminated absolute filesystem path, never shell text.
-            let result = unsafe {
-                ShellExecuteW(
-                    null_mut(),
-                    null(),
-                    file.as_ptr(),
-                    null(),
-                    null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            return if result as usize > 32 {
-                Ok(())
-            } else {
-                Err(io::Error::other("Windows could not open this item."))
-            };
+            return shown(path.as_os_str().encode_wide().chain([0]).collect());
         }
         let mut cmd = Command::new("explorer.exe");
         // Taken as it is: quotes around all of it, or none, and Explorer

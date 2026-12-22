@@ -551,8 +551,21 @@ impl App {
                         ui,
                         "BitEverything",
                         concat!("Version ", env!("CARGO_PKG_VERSION")),
-                        0.,
-                        |_| {},
+                        160.,
+                        |ui| {
+                            let label = "Check for updates";
+                            let page = match platform::packaged() {
+                                true => "Opens its page in the Microsoft Store.",
+                                false => "Opens the download page in your browser.",
+                            };
+                            if action_sized(ui, label, false, 160.)
+                                .on_hover_text(page)
+                                .clicked()
+                                && let Err(e) = platform::updates(ui.ctx())
+                            {
+                                self.error = e.to_string();
+                            }
+                        },
                     );
                 });
                 ui.add_space(8.);
