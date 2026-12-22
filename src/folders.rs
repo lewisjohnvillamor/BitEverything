@@ -14,7 +14,7 @@
 //! run of its own, and runs of similar size are merged, so there are only
 //! ever a few. A folder replaced or removed is marked dead in its run.
 use crate::{
-    index::{Directory, Entry},
+    index::{Directory, Entry, Kind, Snapshot},
     map::{Map, Slab, Spill, Text},
 };
 use std::{
@@ -124,7 +124,8 @@ pub struct Block {
     grams: Slab<u64>,
     // A bit per folder: listed by this process rather than restored.
     fresh: Box<[AtomicU64]>,
-    // A bit per folder: one of `noisy` ones. Found when first asked for.
+    // A bit per folder: one of `noisy` ones. Where any lies in a `vendor`
+    // folder, as many bits again for that. Found when first asked for.
     noise: OnceLock<Box<[u64]>>,
 }
 
@@ -135,15 +136,31 @@ struct Noise {
     // Up to where in the path a part decided, and what it decided.
     decided: usize,
     noisy: bool,
+    // Where the first part that is `VENDOR` ends, if one is.
+    vendor: usize,
 }
+
+// Where Rust, Go, PHP and Ruby projects keep a copy of the code of others,
+// and what lies beside it then. Without that it may be anyone's folder.
+const VENDOR: &[u8] = b"vendor";
+const PROJECT: [&str; 5] = [
+    "cargo.toml",
+    "go.mod",
+    "composer.json",
+    "package.json",
+    "gemfile",
+];
 
 impl Noise {
     /// Whether `path` is noisy, of which the first `shared` bytes are those
     /// of the path asked about before.
     fn next(&mut self, path: &[u8], shared: usize) -> bool {
         let ends = |at: usize| path.get(at).is_none_or(|&b| separator(b));
+        if self.vendor > shared || !ends(self.vendor) {
+            self.vendor = 0;
+        }
         let mut at = if self.decided > 0 && (self.decided > shared || !ends(self.decided)) {
-            *self = Self::default();
+            (self.decided, self.noisy) = (0, false);
             0
         } else {
             // The part that starts at or before the change.
@@ -160,6 +177,9 @@ impl Noise {
                 .map_or(path.len(), |n| at + n);
             if let Some(noisy) = judge(&path[..at], &path[at..end]) {
                 (self.decided, self.noisy) = (end, noisy);
+            }
+            if self.vendor == 0 && &path[at..end] == VENDOR {
+                self.vendor = end;
             }
             at = end + 1;
         }
@@ -292,10 +312,10 @@ impl Block {
         set
     }
 
-    /// Whether folder `i` lies where programs, not people, keep files.
-    pub(crate) fn noisy(&self, i: usize) -> bool {
-        let bits = self.noise.get_or_init(|| {
+    fn noise(&self) -> &[u64] {
+        self.noise.get_or_init(|| {
             let mut bits = vec![0_u64; self.len().div_ceil(64)];
+            let mut vendored = vec![];
             let mut state = Noise::default();
             let mut path = Vec::new();
             let mut at = 0;
@@ -312,10 +332,26 @@ impl Block {
                 path.extend_from_slice(rest);
                 at += len;
                 bits[i / 64] |= u64::from(state.next(&path, same)) << (i % 64);
+                if state.vendor > 0 {
+                    vendored.resize(bits.len(), 0);
+                    vendored[i / 64] |= 1_u64 << (i % 64);
+                }
             }
+            bits.extend(vendored);
             bits.into()
-        });
-        bits[i / 64] >> (i % 64) & 1 != 0
+        })
+    }
+
+    /// Whether folder `i` lies where programs, not people, keep files, by
+    /// its path alone.
+    pub(crate) fn noisy(&self, i: usize) -> bool {
+        self.noise()[i / 64] >> (i % 64) & 1 != 0
+    }
+
+    /// Whether folder `i` is or lies in one named `vendor`.
+    pub(crate) fn vendored(&self, i: usize) -> bool {
+        let bits = &self.noise()[self.len().div_ceil(64)..];
+        bits.get(i / 64).is_some_and(|b| b >> (i % 64) & 1 != 0)
     }
 
     pub fn len(&self) -> usize {
@@ -510,6 +546,38 @@ impl Block {
         dir.stamp = self.stamps[i];
         dir.fresh = self.fresh(i).into();
         dir
+    }
+}
+
+/// Which folders with a `vendor` folder are projects, once looked at.
+#[derive(Default)]
+pub(crate) struct Vendors(HashMap<Vec<u8>, bool>);
+
+impl Vendors {
+    /// Whether folder `i` of `block`, which is `vendored`, lies in the
+    /// `vendor` folder of a project.
+    pub(crate) fn hold(&mut self, snapshot: &Snapshot, block: &Block, i: usize) -> bool {
+        let mut path = vec![];
+        block.path_into(i, &mut path);
+        let mut from = 0;
+        path.split(|&b| separator(b)).any(|part| {
+            let start = from;
+            from += part.len() + 1;
+            if part != VENDOR || start == 0 {
+                return false;
+            }
+            // Without the separator, unless that is all there is.
+            let above = &path[..(start - 1).max(1)];
+            if let Some(&known) = self.0.get(above) {
+                return known;
+            }
+            let project = snapshot.find(path_ref(above)).is_some_and(|f| {
+                let sign = |e: &Entry| e.kind() != Kind::Folder && PROJECT.contains(&f.folded(e));
+                f.entries().iter().any(sign)
+            });
+            self.0.insert(above.to_owned(), project);
+            project
+        })
     }
 }
 
@@ -2269,6 +2337,48 @@ mod tests {
             let run = build(dirs.iter().map(|(p, _)| dir(p, &[], 1)).collect());
             for (i, (path, noisy)) in dirs.iter().enumerate() {
                 assert_eq!(run.blocks()[0].noisy(i), *noisy, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_vendor_folder_is_a_projects_only_beside_a_sign_of_one() {
+        // Whether by its path it may be one, and whether it is.
+        let places = [
+            ("/home/vendor", true, false),
+            ("/home/vendor/app/vendor/x", true, true),
+            ("/home/vendor/letters", true, false),
+            ("/me/Vendor/2026", false, false),
+            ("/me/app", false, false),
+            ("/me/app/src", false, false),
+            ("/me/app/vendor", true, true),
+            ("/me/app/vendor/a", true, true),
+            ("/me/app/vendor/a/b/c", true, true),
+            ("/me/app/vendors", false, false),
+            ("/me/shop/vendor/2026", true, false),
+            ("/me/site/vendor/.github/x", true, true),
+            ("/me/site/vendor/z", true, true),
+        ];
+        for skip in 1..places.len() {
+            let some: Vec<_> = places.iter().step_by(skip).collect();
+            let dirs = some.iter().map(|(p, ..)| dir(p, &[], 1)).chain([
+                dir("/me/app", &[("Cargo.toml", false), ("vendor", true)], 1),
+                dir("/home/vendor/app", &[("go.mod", false)], 1),
+                dir("/me/shop", &[("package.json", true), ("a.txt", false)], 1),
+                dir("/me/site", &[("Gemfile", false)], 1),
+            ]);
+            let mut folders = Folders::default();
+            for d in dirs {
+                folders.insert(Arc::new(d));
+            }
+            folders.flush();
+            let snapshot = Snapshot::of_view(folders.view());
+            let mut vendors = Vendors::default();
+            for (path, may, is) in some {
+                let f = snapshot.find(Path::new(path)).unwrap();
+                assert_eq!(f.block.vendored(f.index), *may, "{path}");
+                let held = *may && vendors.hold(&snapshot, f.block, f.index);
+                assert_eq!(held, *is, "{path}");
             }
         }
     }

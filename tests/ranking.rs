@@ -1039,6 +1039,30 @@ fn whole_names_then_words_then_starts_of_words_then_anywhere() {
 }
 
 #[test]
+fn a_projects_vendor_folder_goes_last_and_anyone_elses_does_not() {
+    let found = order(
+        &[
+            ("/home/me/app", "Cargo.toml"),
+            ("/home/me/app/vendor/chart/src", "report.rs"),
+            ("/home/me/app/vendor/report", "lib.rs"),
+            ("/home/me/shop/vendor/2026", "report.pdf"),
+            ("/home/me/Vendor", "report.docx"),
+            ("/home/me/app/src", "report.rs"),
+            ("/home/me", "unreported.txt"),
+        ],
+        "report",
+    );
+    let expected = [
+        "/home/me/shop/vendor/2026/report.pdf",
+        "/home/me/Vendor/report.docx",
+        "/home/me/app/src/report.rs",
+        "/home/me/unreported.txt",
+        "/home/me/app/vendor/chart/src/report.rs",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn every_term_counts_in_any_order() {
     let found = order(
         &[

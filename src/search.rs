@@ -1,6 +1,6 @@
 use crate::{
     content::{Needle, Reader},
-    folders::{Block, Folder, Needs, Paths, order},
+    folders::{Block, Folder, Needs, Paths, Vendors, order},
     index::{Entry, Kind, Snapshot},
     sizes::{Listed, Totals},
     syntax::{self, Field, Term, Under, parse},
@@ -548,6 +548,7 @@ struct Fitted<'a> {
     takes: &'a dyn Fn(usize) -> Option<u64>,
     // What its folders take, when that is the order.
     listed: Option<Listed<'a>>,
+    vendors: Vendors,
 }
 
 impl<'a> Fitted<'a> {
@@ -569,6 +570,7 @@ impl<'a> Fitted<'a> {
             under,
             takes,
             listed: fits.order.listed(block),
+            vendors: Vendors::default(),
         }
     }
 
@@ -697,7 +699,10 @@ impl<'a> Fitted<'a> {
         // Entries come in the order they are kept.
         if ei >= self.folder.1 {
             let fi = self.block.holder_after(self.folder.0, ei);
-            let worse = if self.block.noisy(fi) { NOISY } else { 0 };
+            let noisy = self.block.noisy(fi)
+                || self.block.vendored(fi)
+                    && self.vendors.hold(fits.order.snapshot, self.block, fi);
+            let worse = if noisy { NOISY } else { 0 };
             self.folder = (fi, self.block.range(fi).end, worse);
         }
         rank += self.folder.2;
@@ -980,6 +985,7 @@ impl Query {
                 let names = block.names.as_bytes();
                 let mut walk = block.paths();
                 let mut listed = order.listed(block);
+                let mut vendors = Vendors::default();
                 let mut at = 0;
                 for fi in snapshot.live(si, self.scope.as_deref()) {
                     // The terms the folder's own path has, a bit each.
@@ -998,6 +1004,7 @@ impl Query {
                             continue;
                         }
                     }
+                    let mut noisy = None;
                     for ei in block.range(fi) {
                         let e = &block.entries[ei];
                         if self.kind.is_some_and(|k| k != e.kind()) {
@@ -1024,7 +1031,10 @@ impl Query {
                                 fit(names, e, own.map(|(_, f)| (f, None)))
                             }
                         };
-                        if block.noisy(fi) {
+                        if *noisy.get_or_insert_with(|| {
+                            block.noisy(fi)
+                                || block.vendored(fi) && vendors.hold(&snapshot, block, fi)
+                        }) {
                             rank += NOISY;
                         }
                         total += 1;
