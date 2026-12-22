@@ -246,10 +246,11 @@ fn agrees(engine: &Engine, tree: &Path) -> Duration {
         if began.elapsed().as_secs() >= 25 {
             let missing: Vec<_> = (wanted.iter())
                 .filter(|(p, size)| held.get(*p) != Some(size))
+                .map(|(p, size)| (p, size, held.get(p)))
                 .collect();
             let extra = held.keys().filter(|p| !wanted.contains_key(*p)).count();
             panic!(
-                "{} of {} are not right, as {:?}, and {extra} are too many",
+                "{} of {} are not right, as (path, on disk, held) {:?}, and {extra} are too many",
                 missing.len(),
                 wanted.len(),
                 &missing[..missing.len().min(5)]
