@@ -692,7 +692,7 @@ mod tests {
     }
     impl Desk {
         fn new(tag: &str, query: impl FnOnce(&std::path::Path) -> Query) -> Self {
-            let place = match cfg!(windows) {
+            let place = match cfg!(any(windows, target_os = "macos")) {
                 true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
                 false => std::env::temp_dir(),
             };
@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn names_are_shown_while_files_are_looked_into() {
         use biteverything::index::Directory;
-        let place = match cfg!(windows) {
+        let place = match cfg!(any(windows, target_os = "macos")) {
             true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
             false => std::env::temp_dir(),
         };

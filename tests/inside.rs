@@ -57,7 +57,13 @@ impl Files {
 
     fn put(&mut self, path: &str, data: impl AsRef<[u8]>) -> &mut Self {
         let time = self.all.len() as i64 + 1;
-        let (path, data) = (self.root.join(path), data.as_ref().to_vec());
+        // Joined part by part, so that it is written as the index has it on
+        // Windows too.
+        let (path, data) = (
+            path.split('/')
+                .fold(self.root.clone(), |p, part| p.join(part)),
+            data.as_ref().to_vec(),
+        );
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &data).unwrap();
         self.all.push((path, data, time));

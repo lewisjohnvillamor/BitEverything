@@ -513,8 +513,9 @@ mod tests {
 
     #[test]
     fn what_was_found_inside_files_is_written_as_it_is_shown() {
-        // Windows keeps its temporary folder where no file is looked into.
-        let place = match cfg!(windows) {
+        // Windows and macOS keep the temporary folder where no file is looked
+        // into.
+        let place = match cfg!(any(windows, target_os = "macos")) {
             true => Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
             false => std::env::temp_dir(),
         };
