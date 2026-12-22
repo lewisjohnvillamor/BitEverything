@@ -1,0 +1,231 @@
+//! How often work that comes back is done again. A folder that programs
+//! write to all the time, or changes that keep getting lost, must not keep
+//! the index at work without end. What was just done rests for a multiple of
+//! what it took, and what is told meanwhile waits and is never dropped.
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// The longest anything rests, whatever it took.
+pub const MOST: Duration = Duration::from_secs(600);
+
+/// How long to rest after work that took `cost`.
+pub fn rest(cost: Duration, times: u32, least: Duration) -> Duration {
+    cost.saturating_mul(times).clamp(least, MOST)
+}
+
+// A folder rests this many times what taking in its last change took. Any
+// rest shorter than a burst is waited for is none at all.
+const TIMES: u32 = 20;
+const BURST: Duration = Duration::from_millis(100);
+// With more names than this waiting, the folder is listed whole instead.
+const NAMES: usize = 4096;
+
+/// What is waiting to be taken in of one folder.
+pub struct Waiting {
+    /// The names that changed, or none to list the folder whole.
+    pub names: Option<HashSet<String>>,
+    // The journal position before the first of these changes.
+    from: i64,
+    // Lower for a folder that has waited longer.
+    turn: u64,
+}
+
+/// Folders told to have changed, each waiting until its rest is over.
+#[derive(Default)]
+pub struct Changes {
+    waiting: HashMap<PathBuf, Waiting>,
+    resting: HashMap<PathBuf, Instant>,
+    turns: u64,
+}
+
+impl Changes {
+    fn at(&mut self, folder: &Path, from: i64) -> &mut Waiting {
+        if !self.waiting.contains_key(folder) {
+            self.turns += 1;
+            let new = Waiting {
+                names: Some(HashSet::new()),
+                from,
+                turn: self.turns,
+            };
+            self.waiting.insert(folder.to_owned(), new);
+        }
+        self.waiting.get_mut(folder).unwrap()
+    }
+
+    /// `name` in `folder` changed, after journal position `from`.
+    pub fn name(&mut self, folder: &Path, name: &str, from: i64) {
+        let waiting = self.at(folder, from);
+        if let Some(names) = &mut waiting.names
+            && !names.contains(name)
+        {
+            names.insert(name.to_owned());
+            if names.len() > NAMES {
+                waiting.names = None;
+            }
+        }
+    }
+
+    /// Anything in `folder` may have changed after journal position `from`.
+    pub fn whole(&mut self, folder: &Path, from: i64) {
+        self.at(folder, from).names = None;
+    }
+
+    /// The folders whose rest is over, the one waiting longest first.
+    pub fn due(&mut self, now: Instant) -> Vec<PathBuf> {
+        self.resting.retain(|_, until| *until > now);
+        let mut due: Vec<_> = (self.waiting.iter())
+            .filter(|(path, _)| !self.resting.contains_key(*path))
+            .map(|(path, w)| (w.turn, path))
+            .collect();
+        due.sort_unstable();
+        due.into_iter().map(|(_, path)| path.clone()).collect()
+    }
+
+    /// How long until a folder is due. None when nothing waits.
+    pub fn next(&self, now: Instant) -> Option<Duration> {
+        let left = |path| {
+            let until: Option<&Instant> = self.resting.get(path);
+            until.map_or(Duration::ZERO, |u| u.saturating_duration_since(now))
+        };
+        self.waiting.keys().map(left).min()
+    }
+
+    pub fn take(&mut self, folder: &Path) -> Option<Waiting> {
+        self.waiting.remove(folder)
+    }
+
+    /// Taking in what changed in `folder` took `cost`.
+    pub fn done(&mut self, folder: &Path, cost: Duration) {
+        let rest = rest(cost, TIMES, Duration::ZERO);
+        if rest >= BURST {
+            self.resting
+                .insert(folder.to_owned(), Instant::now() + rest);
+        }
+    }
+
+    /// The journal position nothing that waits here lies before.
+    pub fn from(&self) -> Option<i64> {
+        self.waiting.values().map(|w| w.from).min()
+    }
+}
+
+/// The time all changes together may take: a few seconds at once, and a
+/// share of all time after that. With none left, changes wait where they are
+/// told. Should they overflow there, one pass over every folder finds them.
+pub struct Allowance {
+    left: f64,
+    at: Instant,
+}
+
+const SHARE: f64 = 0.2;
+const SAVED: f64 = 3.;
+// However much was overdrawn at once, as by one huge folder that rests by
+// itself, the others wait no longer than this over SHARE.
+const OWED: f64 = -0.6;
+
+impl Allowance {
+    pub fn new() -> Self {
+        Self {
+            left: SAVED,
+            at: Instant::now(),
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let past = now.saturating_duration_since(self.at).as_secs_f64();
+        self.left = (self.left + past * SHARE).min(SAVED);
+        self.at = now;
+    }
+
+    pub fn spend(&mut self, cost: Duration, now: Instant) {
+        self.refill(now);
+        self.left = (self.left - cost.as_secs_f64()).max(OWED);
+    }
+
+    /// How long until there is some left again.
+    pub fn wait(&mut self, now: Instant) -> Duration {
+        self.refill(now);
+        if self.left >= 0. {
+            return Duration::ZERO;
+        }
+        Duration::from_secs_f64(-self.left / SHARE).max(Duration::from_millis(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_folder_rests_by_what_it_costs_and_its_last_change_is_kept() {
+        let (busy, quiet) = (Path::new("busy"), Path::new("quiet"));
+        let mut changes = Changes::default();
+        let now = Instant::now();
+        changes.whole(busy, 7);
+        assert_eq!(changes.next(now), Some(Duration::ZERO));
+        assert_eq!(changes.due(now), [busy]);
+        assert!(changes.take(busy).unwrap().names.is_none());
+        changes.done(busy, SECOND);
+        assert!(changes.next(now).is_none());
+
+        // Changed again while it rests, it waits. Another folder does not.
+        changes.name(busy, "a", 9);
+        changes.name(quiet, "b", 12);
+        changes.name(quiet, "c", 15);
+        assert_eq!(changes.from(), Some(9));
+        assert_eq!(changes.due(now), [quiet]);
+        assert_eq!(changes.take(quiet).unwrap().names.unwrap().len(), 2);
+        changes.done(quiet, Duration::from_micros(50));
+        changes.name(quiet, "d", 16);
+        assert_eq!(changes.next(now), Some(Duration::ZERO));
+        changes.take(quiet);
+        let left = changes.next(now).unwrap();
+        assert!(left > SECOND * 19, "{left:?}");
+        assert_eq!(changes.due(now + SECOND * 21), [busy]);
+    }
+
+    #[test]
+    fn too_many_names_are_listed_whole() {
+        let mut changes = Changes::default();
+        for i in 0..=NAMES {
+            changes.name(Path::new("a"), &i.to_string(), 0);
+        }
+        assert!(changes.take(Path::new("a")).unwrap().names.is_none());
+    }
+
+    #[test]
+    fn work_without_end_gets_its_share_and_no_more() {
+        let mut now = Instant::now();
+        let mut allowance = Allowance::new();
+        let start = now;
+        let mut worked = Duration::ZERO;
+        while now - start < SECOND * 100 {
+            let wait = allowance.wait(now);
+            now += wait;
+            if wait.is_zero() {
+                let cost = Duration::from_millis(50);
+                now += cost;
+                allowance.spend(cost, now);
+                worked += cost;
+            }
+        }
+        let share = worked.as_secs_f64() / 100.;
+        assert!((0.15..0.26).contains(&share), "{share}");
+        // One huge piece of work does not hold up the rest for long.
+        allowance.spend(SECOND * 60, now);
+        assert!(allowance.wait(now) <= SECOND * 3);
+        assert!(allowance.wait(now + SECOND * 4).is_zero());
+    }
+
+    #[test]
+    fn a_rest_stays_between_its_limits() {
+        assert_eq!(rest(SECOND, 10, SECOND), SECOND * 10);
+        assert_eq!(rest(Duration::ZERO, 10, SECOND), SECOND);
+        assert_eq!(rest(SECOND * 3600, 10, SECOND), MOST);
+    }
+}

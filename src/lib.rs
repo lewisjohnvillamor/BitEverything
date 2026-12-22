@@ -8,6 +8,7 @@ pub mod mft;
 pub mod ntfs;
 pub mod ocr;
 pub mod opened;
+mod pace;
 pub mod pictures;
 pub mod regex;
 pub mod report;

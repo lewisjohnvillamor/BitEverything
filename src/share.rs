@@ -44,9 +44,8 @@ pub fn places(file: &str, config: bool) -> Vec<PathBuf> {
     }
     // A packaged app's writes to AppData land in its package folder.
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        let package =
-            local.join("Packages/LewisSoftwareSolutions.BitEverything_nbhgq1k6a8ygp/LocalCache");
+    if let Some((local, package)) = std::env::var_os("LOCALAPPDATA").zip(package()) {
+        let local = PathBuf::from(local);
         for (kind, root) in [("Local", local.clone()), ("Roaming", dirs::roaming())] {
             if let Ok(rest) = base.strip_prefix(&root) {
                 all.push(package.join(kind).join(rest).join(file));
@@ -54,6 +53,14 @@ pub fn places(file: &str, config: bool) -> Vec<PathBuf> {
         }
     }
     all
+}
+
+/// Where what the Store version of the app writes to AppData lands.
+#[cfg(windows)]
+pub(crate) fn package() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    let name = "LewisSoftwareSolutions.BitEverything_nbhgq1k6a8ygp";
+    Some(local.join("Packages").join(name).join("LocalCache"))
 }
 
 /// The app's folder in `$XDG_RUNTIME_DIR`, the per-user place on Linux for

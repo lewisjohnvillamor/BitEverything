@@ -527,8 +527,9 @@ impl Ledger {
         let parts: Vec<&View> = snapshot.views.iter().chain(&snapshot.parked).collect();
         let cursors = &snapshot.cursors;
         // Naming the folders still to be read spares the next launch from
-        // following every listing to find them. Only a scan leaves any.
-        let unread = if snapshot.scanning {
+        // following every listing to find them. A scan leaves some, and so
+        // does a stop between finding a folder and reading it.
+        let unread = if snapshot.scanning || snapshot.unread {
             unread(&parts)
         } else {
             vec![]
