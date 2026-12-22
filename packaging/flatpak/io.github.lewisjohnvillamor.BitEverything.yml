@@ -15,8 +15,9 @@ finish-args:
   - --device=dri
   # A file name search reads every folder it indexes, so it needs to see the
   # computer's files: home, other disks under /media, /run/media and /mnt,
-  # and /opt and /srv. Read-only, since the app never changes a file. Its
-  # own settings and index stay in ~/.var/app/<app id>. host also includes
+  # and /opt and /srv. Read-only, since searching only reads: renaming and
+  # moving to the trash are not available here. The app's own settings and
+  # index stay in ~/.var/app/<app id>. host also includes
   # host-os and host-etc, so the computer's /usr and /etc are visible
   # read-only under /run/host, but the app does not index them: choosing "/"
   # adds the computer's own folders and skips /run/host, whose paths would

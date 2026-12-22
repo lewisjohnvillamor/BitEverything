@@ -85,7 +85,7 @@ Commit only the JSON, not the script.
 | `--socket=wayland` | The window on Wayland. |
 | `--socket=fallback-x11` | The window on X11, only when there is no Wayland. The global shortcut needs X11 (see below). |
 | `--device=dri` | GPU drawing (OpenGL). |
-| `--filesystem=host:ro` | A file name search must read every folder it indexes. `host` shows home, other disks under `/media`, `/run/media` and `/mnt`, and `/opt` and `/srv`, at the same paths as outside the sandbox. It also includes `host-os` and `host-etc`, so the computer's `/usr` and `/etc` are visible read-only under `/run/host`; the app does not index those (see below). Read-only, because the app never changes, moves or deletes a file. |
+| `--filesystem=host:ro` | A file name search must read every folder it indexes. `host` shows home, other disks under `/media`, `/run/media` and `/mnt`, and `/opt` and `/srv`, at the same paths as outside the sandbox. It also includes `host-os` and `host-etc`, so the computer's `/usr` and `/etc` are visible read-only under `/run/host`; the app does not index those (see below). Read-only, because searching only reads. Renaming and moving to the trash are therefore not available in the Flatpak (see [Known limits](#known-limits-in-the-sandbox)). |
 | `--talk-name=org.freedesktop.FileManager1` | Show in folder asks the file manager to open the folder with the item selected. Without it, the folder still opens, without the selection. |
 
 Not asked for:
@@ -172,6 +172,10 @@ own folders, and connects to the same socket.
   `flatpak run io.github.lewisjohnvillamor.BitEverything --quick`.
 - **Drag and drop** of results is not available: outside Flatpak it uses a
   separate `dragon-drop` program, which the sandbox cannot run.
+- **Rename and move to trash** are not available, because the sandbox can only
+  read the computer's files. The app says so and leaves the file as it is.
+- **Copying files** works on X11. On Wayland it needs the separate `wl-copy`
+  program, which the sandbox cannot run. Copying paths and names works on both.
 - **Show in folder** without a file manager that offers `FileManager1`
   opens the folder without selecting the item.
 - **Launch at sign-in** depends on the desktop's Background portal. The app

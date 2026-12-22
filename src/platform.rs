@@ -481,7 +481,7 @@ fn openers(path: &Path, reveal: bool) -> Vec<Command> {
 /// Run an opener to its end. Its output is dropped, so a missing service
 /// does not fill the terminal the app was started from.
 #[cfg(unix)]
-fn run(command: &mut Command) -> Result<(), String> {
+pub fn run(command: &mut Command) -> Result<(), String> {
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
     let status = command
@@ -503,13 +503,19 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// A `file://` address for an absolute path. Every byte outside letters,
-/// digits, `-._~` and `/` is written as `%XX`, which also keeps quotes out
+/// A `file://` address for an absolute path. Escaping also keeps quotes out
 /// of the text gdbus reads.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn file_uri(path: &Path) -> String {
+pub fn file_uri(path: &Path) -> String {
+    format!("file://{}", escaped(path))
+}
+
+/// `path` with every byte outside letters, digits, `-._~` and `/` written as
+/// `%XX`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn escaped(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
-    let mut uri = String::from("file://");
+    let mut uri = String::new();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             uri.push(b as char);

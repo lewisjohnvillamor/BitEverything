@@ -1,0 +1,310 @@
+//! Give a file or folder another name where it lies, and never write over
+//! what already has that name.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// What is wrong with a name typed for a file, or nothing.
+fn problem(name: &str, windows: bool) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        return Some("Type a name.");
+    }
+    if name == "." || name == ".." {
+        return Some("That name is reserved.");
+    }
+    if name.contains(['/', '\0']) {
+        return Some("A name cannot contain /.");
+    }
+    if windows {
+        if name.contains(['<', '>', ':', '"', '\\', '|', '?', '*']) {
+            return Some("A name cannot contain < > : \" / \\ | ? or *.");
+        }
+        if name.chars().any(|c| c < ' ') {
+            return Some("A name cannot contain control characters.");
+        }
+        // Windows drops these at the end without a word.
+        if name.ends_with(['.', ' ']) {
+            return Some("A name cannot end with a dot or a space.");
+        }
+        // Devices, with or without an extension.
+        let stem = name.split('.').next().unwrap_or_default().trim_end();
+        let stem = stem.to_ascii_uppercase();
+        let port = |s: &str| {
+            s.strip_prefix("COM")
+                .or_else(|| s.strip_prefix("LPT"))
+                .is_some_and(|n| {
+                    matches!(
+                        n,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+        };
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || port(&stem)
+        {
+            return Some("Windows keeps that name for a device.");
+        }
+    }
+    if cfg!(target_os = "macos") && name.contains(':') {
+        return Some("A name cannot contain a colon.");
+    }
+    let long = if windows || cfg!(target_os = "macos") {
+        name.encode_utf16().count() > 255
+    } else {
+        name.len() > 255
+    };
+    long.then_some("That name is too long.")
+}
+
+/// Rename `path` to `name` in the folder it is in, and return where it is
+/// then. A problem is said in words for the person.
+pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
+    if let Some(problem) = problem(name, cfg!(windows)) {
+        return Err(problem.into());
+    }
+    let to = path.with_file_name(name);
+    if to == path {
+        return Ok(to);
+    }
+    if path.symlink_metadata().is_err() {
+        return Err("This item has moved or been deleted.".into());
+    }
+    let moved = match move_new(path, &to) {
+        // On a disk that does not tell upper case from lower, a.txt is in
+        // the way of A.txt. It is the same file, so it may take the name.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && only_case(path, &to) => {
+            fs::rename(path, &to)
+        }
+        done => done,
+    };
+    match moved {
+        Ok(()) => Ok(to),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(format!("There is already an item named “{name}” here."))
+        }
+        Err(e) => Err(reason(&e)),
+    }
+}
+
+/// Why a file could not be moved, in plain words where there are any.
+pub fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::NotFound => "It has moved or been deleted.".into(),
+        io::ErrorKind::PermissionDenied => {
+            "You do not have permission to change this folder.".into()
+        }
+        io::ErrorKind::ReadOnlyFilesystem if flatpak() => {
+            "The Flatpak version can read your files but not change them.".into()
+        }
+        io::ErrorKind::ReadOnlyFilesystem => "This disk is read-only.".into(),
+        _ => e.to_string(),
+    }
+}
+
+fn flatpak() -> bool {
+    cfg!(target_os = "linux") && biteverything::share::flatpak().is_some()
+}
+
+/// Whether `to` is `from` under another spelling and not a file of its own.
+/// Two names of one file on a disk that tells case apart are listed side by
+/// side, so the folder is asked and not just the file's number.
+#[cfg(unix)]
+fn only_case(from: &Path, to: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| p.symlink_metadata().map(|m| (m.dev(), m.ino())).ok();
+    let listed = || {
+        fs::read_dir(to.parent()?)
+            .ok()?
+            .collect::<io::Result<Vec<_>>>()
+            .ok()
+            .map(|all| all.iter().any(|e| Some(&*e.file_name()) == to.file_name()))
+    };
+    id(from).is_some() && id(from) == id(to) && listed() == Some(false)
+}
+
+/// Windows renames a file to its own name in another case by itself.
+#[cfg(not(unix))]
+fn only_case(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// Move `from` to `to` on the same disk, unless there is something at `to`.
+/// The system checks and moves in one step, so nothing is written over even
+/// when another program creates the same name at that moment.
+pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::{
+            ffi::{CString, c_char, c_int, c_uint},
+            os::unix::ffi::OsStrExt,
+        };
+        #[cfg(target_os = "linux")]
+        unsafe extern "C" {
+            // Both paths are NUL terminated. In glibc since 2.28.
+            fn renameat2(
+                a: c_int,
+                from: *const c_char,
+                b: c_int,
+                to: *const c_char,
+                flags: c_uint,
+            ) -> c_int;
+        }
+        #[cfg(target_os = "macos")]
+        unsafe extern "C" {
+            // The same on a Mac, since 10.12.
+            fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+        }
+        let text = |p: &Path| CString::new(p.as_os_str().as_bytes());
+        let (a, b) = (text(from)?, text(to)?);
+        #[cfg(target_os = "linux")]
+        // -100 is the current folder, unused by absolute paths; 1 is
+        // RENAME_NOREPLACE.
+        let status = unsafe { renameat2(-100, a.as_ptr(), -100, b.as_ptr(), 1) };
+        #[cfg(target_os = "macos")]
+        // 4 is RENAME_EXCL.
+        let status = unsafe { renamex_np(a.as_ptr(), b.as_ptr(), 4) };
+        if status == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        // Some network and FUSE disks cannot do both in one step. There it
+        // is a look and then a move.
+        let unknown = matches!(
+            e.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        );
+        if !unknown {
+            return Err(e);
+        }
+        match to.symlink_metadata() {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let text = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        let (a, b) = (text(from), text(to));
+        // Without a flag the call neither replaces a file nor copies one to
+        // another disk. Both paths are NUL terminated.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bit-rename-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn bad_names_are_refused() {
+        for name in ["", "   ", ".", "..", "a/b", "a\0b"] {
+            assert!(problem(name, false).is_some(), "{name:?}");
+            assert!(problem(name, true).is_some(), "{name:?}");
+        }
+        for name in [
+            "a:b", "a?", "a\\b", "a.", "a ", "con", "NUL.txt", "Com1.log", "lpt9", "a\tb",
+        ] {
+            assert!(problem(name, true).is_some(), "{name:?}");
+        }
+        for name in [
+            "a.txt",
+            ".hidden",
+            "résumé 2026.pdf",
+            "console",
+            "com10",
+            "日本",
+        ] {
+            assert_eq!(problem(name, true), None, "{name:?}");
+            assert_eq!(problem(name, false), None, "{name:?}");
+        }
+        assert!(problem(&"é".repeat(300), true).is_some());
+        assert!(problem(&"a".repeat(256), false).is_some());
+        assert!(problem(&"a".repeat(255), false).is_none());
+    }
+
+    #[test]
+    fn a_rename_never_writes_over_another_file() {
+        let dir = folder("over");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        fs::create_dir(dir.join("empty")).unwrap();
+        for taken in ["b.txt", "empty"] {
+            assert!(rename(&a, taken).unwrap_err().contains("already"));
+        }
+        assert!(rename(&dir.join("empty"), "b.txt").is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+        // The same name is no change, and a new one is taken.
+        assert_eq!(rename(&a, "a.txt").unwrap(), a);
+        let c = rename(&a, "c.txt").unwrap();
+        assert_eq!(fs::read_to_string(&c).unwrap(), "one");
+        assert_eq!(names(&dir), ["b.txt", "c.txt", "empty"]);
+        assert!(rename(&a, "d.txt").unwrap_err().contains("deleted"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_of_case_alone_is_a_rename() {
+        let dir = folder("case");
+        let a = dir.join("notes.txt");
+        fs::write(&a, "one").unwrap();
+        let b = rename(&a, "Notes.TXT").unwrap();
+        assert_eq!(names(&dir), ["Notes.TXT"]);
+        // Where case counts, the other spelling can be another file.
+        if !a.exists() {
+            fs::write(&a, "two").unwrap();
+            assert!(rename(&b, "notes.txt").is_err());
+            assert_eq!(fs::read_to_string(&a).unwrap(), "two");
+            assert_eq!(fs::read_to_string(&b).unwrap(), "one");
+            // Or a second name of the same file, which the system would
+            // call a success without doing anything.
+            fs::remove_file(&a).unwrap();
+            fs::hard_link(&b, &a).unwrap();
+            assert!(rename(&b, "notes.txt").is_err());
+            assert_eq!(names(&dir), ["Notes.TXT", "notes.txt"]);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_renamed_and_not_what_it_points_to() {
+        let dir = folder("link");
+        fs::write(dir.join("real"), "one").unwrap();
+        std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("broken")).unwrap();
+        let to = rename(&dir.join("link"), "link2").unwrap();
+        assert_eq!(fs::read_link(to).unwrap(), Path::new("real"));
+        rename(&dir.join("broken"), "broken2").unwrap();
+        // A link that leads nowhere still has its name.
+        assert!(rename(&dir.join("real"), "broken2").is_err());
+        assert_eq!(names(&dir), ["broken2", "link2", "real"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

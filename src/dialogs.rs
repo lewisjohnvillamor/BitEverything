@@ -126,7 +126,10 @@ impl App {
             return;
         };
         let mut close = false;
-        let modal = Modal::new(Id::new("dialog"))
+        // Each kind keeps its own size, so a small one before it does not
+        // squeeze the next.
+        let kind = std::mem::discriminant(&dialog);
+        let modal = Modal::new(Id::new("dialog").with(kind))
             .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
                 ui.set_width(if matches!(dialog, Dialog::Settings) {
@@ -135,14 +138,21 @@ impl App {
                     450.
                 });
                 ui.spacing_mut().item_spacing.y = 10.;
-                let head = match dialog {
-                    Dialog::Preview(..) => "Preview",
-                    Dialog::Settings => "Settings",
-                    Dialog::Help => "Search tips",
-                    Dialog::Open(_) => "Open this item?",
+                let head = match &dialog {
+                    Dialog::Preview(..) => "Preview".into(),
+                    Dialog::Settings => "Settings".into(),
+                    Dialog::Help => "Search tips".into(),
+                    Dialog::Open(paths) => actions::question("Open", paths, ""),
+                    Dialog::Trash(paths) => {
+                        actions::question("Move", paths, &format!(" to the {}", trash::TRASH))
+                    }
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(head).font(bold(20.)).color(ink()));
+                    // A long name goes on a second line and not under Close.
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - 40.);
+                        ui.add(Label::new(RichText::new(head).font(bold(20.)).color(ink())).wrap());
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let r = ui.allocate_space(vec2(28., 28.)).1;
                         close = icon_button(ui, r, Icon::Close, "Close").clicked();
@@ -158,30 +168,13 @@ impl App {
                                 ui.add(Label::new(RichText::new(text).monospace()).wrap());
                             });
                     }
-                    Dialog::Open(path) => {
-                        ui.label(
-                            "This file may run a program. Only open it if you trust its source.",
-                        );
-                        ui.label(path.display().to_string());
-                        ui.add_space(8.);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.;
-                            let (open, cancel) = if fluent() {
-                                let cancel = action(ui, "Cancel", false).clicked();
-                                (action(ui, "Open", true).clicked(), cancel)
-                            } else {
-                                let open = action(ui, "Open", true).clicked();
-                                (open, action(ui, "Cancel", false).clicked())
-                            };
-                            if open {
-                                self.launch(ctx, path, false);
-                            }
-                            close |= open || cancel;
-                        });
-                    }
+                    Dialog::Open(paths) => close |= self.open_dialog(ctx, ui, paths),
+                    Dialog::Trash(paths) => close |= self.trash_dialog(ctx, ui, paths),
                     Dialog::Help => {
+                        let height = ctx.screen_rect().height() - 135.;
                         ScrollArea::vertical()
-                            .max_height(ctx.screen_rect().height() - 135.)
+                            .max_height(height)
+                            .min_scrolled_height(height)
                             .show(ui, Self::help);
                     }
                     Dialog::Settings => {
@@ -239,6 +232,20 @@ impl App {
             ("Cmd O".into(), "Open selected item"),
             (REVEAL_KEY.into(), REVEAL),
             (format!("{MOD} Shift C"), "Copy path"),
+            (format!("{MOD} or Shift click"), "Select several"),
+            ("Shift ↑   ↓".into(), "Extend the selection"),
+            (format!("{MOD} A"), "Select all, after selecting a row"),
+            (format!("{MOD} C"), "Copy the selected files"),
+            #[cfg(not(target_os = "macos"))]
+            ("Ctrl X".into(), "Cut the selected files"),
+            ("F2".into(), "Rename the selected item"),
+            (
+                if MAC { "Cmd Delete" } else { "Delete" }.into(),
+                trash::MOVE_TO_TRASH,
+            ),
+            #[cfg(not(target_os = "macos"))]
+            ("Alt Enter".into(), "Properties"),
+            (format!("{MOD} E"), "Export all results"),
             (format!("{MOD} R"), "Rebuild index"),
             ("Esc".into(), "Clear search, then filters"),
             #[cfg(target_os = "linux")]

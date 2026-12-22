@@ -41,6 +41,8 @@ You can always [build from source](#build-from-source).
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
 - Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
+- Select several results to open, copy, cut, drag or move to the trash, and rename one in place. Nothing is ever deleted for good. [What each action does](docs/desktop.md#acting-on-results).
+- Export every match as CSV or a list of paths.
 - A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
 - A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.
 - The `bite` command-line tool searches the same index from a terminal or script.
@@ -115,6 +117,13 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Mac: Return or Cmd + O / Cmd + Return | Open / show in Finder |
 | Space or F3 | Preview |
 | Ctrl/Cmd + Shift + C | Copy the full path |
+| Ctrl/Cmd + click, Shift + click, Shift + arrows | Select several |
+| Ctrl/Cmd + A | Select all, after selecting a row |
+| Ctrl/Cmd + C / Ctrl + X | Copy / cut the selected files (no cut on a Mac or Wayland) |
+| F2 | Rename |
+| Delete (Mac: Cmd + Delete) | Move to the trash or recycle bin, after asking |
+| Alt + Enter | Properties (Windows and Linux) |
+| Ctrl/Cmd + E | Export all results |
 | Ctrl/Cmd + D | Save or remove the current search |
 | Ctrl/Cmd + R | Rebuild the index |
 | Esc | Clear the query, then the filters |

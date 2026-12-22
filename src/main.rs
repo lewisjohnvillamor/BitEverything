@@ -1,15 +1,22 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 mod design;
 mod dialogs;
 mod excludes;
+mod export;
 #[cfg(unix)]
 mod instance;
+mod paste;
 mod platform;
 mod preferences;
 mod quick;
+mod rename;
+mod selection;
+mod shell;
 mod sidebar;
 mod table;
+mod trash;
 #[cfg(windows)]
 mod tray;
 mod worker;
@@ -80,15 +87,23 @@ enum Dialog {
     Preview(PathBuf, String),
     Help,
     Settings,
-    Open(PathBuf),
+    Open(Vec<PathBuf>),
+    Trash(Vec<PathBuf>),
 }
 
 #[derive(Copy, Clone)]
 enum Action {
     Preview,
     Open,
+    OpenWith,
     Reveal,
     Copy,
+    CopyNames,
+    CopyFiles,
+    Cut,
+    Rename,
+    Trash,
+    Properties,
 }
 
 struct App {
@@ -106,7 +121,8 @@ struct App {
     picking: Option<(bool, dialogs::Picked)>,
     quick: bool,
     full_size: Vec2,
-    drag: Option<PathBuf>,
+    // Files a drag was begun with.
+    drag: Vec<PathBuf>,
     initial: bool,
     row_focus: bool,
     // Set when a later launch asks for the quick panel.
@@ -136,12 +152,22 @@ struct App {
     results: Results,
     loading: bool,
     waiting: bool,
+    // The row the arrow keys go on from.
     selected: usize,
+    selection: selection::Selection,
+    // Every match is to be picked once they are all here.
+    all: bool,
+    renaming: Option<actions::Renaming>,
+    // What a file was called and is now, until the index has it.
+    renamed: Option<(PathBuf, PathBuf)>,
+    // A dialog just opened, whose button Enter is to press.
+    confirm: bool,
     focus: bool,
     scroll: Option<f32>,
     offset: f32,
     toast: Option<(String, Instant)>,
-    // Why opening an item failed, sent once the opener has run.
+    // What came of something done away from the window, such as why an item
+    // could not be opened.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
@@ -293,7 +319,7 @@ impl App {
             picking: None,
             quick: false,
             full_size: vec2(1080., 720.),
-            drag: None,
+            drag: vec![],
             initial: true,
             row_focus: false,
             called,
@@ -318,6 +344,11 @@ impl App {
             loading: true,
             waiting: true,
             selected: 0,
+            selection: Default::default(),
+            all: false,
+            renaming: None,
+            renamed: None,
+            confirm: false,
             focus: true,
             scroll: None,
             offset: 0.,
@@ -352,7 +383,7 @@ impl App {
         self.worker = Worker::new(self.window.clone(), config, query, keep, low, fresh, before);
         self.asked = self.query.clone();
         self.results = Results::default();
-        self.selected = 0;
+        self.unpick();
         self.scroll = Some(0.);
         self.loading = true;
         self.waiting = true;
@@ -364,7 +395,13 @@ impl App {
             // While a search inside files goes on, the top row stays chosen
             // unless the user picked it.
             let top = self.results.partial && self.selected == 0 && !self.row_focus;
-            if !self.waiting && !top && self.selected < self.results.hits.len() {
+            if self.selection.chosen() {
+                self.follow(&result);
+                // Picked from the list before a new search, and not in it.
+                if self.waiting && self.selection.is_empty() {
+                    self.unpick();
+                }
+            } else if !self.waiting && !top && self.selected < self.results.hits.len() {
                 self.selected = result
                     .position(&self.results.path(self.selected))
                     .unwrap_or(0);
@@ -374,7 +411,19 @@ impl App {
             self.results = result;
             self.loading = false;
             self.waiting = false;
+            if self.all {
+                self.pick_all();
+            }
         }
+    }
+
+    /// Start over with nothing picked and the first row next.
+    fn unpick(&mut self) {
+        self.selected = 0;
+        self.selection.clear();
+        self.all = false;
+        self.renaming = None;
+        self.renamed = None;
     }
 
     /// Search anew if what is asked for has changed, and wait a moment for
@@ -385,7 +434,7 @@ impl App {
             return;
         }
         self.row_focus = false;
-        self.selected = 0;
+        self.unpick();
         self.scroll = Some(0.);
         self.query.limit = PAGE;
         // A search far slower than a frame is not waited for: the letters
@@ -419,81 +468,6 @@ impl App {
         self.toast = Some((s.into(), Instant::now()));
     }
 
-    fn action(&mut self, ctx: &Context, action: Action) {
-        if self.waiting || self.selected >= self.results.hits.len() {
-            return;
-        }
-        let path = self.results.path(self.selected);
-        match action {
-            Action::Preview => self.preview(path),
-            Action::Copy => {
-                ctx.copy_text(path.to_string_lossy().into_owned());
-                self.notify("Path copied");
-            }
-            Action::Reveal => self.launch(ctx, &path, true),
-            Action::Open => {
-                let ext = path
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-                // Types the system runs as programs or settings rather than
-                // opens as documents.
-                const RUNS: &[&str] = &[
-                    "exe",
-                    "com",
-                    "scr",
-                    "pif",
-                    "msi",
-                    "msp",
-                    "msix",
-                    "msixbundle",
-                    "appx",
-                    "appxbundle",
-                    "appinstaller",
-                    "application",
-                    "appref-ms",
-                    "bat",
-                    "cmd",
-                    "ps1",
-                    "psm1",
-                    "vbs",
-                    "vbe",
-                    "js",
-                    "jse",
-                    "wsf",
-                    "wsh",
-                    "hta",
-                    "cpl",
-                    "msc",
-                    "reg",
-                    "inf",
-                    "scf",
-                    "lnk",
-                    "url",
-                    "library-ms",
-                    "settingcontent-ms",
-                    "jar",
-                    "app",
-                    "command",
-                    "tool",
-                    "terminal",
-                    "workflow",
-                    "pkg",
-                    "mpkg",
-                    "sh",
-                    "desktop",
-                    "appimage",
-                    "run",
-                ];
-                if RUNS.contains(&ext.as_str()) {
-                    self.dialog = Some(Dialog::Open(path))
-                } else {
-                    self.launch(ctx, &path, false)
-                }
-            }
-        }
-    }
     fn launch(&mut self, ctx: &Context, path: &Path, reveal: bool) {
         let what = match (reveal, MAC) {
             (false, _) => "Could not open item.",
@@ -547,6 +521,13 @@ impl App {
             return;
         }
         let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        // Everything typed goes into the name.
+        if self.renaming.is_some() {
+            if key(Modifiers::NONE, Key::Escape) {
+                self.renaming = None;
+            }
+            return;
+        }
         let cmd = Modifiers::COMMAND;
         if key(cmd, Key::B) && !self.quick {
             self.set_sidebar(!self.prefs.sidebar_expanded);
@@ -583,6 +564,10 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 return;
             }
+            if self.many() {
+                self.selection.clear();
+                return;
+            }
             if self.query.text.is_empty() {
                 self.query.scope = None;
                 self.query.kind = None;
@@ -602,10 +587,14 @@ impl App {
         if copy_path || key(cmd | Modifiers::SHIFT, Key::C) {
             self.action(ctx, Action::Copy)
         }
+        if key(cmd, Key::E) {
+            self.export(ctx);
+        }
         let editor = Id::new(if self.quick { "quick" } else { "search" });
         if ctx.memory(|m| m.focused().is_some_and(|id| id != editor)) && !self.row_focus {
             return;
         }
+        self.file_keys(ctx);
         // A Mac also takes Cmd Return to show in Finder and Cmd O to open,
         // as Spotlight and Finder do.
         if (MAC && key(cmd, Key::Enter)) || key(Modifiers::SHIFT, Key::Enter) {
@@ -613,13 +602,7 @@ impl App {
         } else if (MAC && key(cmd, Key::O)) || key(Modifiers::NONE, Key::Enter) {
             self.action(ctx, Action::Open)
         }
-        let row = if self.quick { ROW } else { TABLE_ROW };
-        let height = ctx.screen_rect().height()
-            - if self.quick {
-                120.
-            } else {
-                self.table_top() + 42.
-            };
+        let (row, height) = self.rows_shown(ctx);
         let step = (height / row).floor() as isize;
         for (code, delta) in [
             (Key::ArrowDown, 1),
@@ -627,19 +610,32 @@ impl App {
             (Key::PageDown, step),
             (Key::PageUp, -step),
         ] {
-            if key(Modifiers::NONE, code) {
-                self.row_focus = true;
-                self.selected = self
-                    .selected
-                    .saturating_add_signed(delta)
-                    .min(self.results.hits.len().saturating_sub(1));
-                let top = self.selected as f32 * row;
-                if top < self.offset {
-                    self.scroll = Some(top)
-                } else if top + row > self.offset + height {
-                    self.scroll = Some(top + row - height)
-                }
+            let reach = key(Modifiers::SHIFT, code);
+            if reach || key(Modifiers::NONE, code) {
+                self.step(delta, reach);
+                self.show_row(ctx);
             }
+        }
+    }
+
+    /// Height of a row, and of all that are on screen at once.
+    fn rows_shown(&self, ctx: &Context) -> (f32, f32) {
+        let all = ctx.screen_rect().height();
+        if self.quick {
+            (ROW, all - 120.)
+        } else {
+            (TABLE_ROW, all - self.table_top() - 42. - self.bar_height())
+        }
+    }
+
+    /// Scroll so that the row the arrow keys are at is on screen.
+    fn show_row(&mut self, ctx: &Context) {
+        let (row, height) = self.rows_shown(ctx);
+        let top = self.selected as f32 * row;
+        if top < self.offset {
+            self.scroll = Some(top)
+        } else if top + row > self.offset + height {
+            self.scroll = Some(top + row - height)
         }
     }
 
@@ -790,9 +786,10 @@ impl App {
             start = badge.right() + 12.;
         }
         let cy = if compact { 82. } else { 98. } + self.note_height();
+        let chips = w - if compact { 154. } else { 192. };
         if self.query.kind.is_some() && (compact || !self.query.text.is_empty()) {
             let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
-            if chip(ui, &mut start, name, w - 154., cy) {
+            if chip(ui, &mut start, name, chips, cy) {
                 self.query.kind = None;
             }
         }
@@ -802,9 +799,21 @@ impl App {
                 .iter()
                 .find(|t| &t.2 == path)
                 .map_or("Folder", |t| t.0.as_str());
-            if chip(ui, &mut start, name, w - 154., cy) {
+            if chip(ui, &mut start, name, chips, cy) {
                 self.query.scope = None;
             }
+        }
+        if !compact
+            && self.results.total > 0
+            && icon_button(
+                ui,
+                rect(w - 187., 82., 32., 32.),
+                Icon::Download,
+                "Export all results",
+            )
+            .clicked()
+        {
+            self.export(ui.ctx());
         }
         let sort = if compact {
             rect(w - 129., 23., 32., 32.)
@@ -1180,7 +1189,17 @@ impl eframe::App for App {
         #[cfg(windows)]
         let away = away || tray::hidden();
         self.worker.show(!away);
-        if self.focus || ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab)) {
+        // Moving in the text typed gives the keys back to the search box.
+        let typing = [
+            Key::Tab,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Home,
+            Key::End,
+        ];
+        if self.focus
+            || ctx.input(|i| i.pointer.any_pressed() || typing.iter().any(|k| i.key_pressed(*k)))
+        {
             self.row_focus = false;
         }
         self.keyboard(ctx);
@@ -1195,6 +1214,7 @@ impl eframe::App for App {
                     self.toolbar(ui, w);
                     self.ask();
                     self.table(ui, w, h);
+                    self.selection_bar(ui, w, h);
                     self.footer(ui, w, h);
                 }
                 let status = ui.interact(
@@ -1214,7 +1234,11 @@ impl eframe::App for App {
                         Some(problem) => problem.clone(),
                         None => format!("{} {kind}", self.results.total),
                     };
-                    if self.selected < self.results.hits.len() {
+                    if self.selection.len() > 1 {
+                        label.push_str(&format!(", {}", self.picked_text()));
+                    } else if self.selected < self.results.hits.len()
+                        && !(self.selection.chosen() && self.selection.is_empty())
+                    {
                         let (d, e) = self.results.row(self.selected);
                         label.push_str(&format!(", selected {}", d.name(e)));
                     }
@@ -1227,7 +1251,8 @@ impl eframe::App for App {
                     && start.elapsed() < Duration::from_secs(4)
                 {
                     let side = if self.quick { 0. } else { self.sidebar_width() };
-                    let r = rect(side + 24., h - 90., w - side - 48., 38.);
+                    let y = h - 90. - self.bar_height();
+                    let r = rect(side + 24., y, w - side - 48., 38.);
                     ui.painter().rect_filled(r, 10, ink());
                     clipped(
                         ui.painter(),
@@ -1243,11 +1268,12 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
-        if let Some(path) = self.drag.take() {
+        let dragged = std::mem::take(&mut self.drag);
+        if !dragged.is_empty() {
             #[cfg(any(windows, target_os = "macos"))]
             if drag::start_drag(
                 _frame,
-                drag::DragItem::Files(vec![path]),
+                drag::DragItem::Files(dragged),
                 drag::Image::Raw(include_bytes!("../assets/window.png").to_vec()),
                 |_, _| {},
                 Default::default(),
@@ -1258,8 +1284,9 @@ impl eframe::App for App {
             }
             #[cfg(target_os = "linux")]
             if let Ok(mut child) = std::process::Command::new("dragon-drop")
-                .arg("--and-exit")
-                .arg(path)
+                // One thing to drag, whatever the number of files.
+                .args(["--and-exit", "--all"])
+                .args(dragged)
                 .spawn()
             {
                 std::thread::spawn(move || child.wait());

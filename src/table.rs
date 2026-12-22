@@ -80,7 +80,12 @@ impl App {
                 self.query.sort = sort;
             }
         }
-        let area = rect(side + 5., top, w - side - 5., h - top - 42.);
+        let area = rect(
+            side + 5.,
+            top,
+            w - side - 5.,
+            h - top - 42. - self.bar_height(),
+        );
         if self.results.hits.is_empty() {
             let problem = self.results.problem.is_some();
             let (title, sub) = if problem {
@@ -168,6 +173,8 @@ impl App {
         }
         let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
         let mut action = None;
+        // A row's own buttons are for that row, whatever is picked.
+        let mut button = None;
         let mut next = false;
         let output = scroll.show_rows(&mut body, TABLE_ROW, self.results.hits.len(), |ui, rows| {
             next = rows.end + 30 >= self.results.hits.len()
@@ -183,18 +190,18 @@ impl App {
                         Sense::click_and_drag(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
-                if resp.drag_started() && !self.waiting {
-                    self.drag = Some(self.results.path(i));
-                }
-                if resp.clicked() || resp.secondary_clicked() {
-                    self.row_focus = true;
-                    self.selected = i;
-                }
-                if resp.double_clicked()
-                    || (resp.clicked() && !resp.clicked_by(PointerButton::Primary))
-                {
+                if self.row_input(ui, i, &resp) {
                     action = Some(Action::Open);
                 }
+                let item = self.results.path(i);
+                let selected = self.picked_row(i, &item);
+                if selected || resp.contains_pointer() {
+                    ui.painter()
+                        .rect_filled(r, 8, if selected { select() } else { hover() });
+                }
+                let y = r.center().y;
+                let place = rect(left + 38., y - 13., location - left - 44., 26.);
+                let renaming = self.rename_box(ui, &item, place);
                 let (dir, e) = self.results.row(i);
                 let folder = dir.path();
                 let (name, path) = (dir.name(e), folder.to_string_lossy());
@@ -210,24 +217,21 @@ impl App {
                         }
                     });
                 let p = ui.painter();
-                let y = r.center().y;
-                let selected = self.selected == i;
-                if selected || resp.contains_pointer() {
-                    p.rect_filled(r, 8, if selected { select() } else { hover() });
-                }
                 file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
-                clipped(
-                    p,
-                    pos2(left + 46., y),
-                    location - left - 52.,
-                    &name,
-                    if selected {
-                        bold(14.)
-                    } else {
-                        FontId::proportional(14.)
-                    },
-                    ink(),
-                );
+                if !renaming {
+                    clipped(
+                        p,
+                        pos2(left + 46., y),
+                        location - left - 52.,
+                        &name,
+                        if selected {
+                            bold(14.)
+                        } else {
+                            FontId::proportional(14.)
+                        },
+                        ink(),
+                    );
+                }
                 clipped(
                     p,
                     pos2(location + 8., y),
@@ -250,8 +254,7 @@ impl App {
                     if icon_button(ui, rect(w - 99., y - 15., 30., 30.), Icon::Reveal, REVEAL)
                         .clicked()
                     {
-                        self.selected = i;
-                        action = Some(Action::Reveal)
+                        button = Some((Action::Reveal, item.clone()));
                     }
                     if icon_button(
                         ui,
@@ -261,8 +264,7 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.selected = i;
-                        action = Some(Action::Copy)
+                        button = Some((Action::Copy, item.clone()));
                     }
                 } else {
                     p.text(
@@ -278,27 +280,27 @@ impl App {
                         text_color(),
                     );
                 }
-                resp.on_hover_text(format!("{}\n{}", name, path))
-                    .context_menu(|ui| {
-                        ui.set_min_width(164.);
-                        for (name, a) in [
-                            ("Open", Action::Open),
-                            ("Preview", Action::Preview),
-                            (REVEAL, Action::Reveal),
-                            ("Copy full path", Action::Copy),
-                        ] {
-                            if ui.button(name).clicked() {
-                                self.selected = i;
-                                action = Some(a);
-                                ui.close();
-                            }
-                        }
-                    });
+                // Over a dialog the tip would hide what is being asked.
+                let resp = if self.dialog.is_none() {
+                    resp.on_hover_text(format!("{}\n{}", name, path))
+                } else {
+                    resp
+                };
+                resp.context_menu(|ui| {
+                    if let Some(chosen) = self.menu(ui) {
+                        action = Some(chosen);
+                    }
+                });
             }
         });
         self.offset = output.state.offset.y;
         if let Some(a) = action {
             self.action(ui.ctx(), a)
+        }
+        if let Some((a, path)) = button
+            && !self.waiting
+        {
+            self.act(ui.ctx(), a, vec![path]);
         }
         if next {
             self.more();

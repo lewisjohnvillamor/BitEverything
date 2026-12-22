@@ -1,0 +1,861 @@
+//! What can be done with results: picking them, and acting on the files
+//! picked. Every action is given paths, never rows, so a list that changes
+//! meanwhile cannot put another file in the place of one.
+use super::*;
+use crate::{
+    rename::rename,
+    trash::{MOVE_TO_TRASH, TRASH, trash},
+};
+
+/// Opening more than this at once asks first.
+const ASK: usize = 10;
+/// And more than this is not done, since each may start a program.
+const MOST: usize = 100;
+/// How many rows Ctrl A picks at most. Each one's path is kept.
+const ALL: usize = 100_000;
+/// Height of the bar shown while several rows are picked.
+const BAR: f32 = 46.;
+
+/// A file whose name is being typed anew in its row.
+pub(super) struct Renaming {
+    path: PathBuf,
+    text: String,
+    // Just begun, so the part before the extension is to be selected.
+    fresh: bool,
+}
+
+/// Paths or names, one a line.
+pub(super) fn lines(paths: &[PathBuf]) -> String {
+    let all: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+    all.join("\n")
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A name in a sentence, not longer than a message has room for.
+fn quoted(path: &Path) -> String {
+    let name = name(path);
+    if name.chars().count() <= 40 {
+        return format!("“{name}”");
+    }
+    let start: String = name.chars().take(38).collect();
+    format!("“{start}…”")
+}
+
+fn items(n: usize) -> String {
+    match n {
+        1 => "1 item".into(),
+        n => format!("{} items", number(n)),
+    }
+}
+
+/// `paths` without those inside another of them, which go with it.
+fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: std::collections::HashSet<_> = paths.iter().cloned().collect();
+    paths
+        .into_iter()
+        .filter(|p| !p.ancestors().skip(1).any(|above| all.contains(above)))
+        .collect()
+}
+
+/// What became of moving `paths` to the trash, in a sentence.
+fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<(), String>) -> String {
+    let mut stayed: Option<(&Path, String)> = None;
+    let mut done = 0;
+    for path in paths {
+        match each(path) {
+            Ok(()) => done += 1,
+            Err(e) if stayed.is_none() => stayed = Some((path, e)),
+            Err(_) => {}
+        }
+    }
+    match (stayed, paths) {
+        (None, [one]) => format!("Moved {} to the {TRASH}", quoted(one)),
+        (None, all) => format!("Moved {} to the {TRASH}", items(all.len())),
+        (Some((path, e)), [_]) => format!("{} was not moved. {e}", quoted(path)),
+        (Some((path, e)), all) => format!(
+            "Moved {} of {}. {} was not moved. {e}",
+            number(done),
+            items(all.len()),
+            quoted(path)
+        ),
+    }
+}
+
+/// Types the system runs as programs or settings rather than opens as
+/// documents.
+fn runs(path: &Path) -> bool {
+    const RUNS: &[&str] = &[
+        "exe",
+        "com",
+        "scr",
+        "pif",
+        "msi",
+        "msp",
+        "msix",
+        "msixbundle",
+        "appx",
+        "appxbundle",
+        "appinstaller",
+        "application",
+        "appref-ms",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "hta",
+        "cpl",
+        "msc",
+        "reg",
+        "inf",
+        "scf",
+        "lnk",
+        "url",
+        "library-ms",
+        "settingcontent-ms",
+        "jar",
+        "app",
+        "command",
+        "tool",
+        "terminal",
+        "workflow",
+        "pkg",
+        "mpkg",
+        "sh",
+        "desktop",
+        "appimage",
+        "run",
+    ];
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    RUNS.contains(&ext.as_str())
+}
+
+/// Ask where to write the results, or say why that is not possible.
+fn pick_file() -> Result<Option<PathBuf>, String> {
+    let dialog = || {
+        rfd::FileDialog::new()
+            .add_filter("Spreadsheet (CSV)", &["csv"])
+            .add_filter("List of paths", &["txt"])
+            .set_file_name("BitEverything results.csv")
+            .save_file()
+    };
+    #[cfg(not(target_os = "linux"))]
+    return Ok(dialog());
+    // As with folders, no dialog at all comes back at once.
+    #[cfg(target_os = "linux")]
+    {
+        let start = Instant::now();
+        let file = dialog();
+        if file.is_none() && start.elapsed() < Duration::from_millis(700) {
+            return Err("No file dialog is available on this system.".into());
+        }
+        Ok(file)
+    }
+}
+
+impl App {
+    /// What an action is for: what is picked, or before anything is, the row
+    /// that Enter would open.
+    pub(super) fn targets(&self) -> Vec<PathBuf> {
+        if self.waiting {
+            vec![]
+        } else if self.selection.chosen() {
+            self.selection.paths(&self.results)
+        } else if self.selected < self.results.hits.len() {
+            vec![self.results.path(self.selected)]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Whether row `i`, of the file at `path`, is shown as picked.
+    pub(super) fn picked_row(&self, i: usize, path: &Path) -> bool {
+        if self.selection.chosen() {
+            self.selection.contains(path)
+        } else {
+            self.selected == i
+        }
+    }
+
+    /// Pick row `i` as a click with these keys held does.
+    pub(super) fn pick(&mut self, i: usize, keys: Modifiers) {
+        if keys.shift {
+            self.selection
+                .reach(&self.results, self.selected, i, keys.command);
+        } else if keys.command {
+            self.selection.toggle(&self.results, i);
+        } else {
+            self.selection.only(&self.results, i);
+        }
+        self.row_focus = true;
+        self.selected = i;
+    }
+
+    /// Clicks on row `i`, and whether they ask for it to be opened.
+    pub(super) fn row_input(&mut self, ui: &Ui, i: usize, resp: &Response) -> bool {
+        let keys = ui.input(|input| input.modifiers);
+        let primary = resp.clicked_by(PointerButton::Primary);
+        if resp.clicked() {
+            self.pick(i, if primary { keys } else { Modifiers::NONE });
+        } else if resp.secondary_clicked() || resp.drag_started() {
+            // On a row already picked, the menu and a drag are for all of
+            // them. On another they are for that one.
+            if self.selection.contains(&self.results.path(i)) {
+                self.row_focus = true;
+                self.selected = i;
+            } else {
+                self.pick(i, Modifiers::NONE);
+            }
+        }
+        if resp.drag_started() && !self.waiting && self.renaming.is_none() {
+            self.drag = self.targets();
+        }
+        let plain = !keys.shift && !keys.command;
+        (resp.double_clicked() && plain) || (resp.clicked() && !primary)
+    }
+
+    /// Move the selection by `delta` rows, or with `reach` its near end.
+    pub(super) fn step(&mut self, delta: isize, reach: bool) {
+        let Some(last) = self.results.hits.len().checked_sub(1) else {
+            return;
+        };
+        // What was picked has gone. The row now in its place comes next.
+        let gone = self.selection.chosen() && self.selection.is_empty();
+        let to = self
+            .selected
+            .saturating_add_signed(if gone { 0 } else { delta })
+            .min(last);
+        if reach {
+            self.selection
+                .reach(&self.results, self.selected, to, false);
+        } else {
+            self.selection.only(&self.results, to);
+        }
+        self.row_focus = true;
+        self.selected = to;
+    }
+
+    /// Pick every match. Those not loaded yet are asked for first.
+    pub(super) fn pick_all(&mut self) {
+        let most = self.results.total.min(ALL);
+        if !self.results.partial && self.results.hits.len() < most && !self.waiting {
+            self.query.limit = most;
+            self.all = true;
+            self.worker.submit(self.asking());
+            return;
+        }
+        self.all = false;
+        self.selection.all(&self.results, ALL);
+        if self.results.total > ALL {
+            self.notify(format!(
+                "Selected the first {} of {}",
+                number(ALL),
+                number(self.results.total)
+            ));
+        }
+    }
+
+    /// Take over the selection into new results of the same search.
+    pub(super) fn follow(&mut self, new: &Results) {
+        let old = &self.results;
+        let row = (self.selected < old.hits.len()).then(|| old.path(self.selected));
+        self.selection.follow(new);
+        let mut at = row.and_then(|p| new.position(&p));
+        // A file renamed from here is still the one picked.
+        if let Some((from, to)) = &self.renamed {
+            if !self.selection.is_empty() {
+                // Something else was picked since.
+                if !self.selection.contains(from) {
+                    self.renamed = None;
+                }
+            } else if let Some(i) = new.position(to) {
+                self.selection.only(new, i);
+                at = Some(i);
+                self.renamed = None;
+            }
+        }
+        self.selected = at.unwrap_or(self.selected.min(new.hits.len().saturating_sub(1)));
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|r| new.position(&r.path).is_none())
+        {
+            self.renaming = None;
+        }
+    }
+
+    /// The keys that act on files, once the keys are the list's and not the
+    /// search box's.
+    pub(super) fn file_keys(&mut self, ctx: &Context) {
+        let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        if key(Modifiers::NONE, Key::F2) {
+            self.action(ctx, Action::Rename);
+        }
+        // What was picked by hand, never the first row standing in for it.
+        let ours = self.row_focus || ctx.memory(|m| m.focused().is_none());
+        if !ours || !self.selection.chosen() {
+            return;
+        }
+        if key(Modifiers::COMMAND, Key::A) {
+            self.pick_all();
+        }
+        if key(Modifiers::NONE, Key::Delete) || (MAC && key(Modifiers::COMMAND, Key::Backspace)) {
+            self.action(ctx, Action::Trash);
+        }
+        if shell::PROPERTIES && key(Modifiers::ALT, Key::Enter) {
+            self.action(ctx, Action::Properties);
+        }
+        // The window system has made these of Ctrl C and Ctrl X.
+        let (mut copy, mut cut) = (false, false);
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                Event::Copy => {
+                    copy = true;
+                    false
+                }
+                Event::Cut => {
+                    cut = true;
+                    false
+                }
+                _ => true,
+            })
+        });
+        if copy {
+            self.action(ctx, Action::CopyFiles);
+        } else if cut && paste::can_cut() {
+            self.action(ctx, Action::Cut);
+        }
+    }
+
+    /// Whether more than one row is picked.
+    pub(super) fn many(&self) -> bool {
+        self.selection.len() > 1
+    }
+
+    /// Room at the foot of the table for the bar of a selection.
+    pub(super) fn bar_height(&self) -> f32 {
+        if self.many() && !self.quick { BAR } else { 0. }
+    }
+
+    /// How many are picked and how large they are.
+    pub(super) fn picked_text(&self) -> String {
+        let n = self.selection.len();
+        let (size, folders) = self.selection.size();
+        if folders == n {
+            format!("{} folders selected", number(n))
+        } else if folders > 0 {
+            format!(
+                "{} selected  ·  {} without folders",
+                number(n),
+                platform::bytes(size)
+            )
+        } else {
+            format!("{} selected  ·  {}", number(n), platform::bytes(size))
+        }
+    }
+
+    /// The bar below the table while several rows are picked.
+    pub(super) fn selection_bar(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        if !self.many() {
+            return;
+        }
+        let side = self.sidebar_width();
+        let r = rect(side, h - 41. - BAR, w - side, BAR);
+        ui.painter().rect_filled(r, 0, surface());
+        ui.painter()
+            .hline(r.x_range(), r.top(), Stroke::new(1_f32, line()));
+        let mut row = ui.new_child(
+            UiBuilder::new()
+                .max_rect(r.shrink2(vec2(24., 0.)))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 8.;
+        let mut chosen = None;
+        let place = row.allocate_space(vec2(28., 28.)).1;
+        let clear = icon_button(&mut row, place, Icon::Close, "Clear selection").clicked();
+        for (text, does) in [
+            (MOVE_TO_TRASH, Action::Trash),
+            ("Copy", Action::CopyFiles),
+            ("Open", Action::Open),
+        ] {
+            if action_sized(&mut row, text, false, 64.).clicked() {
+                chosen = Some(does);
+            }
+        }
+        let left = r.left() + 24.;
+        clipped(
+            ui.painter(),
+            pos2(left, r.center().y),
+            row.min_rect().left() - left - 12.,
+            &self.picked_text(),
+            bold(13.),
+            ink(),
+        );
+        if clear {
+            self.selection.clear();
+        }
+        if let Some(does) = chosen {
+            self.action(ui.ctx(), does);
+        }
+    }
+
+    /// What a right click offers for what is picked.
+    pub(super) fn menu(&mut self, ui: &mut Ui) -> Option<Action> {
+        ui.set_min_width(190.);
+        let n = self.selection.len();
+        let one = n == 1;
+        let folder = one && self.selection.size().1 == 1;
+        let mut chosen = None;
+        let mut entry = |ui: &mut Ui, text: &str, key: &str, does: Action| {
+            if ui
+                .add(Button::new(text).shortcut_text(RichText::new(key).size(12.)))
+                .clicked()
+            {
+                chosen = Some(does);
+                ui.close();
+            }
+        };
+        if n == 0 {
+            // It has gone from the disk while the menu was open.
+            ui.label("No longer there");
+            return None;
+        }
+        let count = items(n);
+        if one {
+            entry(ui, "Open", OPEN_KEY, Action::Open);
+            if shell::OPEN_WITH && !folder {
+                entry(ui, "Open with…", "", Action::OpenWith);
+            }
+            entry(ui, "Preview", "Space", Action::Preview);
+            entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
+        } else {
+            entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
+        }
+        ui.separator();
+        let copy = if one {
+            "Copy".to_owned()
+        } else {
+            format!("Copy {count}")
+        };
+        entry(ui, &copy, &format!("{MOD} C"), Action::CopyFiles);
+        if paste::can_cut() {
+            entry(ui, "Cut", &format!("{MOD} X"), Action::Cut);
+        }
+        let (path, name) = if one {
+            ("Copy full path", "Copy name")
+        } else {
+            ("Copy full paths", "Copy names")
+        };
+        entry(ui, path, &format!("{MOD} Shift C"), Action::Copy);
+        entry(ui, name, "", Action::CopyNames);
+        ui.separator();
+        if one {
+            entry(ui, "Rename", "F2", Action::Rename);
+        }
+        let key = if MAC { "Cmd Delete" } else { "Delete" };
+        entry(ui, MOVE_TO_TRASH, key, Action::Trash);
+        // Windows shows them for one item only. See src/shell.rs.
+        if shell::PROPERTIES && (one || !cfg!(windows)) {
+            ui.separator();
+            entry(ui, "Properties", "Alt Enter", Action::Properties);
+        }
+        chosen
+    }
+
+    pub(super) fn action(&mut self, ctx: &Context, action: Action) {
+        let paths = self.targets();
+        self.act(ctx, action, paths);
+    }
+
+    /// Do `action` with these files and no others.
+    pub(super) fn act(&mut self, ctx: &Context, action: Action, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let many = paths.len() > 1;
+        match action {
+            Action::Preview if many => self.notify("Select one item to preview it"),
+            Action::Preview => self.preview(paths[0].clone()),
+            Action::Reveal if many => {
+                self.notify(format!("Select one item to {}", REVEAL.to_lowercase()))
+            }
+            Action::Reveal => self.launch(ctx, &paths[0], true),
+            Action::Open if paths.len() > MOST => {
+                self.notify(format!("Select {MOST} items or fewer to open them at once"))
+            }
+            Action::Open => {
+                if paths.len() > ASK || paths.iter().any(|p| runs(p)) {
+                    self.dialog = Some(Dialog::Open(paths));
+                } else {
+                    self.open_all(ctx, &paths);
+                }
+            }
+            Action::OpenWith => shell::open_with(&paths[0], self.later(ctx, "Could not open it.")),
+            Action::Properties => {
+                shell::properties(&paths, self.later(ctx, "Could not show properties."))
+            }
+            Action::Copy => {
+                ctx.copy_text(lines(&paths));
+                self.notify(match paths.len() {
+                    1 => "Path copied".to_owned(),
+                    n => format!("{} paths copied", number(n)),
+                });
+            }
+            Action::CopyNames => {
+                let names: Vec<_> = paths.iter().map(|p| name(p).into()).collect();
+                ctx.copy_text(lines(&names));
+                self.notify(match names.len() {
+                    1 => "Name copied".to_owned(),
+                    n => format!("{} names copied", number(n)),
+                });
+            }
+            Action::CopyFiles | Action::Cut => {
+                let cut = matches!(action, Action::Cut);
+                match paste::files(&paths, cut) {
+                    Ok(()) => self.notify(format!(
+                        "{} {}. Paste in a folder to {} there.",
+                        match &paths[..] {
+                            [one] => quoted(one),
+                            all => items(all.len()),
+                        },
+                        if cut { "cut" } else { "copied" },
+                        match (cut, many) {
+                            (true, false) => "move it",
+                            (true, true) => "move them",
+                            (false, false) => "put a copy",
+                            (false, true) => "put copies",
+                        },
+                    )),
+                    Err(e) => self.notify(e),
+                }
+            }
+            Action::Rename if many => self.notify("Select one item to rename it"),
+            Action::Rename => {
+                let path = paths[0].clone();
+                self.renaming = Some(Renaming {
+                    text: name(&path),
+                    path,
+                    fresh: true,
+                });
+                self.show_row(ctx);
+            }
+            Action::Trash => {
+                self.confirm = true;
+                self.dialog = Some(Dialog::Trash(outermost(paths)));
+            }
+        }
+    }
+
+    fn open_all(&mut self, ctx: &Context, paths: &[PathBuf]) {
+        for path in paths {
+            self.launch(ctx, path, false);
+        }
+    }
+
+    /// Something to call with a problem that comes up after `what` was begun.
+    fn later(&self, ctx: &Context, what: &'static str) -> impl FnOnce(String) + Send + 'static {
+        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
+        move |e| {
+            let _ = send.send(format!("{what} {e}"));
+            ctx.request_repaint();
+        }
+    }
+
+    /// The name of row `i` as a box to type in, while it is being renamed.
+    /// Returns whether it was drawn.
+    pub(super) fn rename_box(&mut self, ui: &mut Ui, path: &Path, place: Rect) -> bool {
+        if self.renaming.as_ref().is_none_or(|r| r.path != path) {
+            return false;
+        }
+        let Some(mut renaming) = self.renaming.take() else {
+            return false;
+        };
+        let id = Id::new("rename");
+        ui.painter().rect(
+            place,
+            4,
+            surface(),
+            Stroke::new(1.5_f32, blue()),
+            StrokeKind::Inside,
+        );
+        // A space of its own, so that the rows below stay where they are.
+        let inner = place.shrink2(vec2(6., 1.));
+        let mut space = ui.new_child(UiBuilder::new().max_rect(inner));
+        let resp = space.put(
+            inner,
+            TextEdit::singleline(&mut renaming.text)
+                .id(id)
+                .frame(false)
+                .margin(0)
+                .vertical_align(Align::Center)
+                .font(FontId::proportional(14.)),
+        );
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_label("New name"));
+        if resp.lost_focus() {
+            self.finish_rename(renaming, ui.input(|i| i.key_pressed(Key::Enter)));
+            return true;
+        }
+        if !resp.has_focus() {
+            resp.request_focus();
+        }
+        if renaming.fresh {
+            let whole = renaming.path.is_dir();
+            let stem = match renaming.path.file_stem() {
+                Some(stem) if !whole => stem.to_string_lossy().chars().count(),
+                _ => renaming.text.chars().count(),
+            };
+            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(text::CCursorRange::two(
+                text::CCursor::new(0),
+                text::CCursor::new(stem),
+            )));
+            state.store(ui.ctx(), id);
+            renaming.fresh = false;
+        }
+        self.renaming = Some(renaming);
+        true
+    }
+
+    /// Give the file the name typed. After Enter a name that will not do can
+    /// be put right; after a click elsewhere the old name stays.
+    fn finish_rename(&mut self, renaming: Renaming, entered: bool) {
+        match rename(&renaming.path, &renaming.text) {
+            Ok(to) if to == renaming.path => {}
+            Ok(to) => {
+                self.notify(format!("Renamed to {}", quoted(&to)));
+                self.renamed = Some((renaming.path, to));
+            }
+            Err(e) => {
+                self.notify(e);
+                if entered {
+                    self.renaming = Some(renaming);
+                }
+            }
+        }
+    }
+
+    /// Ask before many files, or any that may run a program, are opened.
+    /// Returns whether the dialog is done with.
+    pub(super) fn open_dialog(&mut self, ctx: &Context, ui: &mut Ui, paths: &[PathBuf]) -> bool {
+        let risky = paths.iter().filter(|p| runs(p)).count();
+        if risky > 0 {
+            ui.label(match (risky, paths.len()) {
+                (_, 1) => {
+                    "This file may run a program. Only open it if you trust its source.".to_owned()
+                }
+                (1, _) => {
+                    "One of them may run a program. Only open it if you trust its source.".into()
+                }
+                (n, _) => {
+                    format!(
+                        "{n} of them may run a program. Only open them if you trust their source."
+                    )
+                }
+            });
+        } else {
+            ui.label("Each opens in the app your system uses for it.");
+        }
+        // Those that may run something are named first.
+        let mut shown: Vec<_> = paths.iter().filter(|p| runs(p)).collect();
+        shown.extend(paths.iter().filter(|p| !runs(p)));
+        some(ui, &shown);
+        let (open, cancel) = self.choice(ui, "Open");
+        if open {
+            self.open_all(ctx, paths);
+        }
+        open || cancel
+    }
+
+    /// Ask before anything goes to the trash.
+    pub(super) fn trash_dialog(&mut self, ctx: &Context, ui: &mut Ui, paths: &[PathBuf]) -> bool {
+        some(ui, &paths.iter().collect::<Vec<_>>());
+        let folders = self.selection.size().1 > 0;
+        let about = format!(
+            "{}You can bring {} back from the {TRASH}.",
+            if folders {
+                "Folders go with everything in them. "
+            } else {
+                ""
+            },
+            if paths.len() == 1 { "it" } else { "them" },
+        );
+        ui.label(RichText::new(about).size(12.).color(muted()));
+        let (go, cancel) = self.choice(ui, MOVE_TO_TRASH);
+        if go {
+            let (paths, send, ctx) = (paths.to_vec(), self.failed.0.clone(), ctx.clone());
+            // A large folder or a slow disk does not hold up the window.
+            std::thread::spawn(move || {
+                let _ = send.send(moved(&paths, trash));
+                ctx.request_repaint();
+            });
+        }
+        go || cancel
+    }
+
+    /// The two buttons at the foot of a question.
+    fn choice(&mut self, ui: &mut Ui, yes: &str) -> (bool, bool) {
+        ui.add_space(8.);
+        let size = vec2(ui.available_width(), 32.);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
+            let (go, cancel) = if fluent() {
+                let cancel = action(ui, "Cancel", false);
+                (action(ui, yes, true), cancel)
+            } else {
+                let go = action(ui, yes, true);
+                (go, action(ui, "Cancel", false))
+            };
+            if self.confirm {
+                go.request_focus();
+                self.confirm = false;
+            }
+            (go.clicked(), cancel.clicked())
+        })
+        .inner
+    }
+
+    /// Write all matches of the search on show to a file of the person's
+    /// choice.
+    pub(super) fn export(&mut self, ctx: &Context) {
+        if self.waiting || self.results.total == 0 {
+            self.notify("There are no results to export");
+            return;
+        }
+        let (query, snapshot) = (self.asking(), self.results.snapshot.clone());
+        let (loose, send, ctx) = (self.results.loose, self.failed.0.clone(), ctx.clone());
+        let work = move |file: Result<Option<PathBuf>, String>| {
+            let say = |text: String| {
+                let _ = send.send(text);
+                ctx.request_repaint();
+            };
+            let file = match file {
+                Ok(Some(file)) => file,
+                Ok(None) => return,
+                Err(e) => return say(e),
+            };
+            say("Exporting…".into());
+            say(match export::export(&file, query, snapshot, loose) {
+                Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
+                Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
+                Err(e) => format!("Could not export. {}", rename::reason(&e)),
+            });
+        };
+        // On Linux the dialog holds up its thread, elsewhere it has to be
+        // shown from this one.
+        #[cfg(target_os = "linux")]
+        std::thread::spawn(move || work(pick_file()));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let file = pick_file();
+            std::thread::spawn(move || work(file));
+        }
+    }
+}
+
+/// The first few of `paths`, and how many more there are.
+fn some(ui: &mut Ui, paths: &[&PathBuf]) {
+    if let [one] = paths {
+        ui.add(Label::new(one.display().to_string()).wrap_mode(TextWrapMode::Wrap));
+        return;
+    }
+    let few = if paths.len() <= 6 { paths.len() } else { 5 };
+    for path in &paths[..few] {
+        let mut line = text::LayoutJob::default();
+        for (words, color) in [
+            (name(path), ink()),
+            (
+                format!("   {}", path.parent().unwrap_or(path).display()),
+                muted(),
+            ),
+        ] {
+            let font = FontId::proportional(14.);
+            line.append(&words, 0., text::TextFormat::simple(font, color));
+        }
+        ui.add(Label::new(line).truncate());
+    }
+    if paths.len() > few {
+        ui.label(RichText::new(format!("and {} more", number(paths.len() - few))).color(muted()));
+    }
+}
+
+/// The question over a dialog about these files.
+pub(super) fn question(verb: &str, paths: &[PathBuf], to: &str) -> String {
+    match paths {
+        [_] if to.is_empty() => format!("{verb} this item?"),
+        [one] => format!("{verb} {}{to}?", quoted(one)),
+        all => format!("{verb} {}{to}?", items(all.len())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(all: &[&str]) -> Vec<PathBuf> {
+        all.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn what_is_inside_a_picked_folder_goes_with_it() {
+        assert_eq!(
+            outermost(paths(&["/a/b/c", "/a/b", "/a/bc", "/a/b/d/e", "/x"])),
+            paths(&["/a/b", "/a/bc", "/x"])
+        );
+    }
+
+    #[test]
+    fn the_message_says_what_stayed() {
+        let all = paths(&["/a/one.txt", "/a/two.txt", "/a/three.txt"]);
+        assert_eq!(
+            moved(&all[..1], |_| Ok(())),
+            format!("Moved “one.txt” to the {TRASH}")
+        );
+        assert_eq!(
+            moved(&all, |_| Ok(())),
+            format!("Moved 3 items to the {TRASH}")
+        );
+        assert_eq!(
+            moved(&all[..1], |_| Err("No.".into())),
+            "“one.txt” was not moved. No."
+        );
+        let two = |p: &Path| {
+            if p.ends_with("two.txt") {
+                Err("No.".into())
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            moved(&all, two),
+            "Moved 2 of 3 items. “two.txt” was not moved. No."
+        );
+    }
+
+    #[test]
+    fn questions_name_the_file_or_the_count() {
+        let all = paths(&["/a/one.txt", "/a/two.txt"]);
+        assert_eq!(
+            question("Move", &all[..1], " to the trash"),
+            "Move “one.txt” to the trash?"
+        );
+        assert_eq!(question("Open", &all[..1], ""), "Open this item?");
+        assert_eq!(question("Open", &all, ""), "Open 2 items?");
+        assert!(runs(Path::new("/a/Setup.EXE")) && !runs(Path::new("/a/exe")));
+    }
+}

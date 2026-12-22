@@ -79,6 +79,11 @@ pub fn hidden() -> bool {
     !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) == 0 }
 }
 
+/// The app's window, or none before it is there.
+pub fn window() -> HWND {
+    WINDOW.load(Ordering::Relaxed) as HWND
+}
+
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }

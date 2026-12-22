@@ -7,7 +7,7 @@ impl App {
         self.quick = quick;
         self.focus = true;
         self.scroll = Some(0.);
-        self.selected = 0;
+        self.unpick();
         let (min, size) = if quick {
             (vec2(500., 310.), vec2(660., 422.))
         } else {
@@ -60,6 +60,7 @@ impl App {
             scroll = scroll.vertical_scroll_offset(y)
         }
         let mut open = false;
+        let mut action = None;
         let mut next = false;
         let out = scroll.show_rows(&mut body, ROW, self.results.hits.len(), |ui, rows| {
             next = rows.end + 24 >= self.results.hits.len()
@@ -67,19 +68,21 @@ impl App {
             for i in rows {
                 let (r, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                let (d, e) = self.results.row(i);
-                let p = ui.painter();
-                if i == self.selected || resp.hovered() {
-                    p.rect_filled(
+                open |= self.row_input(ui, i, &resp);
+                let item = self.results.path(i);
+                let selected = self.picked_row(i, &item);
+                if selected || resp.hovered() {
+                    ui.painter().rect_filled(
                         r.shrink(1.),
                         8,
-                        if i == self.selected {
-                            select()
-                        } else {
-                            hover()
-                        },
+                        if selected { select() } else { hover() },
                     );
                 }
+                let place =
+                    Rect::from_min_size(r.left_top() + vec2(39., 3.), vec2(r.width() - 60., 24.));
+                let renaming = self.rename_box(ui, &item, place);
+                let (d, e) = self.results.row(i);
+                let p = ui.painter();
                 symbol(
                     p,
                     r.left_center() + vec2(24., 0.),
@@ -91,14 +94,16 @@ impl App {
                         Icon::Doc
                     },
                 );
-                clipped(
-                    p,
-                    r.left_top() + vec2(47., 15.),
-                    r.width() - 68.,
-                    &d.name(e),
-                    bold(14.),
-                    ink(),
-                );
+                if !renaming {
+                    clipped(
+                        p,
+                        r.left_top() + vec2(47., 15.),
+                        r.width() - 68.,
+                        &d.name(e),
+                        bold(14.),
+                        ink(),
+                    );
+                }
                 clipped(
                     p,
                     r.left_top() + vec2(47., 33.),
@@ -107,12 +112,12 @@ impl App {
                     FontId::proportional(12.),
                     muted(),
                 );
-                accessible(ui, &resp, &d.name(e), Some(i == self.selected));
-                if resp.clicked() {
-                    self.row_focus = true;
-                    self.selected = i;
-                    open = resp.double_clicked() || !resp.clicked_by(PointerButton::Primary)
-                }
+                accessible(ui, &resp, &d.name(e), Some(selected));
+                resp.context_menu(|ui| {
+                    if let Some(chosen) = self.menu(ui) {
+                        action = Some(chosen);
+                    }
+                });
             }
         });
         self.offset = out.state.offset.y;
@@ -120,7 +125,10 @@ impl App {
             self.more();
         }
         if open {
-            self.action(ui.ctx(), Action::Open)
+            action = Some(Action::Open);
+        }
+        if let Some(a) = action {
+            self.action(ui.ctx(), a)
         }
         if let Some(problem) = &self.results.problem {
             note(ui, rect(57., 78., w - 77., 20.), problem);
@@ -163,7 +171,11 @@ impl App {
         label(
             &p,
             pos2(20., h - 19.),
-            format!("{} {status}", number(self.results.total)),
+            if self.selection.len() > 1 {
+                self.picked_text()
+            } else {
+                format!("{} {status}", number(self.results.total))
+            },
             FontId::proportional(12.),
             muted(),
         );
