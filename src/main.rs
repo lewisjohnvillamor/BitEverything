@@ -89,7 +89,8 @@ enum Dialog {
     Help,
     Settings,
     Open(Vec<PathBuf>),
-    Trash(Vec<PathBuf>),
+    // And whether there are folders among them.
+    Trash(Vec<PathBuf>, bool),
 }
 
 #[derive(Copy, Clone)]
@@ -544,7 +545,7 @@ impl App {
         if key(cmd, Key::D) {
             self.bookmark();
         }
-        if key(cmd, Key::U) && !self.quick {
+        if key(cmd, Key::U) {
             let row = (self.row_focus && self.selected < self.results.hits.len())
                 .then(|| self.results.row(self.selected).1.kind());
             let at = match row {
@@ -599,22 +600,22 @@ impl App {
             self.query.text.clear();
             self.focus = true;
         }
-        // egui-winit translates Command+C to Copy even with Shift held.
-        let copy_path = ctx.input_mut(|i| {
-            if !i.modifiers.shift {
-                return false;
-            }
-            let before = i.events.len();
-            i.events.retain(|e| !matches!(e, Event::Copy));
-            i.events.len() != before
-        });
-        if copy_path || key(cmd | Modifiers::SHIFT, Key::C) {
+        if actions::path_key(ctx) {
             self.action(ctx, Action::Copy)
         }
         if key(cmd, Key::E) {
             self.export(ctx);
         }
         let editor = Id::new(if self.quick { "quick" } else { "search" });
+        // What is typed after a click on a row or in a dialog is a search.
+        let typed = ctx.input(|i| {
+            let back = !self.row_focus && i.key_pressed(Key::Backspace);
+            back || i.events.iter().any(|e| matches!(e, Event::Text(_)))
+        });
+        if typed && ctx.memory(|m| m.focused().is_none()) {
+            self.row_focus = false;
+            ctx.memory_mut(|m| m.request_focus(editor));
+        }
         if ctx.memory(|m| m.focused().is_some_and(|id| id != editor)) && !self.row_focus {
             return;
         }

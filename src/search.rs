@@ -823,10 +823,6 @@ impl Results {
             ..Results::default()
         }
     }
-    /// What the folder at a row takes in all, once that has been added up.
-    pub fn total_of(&self, index: usize) -> Option<u64> {
-        self.snapshot.sizes.latest()?.folder(&self.path(index))
-    }
     pub fn row(&self, index: usize) -> (Folder<'_>, &Entry) {
         self.snapshot.resolve(self.hits[index])
     }

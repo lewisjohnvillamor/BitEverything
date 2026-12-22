@@ -181,6 +181,7 @@ impl App {
             y += STEP;
             for name in &self.prefs.saved {
                 if row(ui, y, name, Icon::Search, *name == self.query.text).clicked() {
+                    self.disk = None;
                     self.query = Query {
                         text: name.clone(),
                         ..Default::default()

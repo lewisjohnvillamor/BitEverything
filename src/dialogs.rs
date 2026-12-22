@@ -143,7 +143,7 @@ impl App {
                     Dialog::Settings => "Settings".into(),
                     Dialog::Help => "Search tips".into(),
                     Dialog::Open(paths) => actions::question("Open", paths, ""),
-                    Dialog::Trash(paths) => {
+                    Dialog::Trash(paths, _) => {
                         actions::question("Move", paths, &format!(" to the {}", trash::TRASH))
                     }
                 };
@@ -169,7 +169,9 @@ impl App {
                             });
                     }
                     Dialog::Open(paths) => close |= self.open_dialog(ctx, ui, paths),
-                    Dialog::Trash(paths) => close |= self.trash_dialog(ctx, ui, paths),
+                    Dialog::Trash(paths, folders) => {
+                        close |= self.trash_dialog(ctx, ui, paths, *folders)
+                    }
                     Dialog::Help => {
                         let height = ctx.screen_rect().height() - 135.;
                         ScrollArea::vertical()
@@ -237,12 +239,16 @@ impl App {
             ("Cmd O".into(), "Open selected item"),
             (REVEAL_KEY.into(), REVEAL),
             (format!("{MOD} Shift C"), "Copy path"),
-            (format!("{MOD} or Shift click"), "Select several"),
-            ("Shift ↑   ↓".into(), "Extend the selection"),
+            (
+                format!("{MOD} or Shift click"),
+                "Select several, also Shift ↑ ↓",
+            ),
             (format!("{MOD} A"), "Select all, after selecting a row"),
-            (format!("{MOD} C"), "Copy the selected files"),
-            #[cfg(not(target_os = "macos"))]
-            ("Ctrl X".into(), "Cut the selected files"),
+            if paste::can_cut() {
+                ("Ctrl C or X".into(), "Copy or cut the selected files")
+            } else {
+                (format!("{MOD} C"), "Copy the selected files")
+            },
             ("F2".into(), "Rename the selected item"),
             (
                 if MAC { "Cmd Delete" } else { "Delete" }.into(),
@@ -252,7 +258,7 @@ impl App {
             ("Alt Enter".into(), "Properties"),
             (format!("{MOD} E"), "Export all results"),
             (format!("{MOD} R"), "Rebuild index"),
-            ("Esc".into(), "Clear search, then filters"),
+            ("Esc".into(), "Clear the selection, search and filters"),
             #[cfg(target_os = "linux")]
             ("Ctrl Q".into(), "Quit"),
         ] {

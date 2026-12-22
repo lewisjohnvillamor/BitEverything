@@ -168,6 +168,121 @@ fn pick_file() -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// What a right click offers for `n` items, `folders` of which are folders.
+/// The disk usage view goes into a folder on Enter and has no row to rename.
+pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option<Action> {
+    ui.set_min_width(190.);
+    let one = n == 1;
+    let folder = one && folders == 1;
+    let mut chosen = None;
+    let mut entry = |ui: &mut Ui, text: &str, key: &str, does: Action| {
+        if ui
+            .add(Button::new(text).shortcut_text(RichText::new(key).size(12.)))
+            .clicked()
+        {
+            chosen = Some(does);
+            ui.close();
+        }
+    };
+    if n == 0 {
+        // It has gone from the disk while the menu was open.
+        ui.label("No longer there");
+        return None;
+    }
+    let count = items(n);
+    if one {
+        let inside = usage && folder;
+        if inside {
+            entry(ui, "Look inside", OPEN_KEY, Action::Usage);
+        }
+        entry(ui, "Open", if inside { "" } else { OPEN_KEY }, Action::Open);
+        if shell::OPEN_WITH && !folder {
+            entry(ui, "Open with…", "", Action::OpenWith);
+        }
+        entry(ui, "Preview", "Space", Action::Preview);
+        entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
+        if folder && !usage {
+            entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
+        }
+    } else {
+        entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
+    }
+    ui.separator();
+    let copy = if one {
+        "Copy".to_owned()
+    } else {
+        format!("Copy {count}")
+    };
+    entry(ui, &copy, &format!("{MOD} C"), Action::CopyFiles);
+    if paste::can_cut() {
+        entry(ui, "Cut", &format!("{MOD} X"), Action::Cut);
+    }
+    let (path, name) = if one {
+        ("Copy full path", "Copy name")
+    } else {
+        ("Copy full paths", "Copy names")
+    };
+    entry(ui, path, &format!("{MOD} Shift C"), Action::Copy);
+    entry(ui, name, "", Action::CopyNames);
+    ui.separator();
+    if one && !usage {
+        entry(ui, "Rename", "F2", Action::Rename);
+    }
+    let key = if MAC { "Cmd Delete" } else { "Delete" };
+    entry(ui, MOVE_TO_TRASH, key, Action::Trash);
+    // Windows shows them for one item only. See src/shell.rs.
+    if shell::PROPERTIES && (one || !cfg!(windows)) {
+        ui.separator();
+        entry(ui, "Properties", "Alt Enter", Action::Properties);
+    }
+    chosen
+}
+
+/// The action on whole files that the keys pressed ask for, if any.
+pub(super) fn files_key(ctx: &Context) -> Option<Action> {
+    let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+    if key(Modifiers::NONE, Key::Delete) || (MAC && key(Modifiers::COMMAND, Key::Backspace)) {
+        return Some(Action::Trash);
+    }
+    if shell::PROPERTIES && key(Modifiers::ALT, Key::Enter) {
+        return Some(Action::Properties);
+    }
+    // The window system has made these of Ctrl C and Ctrl X.
+    let (mut copy, mut cut) = (false, false);
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            Event::Copy => {
+                copy = true;
+                false
+            }
+            Event::Cut => {
+                cut = true;
+                false
+            }
+            _ => true,
+        })
+    });
+    if copy {
+        Some(Action::CopyFiles)
+    } else {
+        (cut && paste::can_cut()).then_some(Action::Cut)
+    }
+}
+
+/// Whether the keys that copy the full path were pressed.
+pub(super) fn path_key(ctx: &Context) -> bool {
+    // egui-winit translates Command+C to Copy even with Shift held.
+    let copied = ctx.input_mut(|i| {
+        if !i.modifiers.shift {
+            return false;
+        }
+        let before = i.events.len();
+        i.events.retain(|e| !matches!(e, Event::Copy));
+        i.events.len() != before
+    });
+    copied || ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C))
+}
+
 impl App {
     /// What an action is for: what is picked, or before anything is, the row
     /// that Enter would open.
@@ -314,31 +429,8 @@ impl App {
         if key(Modifiers::COMMAND, Key::A) {
             self.pick_all();
         }
-        if key(Modifiers::NONE, Key::Delete) || (MAC && key(Modifiers::COMMAND, Key::Backspace)) {
-            self.action(ctx, Action::Trash);
-        }
-        if shell::PROPERTIES && key(Modifiers::ALT, Key::Enter) {
-            self.action(ctx, Action::Properties);
-        }
-        // The window system has made these of Ctrl C and Ctrl X.
-        let (mut copy, mut cut) = (false, false);
-        ctx.input_mut(|i| {
-            i.events.retain(|e| match e {
-                Event::Copy => {
-                    copy = true;
-                    false
-                }
-                Event::Cut => {
-                    cut = true;
-                    false
-                }
-                _ => true,
-            })
-        });
-        if copy {
-            self.action(ctx, Action::CopyFiles);
-        } else if cut && paste::can_cut() {
-            self.action(ctx, Action::Cut);
+        if let Some(action) = files_key(ctx) {
+            self.action(ctx, action);
         }
     }
 
@@ -349,24 +441,30 @@ impl App {
 
     /// Room at the foot of the table for the bar of a selection.
     pub(super) fn bar_height(&self) -> f32 {
-        if self.many() && !self.quick { BAR } else { 0. }
+        if self.many() && !self.quick && self.disk.is_none() {
+            BAR
+        } else {
+            0.
+        }
     }
 
     /// How many are picked and how large they are.
-    pub(super) fn picked_text(&self) -> String {
+    pub(super) fn picked_text(&mut self) -> String {
         let n = self.selection.len();
-        let (size, folders) = self.selection.size();
-        if folders == n {
-            format!("{} folders selected", number(n))
-        } else if folders > 0 {
-            format!(
-                "{} selected  ·  {} without folders",
-                number(n),
-                platform::bytes(size)
-            )
-        } else {
-            format!("{} selected  ·  {}", number(n), platform::bytes(size))
+        let totals = self.results.snapshot.sizes.latest();
+        let picked = self.selection.sum(totals.as_ref());
+        let what = if picked.folders == n { " folders" } else { "" };
+        let mut text = format!("{}{what} selected", number(n));
+        if picked.unknown < n {
+            text.push_str(&format!("  ·  {}", platform::bytes(picked.bytes)));
+            // Such as folders not added up yet, or not indexed.
+            text.push_str(match picked.unknown {
+                0 => "",
+                some if some == picked.folders => " without folders",
+                _ => " or more",
+            });
         }
+        text
     }
 
     /// The bar below the table while several rows are picked.
@@ -398,11 +496,12 @@ impl App {
             }
         }
         let left = r.left() + 24.;
+        let text = self.picked_text();
         clipped(
             ui.painter(),
             pos2(left, r.center().y),
             row.min_rect().left() - left - 12.,
-            &self.picked_text(),
+            &text,
             bold(13.),
             ink(),
         );
@@ -415,69 +514,8 @@ impl App {
     }
 
     /// What a right click offers for what is picked.
-    pub(super) fn menu(&mut self, ui: &mut Ui) -> Option<Action> {
-        ui.set_min_width(190.);
-        let n = self.selection.len();
-        let one = n == 1;
-        let folder = one && self.selection.size().1 == 1;
-        let mut chosen = None;
-        let mut entry = |ui: &mut Ui, text: &str, key: &str, does: Action| {
-            if ui
-                .add(Button::new(text).shortcut_text(RichText::new(key).size(12.)))
-                .clicked()
-            {
-                chosen = Some(does);
-                ui.close();
-            }
-        };
-        if n == 0 {
-            // It has gone from the disk while the menu was open.
-            ui.label("No longer there");
-            return None;
-        }
-        let count = items(n);
-        if one {
-            entry(ui, "Open", OPEN_KEY, Action::Open);
-            if shell::OPEN_WITH && !folder {
-                entry(ui, "Open with…", "", Action::OpenWith);
-            }
-            entry(ui, "Preview", "Space", Action::Preview);
-            entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
-            if folder {
-                entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
-            }
-        } else {
-            entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
-        }
-        ui.separator();
-        let copy = if one {
-            "Copy".to_owned()
-        } else {
-            format!("Copy {count}")
-        };
-        entry(ui, &copy, &format!("{MOD} C"), Action::CopyFiles);
-        if paste::can_cut() {
-            entry(ui, "Cut", &format!("{MOD} X"), Action::Cut);
-        }
-        let (path, name) = if one {
-            ("Copy full path", "Copy name")
-        } else {
-            ("Copy full paths", "Copy names")
-        };
-        entry(ui, path, &format!("{MOD} Shift C"), Action::Copy);
-        entry(ui, name, "", Action::CopyNames);
-        ui.separator();
-        if one {
-            entry(ui, "Rename", "F2", Action::Rename);
-        }
-        let key = if MAC { "Cmd Delete" } else { "Delete" };
-        entry(ui, MOVE_TO_TRASH, key, Action::Trash);
-        // Windows shows them for one item only. See src/shell.rs.
-        if shell::PROPERTIES && (one || !cfg!(windows)) {
-            ui.separator();
-            entry(ui, "Properties", "Alt Enter", Action::Properties);
-        }
-        chosen
+    pub(super) fn menu(&self, ui: &mut Ui) -> Option<Action> {
+        menu(ui, self.selection.len(), self.selection.folders(), false)
     }
 
     pub(super) fn action(&mut self, ctx: &Context, action: Action) {
@@ -491,6 +529,17 @@ impl App {
             return;
         }
         let many = paths.len() > 1;
+        // The disk usage view shows locations beside what is in them.
+        let root = |p: &&PathBuf| self.config.roots.iter().any(|r| r.starts_with(p));
+        if matches!(action, Action::Trash | Action::Cut)
+            && let Some(path) = paths.iter().find(root)
+        {
+            self.notify(format!(
+                "{} holds a search location. Remove that in Settings first.",
+                quoted(path)
+            ));
+            return;
+        }
         match action {
             Action::Preview if many => self.notify("Select one item to preview it"),
             Action::Preview => self.preview(paths[0].clone()),
@@ -557,15 +606,15 @@ impl App {
                 });
                 self.show_row(ctx);
             }
-            Action::Usage => {
-                if self.quick {
-                    self.switch_mode(ctx, false);
-                }
-                self.show_usage(ctx, Some(paths[0].clone()));
-            }
+            Action::Usage => self.show_usage(ctx, Some(paths[0].clone())),
             Action::Trash => {
+                // One may come from elsewhere than the list, several never do.
+                let folders = match &paths[..] {
+                    [one] => one.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                    _ => self.selection.folders() > 0,
+                };
                 self.confirm = true;
-                self.dialog = Some(Dialog::Trash(outermost(paths)));
+                self.dialog = Some(Dialog::Trash(outermost(paths), folders));
             }
         }
     }
@@ -692,9 +741,14 @@ impl App {
     }
 
     /// Ask before anything goes to the trash.
-    pub(super) fn trash_dialog(&mut self, ctx: &Context, ui: &mut Ui, paths: &[PathBuf]) -> bool {
+    pub(super) fn trash_dialog(
+        &mut self,
+        ctx: &Context,
+        ui: &mut Ui,
+        paths: &[PathBuf],
+        folders: bool,
+    ) -> bool {
         some(ui, &paths.iter().collect::<Vec<_>>());
-        let folders = self.selection.size().1 > 0;
         let about = format!(
             "{}You can bring {} back from the {TRASH}.",
             if folders {

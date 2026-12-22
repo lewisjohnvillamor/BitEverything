@@ -276,7 +276,7 @@ impl App {
                         if e.kind() == Kind::Folder {
                             sizes
                                 .as_ref()
-                                .and_then(|s| s.folder(&folder.join(&*name)))
+                                .and_then(|s| s.folder(&item))
                                 .map_or(String::new(), platform::bytes)
                         } else {
                             platform::bytes(e.size())

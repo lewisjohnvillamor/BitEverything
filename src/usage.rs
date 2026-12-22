@@ -63,6 +63,17 @@ impl Disk {
         self.at = to;
     }
 
+    // What is chosen, in the map or among the biggest files, and whether it
+    // is a folder.
+    fn picked(&self) -> Option<(PathBuf, bool)> {
+        let chosen = self.chosen.as_ref()?;
+        let area = self.areas.iter().find(|a| a.1 == *chosen).map(|a| a.2);
+        let usage = || self.made.as_ref()?.usage.as_ref();
+        let file = || usage()?.largest.iter().find(|f| f.path == *chosen);
+        let folder = area.or_else(|| file().map(|_| false))?;
+        Some((chosen.clone(), folder))
+    }
+
     // The place one step up, if there is any.
     fn above(&self) -> Option<Option<PathBuf>> {
         let at = self.at.as_ref()?;
@@ -291,25 +302,14 @@ enum Wish {
     Close,
 }
 
-// The same actions a result has.
+// The actions a result has, save for renaming.
 fn menu(resp: &Response, item: &Taken, wish: &mut Option<Wish>) {
     resp.context_menu(|ui| {
-        ui.set_min_width(164.);
-        let folder = item.kind == Kind::Folder;
-        if folder && ui.button("Look inside").clicked() {
-            *wish = Some(Wish::Into(Some(item.path.clone())));
-            ui.close();
-        }
-        for (name, a) in [
-            ("Open", Action::Open),
-            ("Preview", Action::Preview),
-            (REVEAL, Action::Reveal),
-            ("Copy full path", Action::Copy),
-        ] {
-            if ui.button(name).clicked() {
-                *wish = Some(Wish::Act(a, item.path.clone()));
-                ui.close();
-            }
+        let folders = usize::from(item.kind == Kind::Folder);
+        match actions::menu(ui, 1, folders, true) {
+            Some(Action::Usage) => *wish = Some(Wish::Into(Some(item.path.clone()))),
+            Some(action) => *wish = Some(Wish::Act(action, item.path.clone())),
+            None => {}
         }
     });
 }
@@ -317,6 +317,10 @@ fn menu(resp: &Response, item: &Taken, wish: &mut Option<Wish>) {
 impl App {
     /// Show what takes the space in the folder at `at`, or in every location.
     pub(super) fn show_usage(&mut self, ctx: &Context, at: Option<PathBuf>) {
+        // The quick window has no room for it.
+        if self.quick {
+            self.switch_mode(ctx, false);
+        }
         self.disk = Some(Disk {
             at,
             made: None,
@@ -365,26 +369,28 @@ impl App {
             disk.go(above);
             return;
         }
-        let Some((_, path, folder)) = disk
-            .areas
-            .iter()
-            .find(|a| Some(&a.1) == disk.chosen.as_ref())
-            .cloned()
-        else {
+        let Some((path, folder)) = disk.picked() else {
             return;
         };
         let reveal = |m: Modifiers| ctx.input_mut(|i| i.consume_key(m, Key::Enter));
-        if reveal(Modifiers::SHIFT) || (MAC && reveal(Modifiers::COMMAND)) {
-            self.act(ctx, Action::Reveal, vec![path]);
+        let action = if actions::path_key(ctx) {
+            Action::Copy
+        } else if let Some(action) = actions::files_key(ctx) {
+            action
+        } else if reveal(Modifiers::SHIFT) || (MAC && reveal(Modifiers::COMMAND)) {
+            Action::Reveal
         } else if key(Key::Enter) {
             if folder {
                 disk.go(Some(path));
-            } else {
-                self.act(ctx, Action::Open, vec![path]);
+                return;
             }
+            Action::Open
         } else if key(Key::Space) || key(Key::F3) {
-            self.act(ctx, Action::Preview, vec![path]);
-        }
+            Action::Preview
+        } else {
+            return;
+        };
+        self.act(ctx, action, vec![path]);
     }
 
     // A location goes by the name it has at the side.

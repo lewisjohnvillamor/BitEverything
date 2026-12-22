@@ -1,10 +1,11 @@
 //! Which results a person has picked. What is kept is their paths and not
 //! their rows, so results that change while the disk does never turn one
 //! picked file into another.
-use biteverything::{index::Kind, search::Results};
+use biteverything::{index::Kind, search::Results, sizes::Totals};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
 };
 
 /// How many of the picked are looked up one by one when the results change.
@@ -15,7 +16,7 @@ const FEW: usize = 8;
 pub trait Rows {
     fn len(&self) -> usize;
     fn path(&self, row: usize) -> PathBuf;
-    /// None for a folder, which has no size of its own.
+    /// None for a folder, whose size is that of all it holds.
     fn size(&self, row: usize) -> Option<u64>;
     fn position(&self, path: &Path) -> Option<usize>;
 }
@@ -36,6 +37,15 @@ impl Rows for Results {
     }
 }
 
+/// What is picked, added up.
+#[derive(Clone, Copy)]
+pub struct Sum {
+    pub bytes: u64,
+    pub folders: usize,
+    /// Folders of which it is not known what they take.
+    pub unknown: usize,
+}
+
 #[derive(Default)]
 pub struct Selection {
     // Whether anything was picked by hand since the last new search. Until
@@ -44,6 +54,9 @@ pub struct Selection {
     items: HashMap<PathBuf, Option<u64>>,
     // Where Shift reaches from.
     anchor: Option<PathBuf>,
+    // The sum, until something else is picked, and the folder totals it is by.
+    sum: Option<Sum>,
+    by: Weak<Totals>,
 }
 
 impl Selection {
@@ -62,18 +75,46 @@ impl Selection {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
-    /// The size of the files picked, and how many of the picked are folders.
-    pub fn size(&self) -> (u64, usize) {
-        let sizes = self.items.values().flatten();
-        let files = sizes.clone().count();
-        (
-            sizes.fold(0, |sum: u64, n| sum.saturating_add(*n)),
-            self.items.len() - files,
-        )
+    /// How many of the picked are folders.
+    pub fn folders(&self) -> usize {
+        self.items.values().filter(|size| size.is_none()).count()
+    }
+    /// What all of it takes, by what folders take. What lies in a picked
+    /// folder is counted once.
+    pub fn sum(&mut self, totals: Option<&Arc<Totals>>) -> Sum {
+        let by = totals.map_or_else(Weak::new, Arc::downgrade);
+        if let Some(sum) = self.sum
+            && by.ptr_eq(&self.by)
+        {
+            return sum;
+        }
+        let takes = |path: &Path| totals?.folder(path);
+        let folders = self.folders();
+        let counted = |above: &Path| {
+            self.items.get(above).is_some_and(Option::is_none) && takes(above).is_some()
+        };
+        let (mut bytes, mut unknown) = (0_u64, 0);
+        for (path, size) in &self.items {
+            if folders > 0 && path.ancestors().skip(1).any(counted) {
+                continue;
+            }
+            match size.or_else(|| takes(path)) {
+                Some(size) => bytes = bytes.saturating_add(size),
+                None => unknown += 1,
+            }
+        }
+        let sum = Sum {
+            bytes,
+            folders,
+            unknown,
+        };
+        (self.sum, self.by) = (Some(sum), by);
+        sum
     }
 
     /// Pick this row and nothing else.
     pub fn only(&mut self, rows: &impl Rows, row: usize) {
+        self.sum = None;
         let path = rows.path(row);
         self.chosen = true;
         self.items.clear();
@@ -83,6 +124,7 @@ impl Selection {
 
     /// Add this row, or take it away again.
     pub fn toggle(&mut self, rows: &impl Rows, row: usize) {
+        self.sum = None;
         let path = rows.path(row);
         self.chosen = true;
         if self.items.remove(&path).is_none() {
@@ -94,6 +136,7 @@ impl Selection {
     /// Pick everything from where the last plain click was, or from `start`
     /// when there was none, to this row. `add` keeps what was picked before.
     pub fn reach(&mut self, rows: &impl Rows, start: usize, row: usize, add: bool) {
+        self.sum = None;
         let from = self
             .anchor
             .as_ref()
@@ -111,6 +154,7 @@ impl Selection {
 
     /// Pick every row there is, up to `most`.
     pub fn all(&mut self, rows: &impl Rows, most: usize) {
+        self.sum = None;
         self.items = (0..rows.len().min(most))
             .map(|i| (rows.path(i), rows.size(i)))
             .collect();
@@ -120,6 +164,7 @@ impl Selection {
     /// Keep to what the new rows still hold. A file that left the list is no
     /// longer picked, since nobody could see that it was.
     pub fn follow(&mut self, rows: &impl Rows) {
+        self.sum = None;
         if self.items.is_empty() {
             return;
         }
@@ -203,7 +248,8 @@ mod tests {
         s.only(&list, 1);
         s.toggle(&list, 3);
         assert_eq!(picked(&s, &list), "b d/");
-        assert_eq!(s.size(), (10, 1));
+        let sum = s.sum(None);
+        assert_eq!((sum.bytes, sum.folders, sum.unknown), (10, 1, 1));
         // Shift reaches from the last row clicked, up or down.
         s.reach(&list, 0, 5, false);
         assert_eq!(picked(&s, &list), "d/ e f");
@@ -221,6 +267,44 @@ mod tests {
         s.clear();
         s.reach(&list, 0, 2, false);
         assert_eq!(picked(&s, &list), "a b c");
+    }
+
+    #[test]
+    fn folders_count_for_what_they_hold_and_nothing_counts_twice() {
+        use biteverything::index::{Directory, Snapshot};
+        let list = |path: &str, items: &[(&str, bool, u64)]| {
+            let mut dir = Directory::new(Arc::from(Path::new(path)));
+            for (name, folder, size) in items {
+                dir.push(name, *folder, *size, 1);
+            }
+            dir
+        };
+        let data = Arc::new(Snapshot::from_dirs(vec![
+            list("/a", &[("b", true, 0), ("shut", true, 0), ("x", false, 5)]),
+            list("/a/b", &[("c", true, 0), ("y", false, 70)]),
+            list("/a/b/c", &[("z", false, 900)]),
+        ]));
+        let totals = data.sizes.at(&data);
+        let rows = vec![
+            ("/a/b", None),
+            ("/a/b/c", None),
+            ("/a/b/c/z", Some(900)),
+            ("/a/x", Some(5)),
+            ("/a/shut", None),
+        ];
+        let mut s = Selection::default();
+        s.reach(&rows, 0, 3, false);
+        let sum = |s: &mut Selection, totals| {
+            let sum = s.sum(totals);
+            (sum.bytes, sum.folders, sum.unknown)
+        };
+        assert_eq!(sum(&mut s, None), (905, 2, 2));
+        // As soon as they are added up, and after every change of the list.
+        assert_eq!(sum(&mut s, totals.as_ref()), (975, 2, 0));
+        s.toggle(&rows, 0);
+        assert_eq!(sum(&mut s, totals.as_ref()), (905, 1, 0));
+        s.toggle(&rows, 4);
+        assert_eq!(sum(&mut s, totals.as_ref()), (905, 2, 1));
     }
 
     #[test]

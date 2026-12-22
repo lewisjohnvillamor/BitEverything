@@ -72,14 +72,16 @@ fn list(found: &Results, out: &mut impl Write) -> io::Result<()> {
 fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
     // The mark Excel needs to read the file as UTF-8.
     out.write_all("\u{feff}Name,Folder,Type,Size in bytes,Modified\r\n".as_bytes())?;
+    let totals = found.snapshot.sizes.latest();
     for i in 0..found.hits.len() {
         let (folder, e) = found.row(i);
         let kind = e.kind();
-        let size = if kind == Kind::Folder {
-            String::new()
-        } else {
-            e.size().to_string()
+        // Of a folder what it takes in all, where that is known.
+        let size = match kind {
+            Kind::Folder => totals.as_ref().and_then(|t| t.folder(&found.path(i))),
+            _ => Some(e.size()),
         };
+        let size = size.map_or_else(String::new, |bytes| bytes.to_string());
         writeln!(
             out,
             "{},{},{},{size},{}\r",
@@ -193,6 +195,24 @@ mod tests {
                 let path = Path::new("/data").join("report 42.pdf");
                 assert!(text.lines().any(|l| l == path.to_str().unwrap()));
             }
+        }
+        // A folder has the size of all it holds once that is added up.
+        let mut top = Directory::new(Arc::from(Path::new("/")));
+        top.push("data", true, 0, 0);
+        let mut data = Directory::new(Arc::from(Path::new("/data")));
+        data.push("one", false, 40, 0);
+        data.push("two", false, 2, 0);
+        let sized = Arc::new(Snapshot::from_dirs(vec![top, data]));
+        let file = folder.join("a.csv");
+        let folders = Query {
+            text: "folder:data".into(),
+            ..Query::default()
+        };
+        for size in ["", "42"] {
+            export(&file, folders.clone(), sized.clone(), false).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text.contains(&format!(",Folder,{size},\r\n")), "{text}");
+            sized.sizes.at(&sized);
         }
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
