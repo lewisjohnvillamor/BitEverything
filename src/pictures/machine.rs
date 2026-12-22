@@ -297,6 +297,7 @@ pub fn process(_: &Child) -> Option<(u64, Duration)> {
 }
 
 /// Puts this process behind everything else. Windows does so as it starts it.
+/// For the first thread, before it does anything.
 pub fn last_in_line() {
     #[cfg(unix)]
     {
@@ -306,12 +307,38 @@ pub fn last_in_line() {
         // SAFETY: plain system calls, for this process.
         unsafe {
             setpriority(0, 0, 19);
-            // In the background, which holds back its use of the disk too.
+            // As work that may take a while. Not as background work, which the
+            // system puts on the slow cores of Apple silicon, where a page may
+            // take too long.
+            // What Vision does for this thread takes this over from it.
             #[cfg(target_os = "macos")]
             {
-                const PRIO_DARWIN_PROCESS: i32 = 4;
-                const PRIO_DARWIN_BG: i32 = 0x1000;
-                setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
+                unsafe extern "C" {
+                    fn pthread_set_qos_class_self_np(class: u32, below: i32) -> i32;
+                }
+                const QOS_CLASS_UTILITY: u32 = 0x11;
+                pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            }
+        }
+    }
+    // Windows shows the pointer as busy for a program with windows until that
+    // asks for its first message. This one has no windows, so it sends itself
+    // one to ask for.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            System::Threading::GetCurrentThreadId,
+            UI::WindowsAndMessaging::{
+                GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_NULL,
+            },
+        };
+        // SAFETY: a structure of numbers to write to. Looking for a message
+        // first makes the queue, and none is waited for that was not sent.
+        unsafe {
+            let mut message: MSG = std::mem::zeroed();
+            PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            if PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0) != 0 {
+                GetMessageW(&mut message, std::ptr::null_mut(), 0, 0);
             }
         }
     }

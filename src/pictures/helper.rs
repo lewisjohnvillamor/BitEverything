@@ -31,6 +31,7 @@ const UNREADABLE: u8 = 1;
 const LATE: u8 = 2;
 const ENGINE: u8 = 3;
 const NO_LANGUAGE: u8 = 4;
+const CRASHED: u8 = 5;
 
 // The helper ends by itself after this long without a picture. The app ends
 // it much sooner, so this is for an app that hangs.
@@ -72,8 +73,12 @@ pub fn serve() -> ! {
     while let Ok((number, picture)) = rx.recv_timeout(IDLE) {
         let read = reader.read_bytes(picture, &|| false);
         answer(number, &read);
-        // It may still be at the picture it gave up, or not work any more.
-        if matches!(read, Err(Refused::Late | Refused::Engine(_))) {
+        // It may still be at the picture it gave up, be out of memory, or not
+        // work any more.
+        if matches!(
+            read,
+            Err(Refused::Late | Refused::Crashed | Refused::Engine(_))
+        ) {
             break;
         }
     }
@@ -111,6 +116,7 @@ fn put_answer(to: &mut impl Write, n: u32, read: &Result<String, Refused>) -> io
         Err(Refused::Late) => (LATE, ""),
         Err(Refused::Engine(_)) => (ENGINE, ""),
         Err(Refused::NoLanguage) => (NO_LANGUAGE, ""),
+        Err(Refused::Crashed) => (CRASHED, ""),
         Err(_) => (UNREADABLE, ""),
     };
     let mut frame = n.to_le_bytes().to_vec();
@@ -141,6 +147,7 @@ fn take_answer(from: &mut impl Read) -> io::Result<Answer> {
             "The text recognition of this computer is missing or not working.",
         )),
         NO_LANGUAGE => Err(Refused::NoLanguage),
+        CRASHED => Err(Refused::Crashed),
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };
     Ok((n, read))
@@ -187,8 +194,8 @@ const STEP: Duration = Duration::from_millis(50);
 /// Why no answer came.
 enum Fault {
     Given(Refused),
-    /// Not the fault of the picture: the helper ended in order, or the
-    /// computer slept meanwhile.
+    /// Maybe not the fault of the picture: the helper ended in order or ran
+    /// out of memory, or the computer slept meanwhile. Worth a new helper.
     Again(Refused),
 }
 
@@ -327,7 +334,7 @@ impl Helper {
         };
         let mut waited = Duration::ZERO;
         let mut slept = false;
-        let gone = |why, slept| match slept {
+        let gone = |why, again| match again {
             true => Fault::Again(why),
             false => Fault::Given(why),
         };
@@ -346,12 +353,17 @@ impl Helper {
                 self.used += used.saturating_sub(running.used);
                 running.used = used;
                 if memory > self.memory {
-                    return Err(Fault::Given(Refused::Crashed));
+                    // The pictures before this one may have left it so.
+                    return Err(gone(Refused::Crashed, running.given > 1));
                 }
             }
             match got {
                 Ok((m, read)) if m == n => {
-                    return read.map_err(|why| gone(why, slept && why == Refused::Late));
+                    // One that says so itself has run out of memory.
+                    return read.map_err(|why| {
+                        let again = slept && why == Refused::Late || why == Refused::Crashed;
+                        gone(why, again)
+                    });
                 }
                 // An answer to nothing that was asked.
                 Ok(_) => return Err(Fault::Given(Refused::Crashed)),
@@ -447,7 +459,7 @@ mod tests {
         // Its kind, a length of 4 GB, and text that is none.
         assert!(wrong(4, 9) && wrong(8, 0xff) && wrong(9, 0xff));
 
-        for why in [Refused::Late, Refused::NoLanguage] {
+        for why in [Refused::Late, Refused::NoLanguage, Refused::Crashed] {
             let mut out = vec![];
             put_answer(&mut out, 1, &Err(why)).unwrap();
             assert_eq!(take_answer(&mut &out[..]).unwrap(), (1, Err(why)));

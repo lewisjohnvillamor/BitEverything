@@ -5,7 +5,7 @@ use biteverything::ocr::{Reader, Refused};
 use std::path::{Path, PathBuf};
 
 const GO_ON: &(dyn Fn() -> bool + Sync) = &|| false;
-const WORDS: &[u8] = include_bytes!("words.png");
+const WORDS: &[u8] = include_bytes!("../assets/words.png");
 
 fn reader() -> Option<Reader> {
     match Reader::new() {

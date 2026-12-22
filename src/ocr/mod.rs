@@ -54,7 +54,8 @@ pub enum Refused {
     Late,
     /// The caller asked to stop.
     Stopped,
-    /// What was reading it ended all by itself, or answered nonsense.
+    /// What was reading it ended all by itself, ran out of memory, or answered
+    /// nonsense.
     Crashed,
     /// The computer has no language to read pictures in.
     NoLanguage,

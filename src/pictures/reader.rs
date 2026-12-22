@@ -40,8 +40,8 @@ pub enum Found {
 /// Why reading ended by itself. It begins again with a new `Background`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// It failed five times in a row, which is not the fault of the pictures.
-    /// None of those five is kept as unreadable.
+    /// It failed five times in a row, and then at a picture known to be good.
+    /// So none of those five is kept as unreadable.
     Failing,
     /// The computer has no language to read pictures in.
     NoLanguage,
@@ -72,7 +72,7 @@ pub struct Progress {
     pub read: u64,
     /// Those of them that could not be read.
     pub unreadable: u64,
-    /// Passed over for now: changed, locked, or only online.
+    /// Passed over for now: changed, locked, only online, or never gotten to.
     pub passed: u64,
 }
 
@@ -90,7 +90,9 @@ pub trait Shelf: Send {
         false
     }
 
-    /// Takes what was found, or says why reading cannot go on.
+    /// Takes what was found, or says why reading cannot go on. One picture is
+    /// always under way, so tell `Background::changed` of a folder that is no
+    /// longer wanted, or its words come in here after all.
     fn keep(&mut self, picture: &Picture, found: Found) -> Result<(), Stop>;
 }
 
@@ -103,8 +105,13 @@ impl Passed {
         self.0.contains(&Self::key(path, size, modified))
     }
 
-    fn add(&mut self, p: &Picture) {
-        self.0.insert(Self::key(&p.path, p.size, p.modified));
+    /// True where it was not there yet.
+    fn add(&mut self, p: &Picture) -> bool {
+        self.0.insert(Self::key(&p.path, p.size, p.modified))
+    }
+
+    fn remove(&mut self, p: &Picture) {
+        self.0.remove(&Self::key(&p.path, p.size, p.modified));
     }
 
     fn key(path: &Path, size: u64, modified: i64) -> u64 {
@@ -117,9 +124,13 @@ impl Passed {
 /// Asks whether to wait, given the processor time reading took so far.
 type Ask = Box<dyn FnMut(Duration) -> Option<Pause> + Send>;
 
-// Failures in a row that end it.
+// Failures in a row after which it tries `GOOD`.
 const FAILURES: u32 = 5;
-// How often it looks whether a pause is over.
+// Small, and with plain words in it. If this can be read, the pictures it
+// failed at are at fault, and not what reads them.
+const GOOD: &[u8] = include_bytes!("../../assets/words.png");
+// How often it looks whether a pause is over. What could not be started is
+// tried again after this long too, then twice as long, and so on.
 const AGAIN: Duration = Duration::from_secs(15);
 // How long the helper is kept when there is nothing to read.
 const LINGER: Duration = Duration::from_secs(30);
@@ -133,14 +144,27 @@ struct Shared {
     bell: Condvar,
     // Held while the shelf is called.
     shelf: Mutex<()>,
-    // Paused or stopped, for what cannot wait for a lock.
+    // Whether to give up the picture under way, for what cannot wait for a
+    // lock.
     halt: AtomicBool,
+}
+
+impl Shared {
+    fn tell(&self, change: impl FnOnce(&mut Control)) {
+        let mut control = lock(&self.control);
+        change(&mut control);
+        let halt = control.held || control.stopped || control.changed;
+        self.halt.store(halt, SeqCst);
+        self.bell.notify_all();
+    }
 }
 
 #[derive(Default)]
 struct Control {
     held: bool,
     stopped: bool,
+    // What the shelf gave out before is not wanted any more.
+    changed: bool,
     woken: bool,
     progress: Progress,
 }
@@ -152,14 +176,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Background {
     pub fn start(engine: Box<dyn Engine>, shelf: impl Shelf + 'static) -> io::Result<Self> {
         let mut pauses = Pauses::default();
-        Self::start_with(engine, shelf, move |own| pauses.ask(own))
+        Self::start_with(engine, shelf, move |own| pauses.ask(own), AGAIN)
     }
 
-    /// The same with another way to tell when to wait.
+    /// The same with another way to tell when to wait, and how long before
+    /// that is asked again or another start is tried.
     pub fn start_with(
         engine: Box<dyn Engine>,
         shelf: impl Shelf + 'static,
         ask: impl FnMut(Duration) -> Option<Pause> + Send + 'static,
+        again: Duration,
     ) -> io::Result<Self> {
         let shared = Arc::<Shared>::default();
         let mut work = Work {
@@ -167,7 +193,9 @@ impl Background {
             engine,
             shelf: Box::new(shelf),
             ask: Box::new(ask),
+            again,
             passed: Passed::default(),
+            late: Passed::default(),
             queue: VecDeque::new(),
             doubtful: vec![],
             failures: 0,
@@ -184,24 +212,26 @@ impl Background {
 
     /// Stops at once, giving up the picture under way, until `resume`.
     pub fn pause(&self) {
-        self.set(true);
+        self.0.tell(|control| control.held = true);
     }
 
     pub fn resume(&self) {
-        self.set(false);
-    }
-
-    fn set(&self, held: bool) {
-        let mut control = lock(&self.0.control);
-        control.held = held;
-        self.0.halt.store(held || control.stopped, SeqCst);
-        self.0.bell.notify_all();
+        self.0.tell(|control| control.held = false);
     }
 
     /// There may be something new to read.
     pub fn wake(&self) {
-        lock(&self.0.control).woken = true;
-        self.0.bell.notify_all();
+        self.0.tell(|control| control.woken = true);
+    }
+
+    /// The folders to read are others now, which the shelf has to know before
+    /// this is called. Gives up the picture under way and forgets those that
+    /// were to come. Once this returns, the shelf is only given anything for
+    /// pictures it is asked for from then on. Waits for a call to the shelf,
+    /// so hold nothing the shelf needs.
+    pub fn changed(&self) {
+        self.0.tell(|control| control.changed = true);
+        drop(lock(&self.0.shelf));
     }
 
     pub fn progress(&self) -> Progress {
@@ -213,9 +243,7 @@ impl Drop for Background {
     /// Once this returns the shelf is not called any more. The helper ends
     /// within about 100 ms, or with the app.
     fn drop(&mut self) {
-        lock(&self.0.control).stopped = true;
-        self.0.halt.store(true, SeqCst);
-        self.0.bell.notify_all();
+        self.0.tell(|control| control.stopped = true);
         drop(lock(&self.0.shelf));
     }
 }
@@ -225,10 +253,14 @@ struct Work {
     engine: Box<dyn Engine>,
     shelf: Box<dyn Shelf>,
     ask: Ask,
+    again: Duration,
     passed: Passed,
+    // Took too long once. The computer may have been busy, so each gets one
+    // more try.
+    late: Passed,
     queue: VecDeque<Picture>,
     // What it failed at since it last read one. Kept as unreadable once
-    // another one shows that reading works.
+    // another one, or `GOOD`, shows that reading works.
     doubtful: Vec<Picture>,
     failures: u32,
 }
@@ -240,13 +272,20 @@ impl Work {
     fn run(&mut self) -> Go {
         loop {
             self.held()?;
+            self.forget();
             if self.queue.is_empty() {
                 lock(&self.shared.control).woken = false;
-                let next = self.with_shelf(|shelf, passed| shelf.next(passed))?;
+                let Some(next) = self.with_shelf(|shelf, passed| shelf.next(passed))? else {
+                    continue;
+                };
                 let new = |p: &Picture| !self.passed.has(&p.path, p.size, p.modified);
                 self.queue = next.into_iter().filter(new).collect();
             }
-            if self.queue.is_empty() {
+            // Also before it sleeps, or what it failed at last would be tried
+            // again at every start.
+            let check =
+                self.failures >= FAILURES || self.queue.is_empty() && !self.doubtful.is_empty();
+            if self.queue.is_empty() && !check {
                 self.say(State::Idle);
                 if !self.wait(Some(LINGER), true)? {
                     self.engine.rest();
@@ -257,21 +296,77 @@ impl Work {
             if let Some(why) = (self.ask)(self.engine.used()) {
                 self.say(State::Paused(why));
                 self.engine.rest();
-                self.wait(Some(AGAIN), false)?;
+                self.wait(Some(self.again), false)?;
                 continue;
             }
             self.say(State::Reading);
-            if let Some(picture) = self.queue.pop_front() {
-                let begun = Instant::now();
-                if self.one(picture)? {
-                    // As long as it took, so half of one processor at most.
-                    self.wait(Some(begun.elapsed()), false)?;
-                }
+            let begun = Instant::now();
+            let worked = if check {
+                self.check()?
+            } else if let Some(picture) = self.queue.pop_front() {
+                self.one(picture)?
+            } else {
+                false
+            };
+            if worked {
+                // As long as it took, so half of one processor at most.
+                self.wait(Some(begun.elapsed()), false)?;
             }
         }
     }
 
-    /// Reads one picture. False where there was nothing to do.
+    /// Lets go of what the shelf gave out, if that is not wanted any more.
+    fn forget(&mut self) {
+        if !lock(&self.shared.control).changed {
+            return;
+        }
+        self.shared.tell(|control| control.changed = false);
+        self.queue.clear();
+        // Not known to be unreadable, so the shelf may offer them again.
+        for picture in self.doubtful.drain(..) {
+            self.passed.remove(&picture);
+        }
+    }
+
+    /// Reads a picture known to be good, to tell whose fault the failures are.
+    /// False where there was nothing to do, or it waited already.
+    fn check(&mut self) -> Go<bool> {
+        let shared = self.shared.clone();
+        match self
+            .engine
+            .read(GOOD.to_vec(), &move || shared.halt.load(SeqCst))
+        {
+            Ok(text) if !text.is_empty() => self.works().map(|()| true),
+            Err(Refused::Stopped) => Ok(false),
+            Err(Refused::NoLanguage) => Err(Some(Stop::NoLanguage)),
+            _ if self.failures >= FAILURES => Err(Some(Stop::Failing)),
+            _ => self.later(),
+        }
+    }
+
+    /// Reading works, so what it failed at before is unreadable.
+    fn works(&mut self) -> Go {
+        self.failures = 0;
+        while let Some(picture) = self.doubtful.pop() {
+            if !self.keep(&picture, Found::Unreadable)? {
+                // `forget` is about to see to it.
+                self.doubtful.push(picture);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits longer after each failure, as for a program that is just being
+    /// replaced by a newer one.
+    fn later(&mut self) -> Go<bool> {
+        self.failures += 1;
+        self.wait(Some(self.again * self.failures), false)?;
+        Ok(false)
+    }
+
+    /// Reads one picture. False where there was nothing to do, or it waited
+    /// already.
     fn one(&mut self, mut picture: Picture) -> Go<bool> {
         let shared = self.shared.clone();
         let halt = move || shared.halt.load(SeqCst);
@@ -289,23 +384,19 @@ impl Work {
                 return Ok(false);
             }
             Loaded::Passed => {
-                self.passed.add(&picture);
-                lock(&self.shared.control).progress.passed += 1;
+                self.pass(&picture);
                 return Ok(false);
             }
         };
         // Told from its first bytes, before anything is started for it.
         match ocr::worth_reading(&bytes) {
             Ok(true) => {}
-            Ok(false) => return self.keep(&picture, Found::Nothing).map(|()| false),
-            Err(_) => return self.keep(&picture, Found::Unreadable).map(|()| false),
+            Ok(false) => return self.keep(&picture, Found::Nothing).map(|_| false),
+            Err(_) => return self.keep(&picture, Found::Unreadable).map(|_| false),
         }
         match self.engine.read(bytes, &halt) {
             Ok(text) => {
-                self.failures = 0;
-                for picture in std::mem::take(&mut self.doubtful) {
-                    self.keep(&picture, Found::Unreadable)?;
-                }
+                self.works()?;
                 let found = if text.is_empty() {
                     Found::Nothing
                 } else {
@@ -313,46 +404,67 @@ impl Work {
                 };
                 self.keep(&picture, found)?;
             }
-            Err(Refused::Picture(_)) => self.keep(&picture, Found::Unreadable)?,
+            Err(Refused::Picture(_)) => {
+                self.keep(&picture, Found::Unreadable)?;
+            }
             Err(Refused::Stopped) => {
                 self.queue.push_front(picture);
                 return Ok(false);
             }
             Err(Refused::NoLanguage) => return Err(Some(Stop::NoLanguage)),
-            Err(why) => {
-                self.failures += 1;
-                if matches!(why, Refused::Engine(_)) {
-                    // It did not get to the picture.
+            Err(Refused::Engine(_)) => {
+                // It did not get to the picture. If it never does, though the
+                // good one can be read, the others are not to wait for it.
+                if self.failures + 1 < FAILURES {
                     self.queue.push_front(picture);
                 } else {
-                    self.passed.add(&picture);
-                    self.doubtful.push(picture);
+                    self.pass(&picture);
                 }
-                if self.failures == FAILURES {
-                    return Err(Some(Stop::Failing));
-                }
+                return self.later();
+            }
+            Err(Refused::Late) if self.late.add(&picture) => {
+                self.failures += 1;
+                self.queue.push_back(picture);
+            }
+            Err(Refused::Late | Refused::Crashed) => {
+                self.failures += 1;
+                self.passed.add(&picture);
+                self.doubtful.push(picture);
             }
         }
         Ok(true)
     }
 
-    fn keep(&mut self, picture: &Picture, found: Found) -> Go {
+    fn pass(&mut self, picture: &Picture) {
+        self.passed.add(picture);
+        lock(&self.shared.control).progress.passed += 1;
+    }
+
+    /// False where the picture may not be wanted any more.
+    fn keep(&mut self, picture: &Picture, found: Found) -> Go<bool> {
         let unreadable = found == Found::Unreadable;
-        self.with_shelf(|shelf, _| shelf.keep(picture, found))?
-            .map_err(Some)?;
+        let Some(kept) = self.with_shelf(|shelf, _| shelf.keep(picture, found))? else {
+            return Ok(false);
+        };
+        kept.map_err(Some)?;
         let progress = &mut lock(&self.shared.control).progress;
         progress.read += 1;
         progress.unreadable += u64::from(unreadable);
-        Ok(())
+        Ok(true)
     }
 
-    /// Calls the shelf, unless it was let go of.
-    fn with_shelf<T>(&mut self, call: impl FnOnce(&mut dyn Shelf, &Passed) -> T) -> Go<T> {
+    /// Calls the shelf, unless it was let go of, or wants other pictures than
+    /// those it gave out.
+    fn with_shelf<T>(&mut self, call: impl FnOnce(&mut dyn Shelf, &Passed) -> T) -> Go<Option<T>> {
         let _held = lock(&self.shared.shelf);
-        if lock(&self.shared.control).stopped {
+        let (stopped, changed) = {
+            let control = lock(&self.shared.control);
+            (control.stopped, control.changed)
+        };
+        if stopped {
             return Err(None);
         }
-        Ok(call(&mut *self.shelf, &self.passed))
+        Ok((!changed).then(|| call(&mut *self.shelf, &self.passed)))
     }
 
     fn say(&self, state: State) {
@@ -377,7 +489,7 @@ impl Work {
     }
 
     /// Waits so long, or for ever. True where it was cut short: by a pause,
-    /// or by `wake` if that is waited for.
+    /// by other folders, or by `wake` if that is waited for.
     fn wait(&self, long: Option<Duration>, wake: bool) -> Go<bool> {
         let begun = Instant::now();
         let mut control = lock(&self.shared.control);
@@ -385,7 +497,7 @@ impl Work {
             if control.stopped {
                 return Err(None);
             }
-            if control.held || wake && control.woken {
+            if control.held || control.changed || wake && control.woken {
                 return Ok(true);
             }
             // With no end, an hour at a time.
@@ -418,7 +530,7 @@ enum Loaded {
 fn load(
     picture: &mut Picture,
     halt: &dyn Fn() -> bool,
-    known: impl FnOnce(&mut Picture, &File) -> Go<bool>,
+    known: impl FnOnce(&mut Picture, &File) -> Go<Option<bool>>,
 ) -> Go<Loaded> {
     const PIECE: u64 = 1 << 20;
     let Ok(mut file) = ocr::open(&picture.path) else {
@@ -434,8 +546,10 @@ fn load(
     let Some(before) = stamp(&file) else {
         return Ok(Loaded::Passed);
     };
-    if known(picture, &file)? {
-        return Ok(Loaded::Known);
+    match known(picture, &file)? {
+        Some(true) => return Ok(Loaded::Known),
+        Some(false) => {}
+        None => return Ok(Loaded::Halted),
     }
     let mut bytes = Vec::with_capacity(size as usize);
     loop {

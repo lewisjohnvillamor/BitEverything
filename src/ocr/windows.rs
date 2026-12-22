@@ -96,6 +96,11 @@ mod at {
     pub const SET_INTERPOLATION: usize = 11;
 }
 
+// Too little memory, as COM says it and as Windows does: none left, or none
+// left of what the process may have.
+const NO_MEMORY: HRESULT = 0x8007_000e_u32 as i32;
+const NOT_ENOUGH_MEMORY: HRESULT = 0x8007_0008_u32 as i32;
+const OVER_LIMIT: HRESULT = 0x8007_05af_u32 as i32;
 const FAILED: HRESULT = 0x8000_4005_u32 as i32;
 const NO_INTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 // Another part of the app has set this thread up in its own way, which does.
@@ -366,6 +371,8 @@ impl Fault {
             Self::System(NO_CODEC) => {
                 Refused::Picture("Windows has no reader for this kind of picture.")
             }
+            // Which says nothing about the picture.
+            Self::System(NO_MEMORY | NOT_ENOUGH_MEMORY | OVER_LIMIT) => Refused::Crashed,
             Self::System(_) => why,
             Self::Given(why) => why,
         }
@@ -512,7 +519,7 @@ impl Reader {
         if self.apartment.is_stuck() {
             return Err(STUCK);
         }
-        let stream = stream(bytes).map_err(|_| super::UNREADABLE)?;
+        let stream = stream(bytes).map_err(|why| Fault::from(why).or(super::UNREADABLE))?;
         let bitmap = self.decode(&stream, until)?;
         self.recognize(&bitmap, until).map_err(|why| why.or(UNREAD))
     }
@@ -567,7 +574,7 @@ fn stream(bytes: Vec<u8>) -> Result<Object, HRESULT> {
     unsafe {
         let copy = NonNull::new(SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32))
             .map(Object)
-            .ok_or(FAILED)?;
+            .ok_or(NO_MEMORY)?;
         Object::made(|out| {
             CreateRandomAccessStreamOverStream(copy.0.as_ptr(), 0, &RANDOM_ACCESS_STREAM, out)
         })
@@ -615,4 +622,17 @@ fn unpack(frame: &Object, transform: &Object) -> Result<Object, HRESULT> {
             out,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_little_memory_is_not_a_damaged_picture() {
+        for why in [NO_MEMORY, NOT_ENOUGH_MEMORY, OVER_LIMIT] {
+            assert_eq!(Fault::from(why).or(UNDECODED), Refused::Crashed);
+        }
+        assert_eq!(Fault::from(FAILED).or(UNDECODED), UNDECODED);
+    }
 }

@@ -253,7 +253,8 @@ fn limits() {
     const RLIMIT_CORE: i32 = 4;
     #[cfg(target_os = "linux")]
     const RLIMIT_AS: i32 = 9;
-    let seconds = super::LONGEST.as_secs() as std::ffi::c_ulong;
+    // A little more than the app gives it, which tells late from crashed.
+    let seconds = super::LONGEST.as_secs() as std::ffi::c_ulong + 5;
     // SAFETY: plain system calls, with a limit that lives through the call.
     unsafe {
         // Ends with the thread that waits for it, and so with the app.
@@ -330,6 +331,13 @@ mod tests {
             assert_eq!(run(&file, &[], None, &until(20_000)), Err(why));
             std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         }
+
+        // The app is the first to give it up, or late would look like a crash.
+        let file = stand_in("limit", "ulimit -t");
+        let seconds = run(&file, &[], None, &until(20_000)).unwrap();
+        let seconds: u64 = seconds.trim().parse().unwrap();
+        assert!(seconds > super::super::LONGEST.as_secs());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 
         // One that leaves most of the picture where it is, and one that
         // crashes, which is not taken for a picture it cannot read.
