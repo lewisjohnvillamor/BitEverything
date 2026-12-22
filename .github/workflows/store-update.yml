@@ -1,0 +1,98 @@
+name: Store update
+# Puts a published release into the Microsoft Store as an update. Started by
+# hand only. "draft" prepares the update and submits nothing; "submit" sends
+# it to certification. Set-up and use: docs/store-updates.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to send, such as v1.0.2
+        type: string
+        required: true
+      mode:
+        description: draft prepares the update. submit sends it to Microsoft.
+        type: choice
+        options: [draft, submit]
+        default: draft
+      whats_new:
+        description: What's new, up to 1500 characters. Write \n for a new line. Empty keeps the text of an existing draft.
+        type: string
+permissions: {}
+concurrency:
+  group: store-update
+  cancel-in-progress: false
+jobs:
+  check:
+    name: Check the release and the set-up
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reads the protection of the store environment, never its secrets.
+      actions: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.whats_new }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            fail "The tag must look like v1.0.2. The Store takes no pre-release versions."
+          [ "${#NOTES}" -le 1500 ] || fail "What's new has ${#NOTES} characters. The Store takes 1500."
+          # A draft release has no address by tag, so this finds published ones only.
+          state=$(gh api "repos/$REPO/releases/tags/$TAG" --jq '"\(.draft) \(.prerelease)"' 2>/dev/null) ||
+            fail "There is no published release $TAG. Publish its draft under Releases first."
+          [ "$state" = "false false" ] || fail "Release $TAG is a draft or a pre-release."
+          rules=$(gh api "repos/$REPO/environments/store" --jq '[.protection_rules[]?.type] | join(" ")' 2>/dev/null) ||
+            fail "The GitHub environment named store does not exist yet. See docs/store-updates.md."
+          [[ " $rules " == *" required_reviewers "* ]] ||
+            fail "The GitHub environment named store has no required reviewer. See docs/store-updates.md."
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  # The Store package is never attached to a release, so it is built again from
+  # the release's tag with the same scripts, installed, started and put through
+  # the Windows App Certification Kit. No secret reaches this job.
+  package:
+    name: Build and certify the package
+    needs: check
+    uses: ./.github/workflows/store-check.yml
+    with:
+      ref: refs/tags/${{ needs.check.outputs.tag }}
+    permissions:
+      contents: read
+
+  store:
+    name: Update the Store (${{ inputs.mode }})
+    needs: [check, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Waits here until the required reviewer approves.
+    environment: store
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BitEverything-Store-upload
+          path: dist
+      - name: Send the update
+        shell: pwsh
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          MODE: ${{ inputs.mode }}
+          NOTES: ${{ inputs.whats_new }}
+          STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+          STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          ./packaging/store-update.ps1 -Package "dist/BitEverything-$version.0-x64.msixupload" `
+            -Version $version -Mode $env:MODE -WhatsNew $env:NOTES

@@ -1,0 +1,49 @@
+# Updating the Microsoft Store
+
+The Store does not update by itself. The [Store update](../.github/workflows/store-update.yml) workflow does it when you start it by hand. It takes a published release, builds its Store package again from the tag, runs the Windows App Certification Kit on it, waits for your approval, then prepares or sends the update. Texts, pictures, price and answers stay as they are. Only the package and What's new change.
+
+Until the set-up below is done, the workflow stops and says so. You can always upload the package by hand in Partner Center instead.
+
+## Set up once
+
+You need no Seller ID. Never paste these values into a chat, an issue or a file.
+
+**1. Link a Microsoft Entra tenant.** In [Partner Center](https://partner.microsoft.com/dashboard), select the gear icon, **Account settings**, then **Tenants**.
+
+- With a work or school tenant: **Associate Microsoft Entra ID with your Partner Center account**.
+- Without one: **Create Microsoft Entra ID**. It is free. Keep the new administrator sign-in safe.
+
+If you have an individual account, check this step first. Microsoft does not say whether individual accounts can link a tenant. Some publishers report that it works, and at least one reports that it is refused. If it is refused, keep uploading by hand.
+
+**2. Add the application.** Sign in to Partner Center as the tenant's administrator (a Global administrator there, with the **Manager** role here). Open **Account settings**, **User management**, the **Microsoft Entra applications** tab.
+
+1. Select **Add Microsoft Entra application**, then **Create Microsoft Entra application**.
+2. Enter a name, such as `Store updates`, and a Reply URL. Nobody signs in there, so the app's website will do. Select **Next**.
+3. Under **Roles applicable to developer programs** choose **Manager**, then **Create**.
+4. Open the new application. Note the **Tenant ID** and **Client ID**.
+5. Select **Add new key**. Copy the **Key** now, because it is shown once. Note the day it expires.
+
+**3. Store them on GitHub.** In the repository, open **Settings**, **Environments**, **New environment** and name it `store`.
+
+1. Tick **Required reviewers** and add yourself. Leave **Prevent self-review** off. Save.
+2. Under **Deployment branches and tags** choose **Selected branches and tags** and add `main`.
+3. Under **Environment secrets** add `STORE_TENANT_ID`, `STORE_CLIENT_ID` and `STORE_CLIENT_SECRET` (the Key).
+
+When the key expires, add a new one in Partner Center and replace `STORE_CLIENT_SECRET`.
+
+## Send an update
+
+1. Publish the GitHub release first ([releasing.md](releasing.md)). Its version must be higher than the one in the Store.
+2. Open **Actions**, **Store update**, **Run workflow** on `main`. Enter the tag and What's new (1500 characters at most), and leave the choice on **draft**.
+3. When the package has passed, approve the run. Its summary shows the package and text that wait in the draft.
+4. Run it again with the same tag and **submit**, and approve. An empty What's new keeps the draft's text.
+
+You can also start with **submit**. The draft is optional.
+
+## Good to know
+
+- **Send a draft from the workflow, not Partner Center.** Microsoft warns that a submission made this way and then changed in Partner Center can no longer be sent this way and may get stuck. Partner Center may not show the changes until certification starts.
+- **One open submission at a time.** If you started one by hand, finish or delete it in Partner Center first. The workflow stops and leaves it alone. A draft the workflow made for another version, or one the Store refused, has to be deleted there.
+- **Certification takes up to three business days.** After it passes, customers see the update within about 15 minutes on average.
+- **To hold an update after certification,** choose **Don't publish this submission until I select Publish now** under **Submission options** in a submission you make by hand. The workflow copies that choice from the last published submission.
+- **Gradual rollout** is set in Partner Center: on **Packages** for a submission made by hand, then on the app's overview page. Select **Finalize** or **Halt** before the next update, because a rollout in progress blocks it.

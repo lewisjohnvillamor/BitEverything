@@ -29,7 +29,7 @@ Each file is attached twice: once with the version in its name, and once under a
 
 For a stable version the release also holds `aur-biteverything-bin.tar.gz` and `aur-biteverything.tar.gz`: the AUR packages with this version and its checksums, ready to push ([distribution.md](distribution.md)).
 
-The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store.
+The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store. To update the Store after publishing a release, see [store-updates.md](store-updates.md).
 
 | Download | Stable name | Versioned name |
 | --- | --- | --- |
