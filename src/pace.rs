@@ -16,6 +16,18 @@ pub fn rest(cost: Duration, times: u32, least: Duration) -> Duration {
     cost.saturating_mul(times).clamp(least, MOST)
 }
 
+/// How long to wait before something that ended is tried again, after `last`
+/// and then `worked` of doing what it should. Failures in a row wait ever
+/// longer, up to a minute. One after a long time of working is a first one.
+#[cfg(any(test, windows))]
+pub fn retry(last: Duration, worked: Duration) -> Duration {
+    const LEAST: Duration = Duration::from_secs(1);
+    match worked > last {
+        true => LEAST,
+        false => (last * 2).clamp(LEAST, LEAST * 60),
+    }
+}
+
 // A folder rests this many times what taking in its last change took. Any
 // rest shorter than a burst is waited for is none at all.
 const TIMES: u32 = 20;
@@ -73,7 +85,9 @@ impl Changes {
         self.at(folder, from).names = None;
     }
 
-    /// The folders whose rest is over, the one waiting longest first.
+    /// The folders whose rest is over: the one waiting longest, the newest,
+    /// the next longest and so on. A single change then shows soon, however
+    /// much came before it, and nothing waits for good.
     pub fn due(&mut self, now: Instant) -> Vec<PathBuf> {
         self.resting.retain(|_, until| *until > now);
         let mut due: Vec<_> = (self.waiting.iter())
@@ -81,7 +95,13 @@ impl Changes {
             .map(|(path, w)| (w.turn, path))
             .collect();
         due.sort_unstable();
-        due.into_iter().map(|(_, path)| path.clone()).collect()
+        let mut due = due.into_iter().map(|(_, path)| path.clone());
+        let mut all = Vec::with_capacity(due.len());
+        while let Some(oldest) = due.next() {
+            all.push(oldest);
+            all.extend(due.next_back());
+        }
+        all
     }
 
     /// How long until a folder is due. None when nothing waits.
@@ -220,6 +240,30 @@ mod tests {
         allowance.spend(SECOND * 60, now);
         assert!(allowance.wait(now) <= SECOND * 3);
         assert!(allowance.wait(now + SECOND * 4).is_zero());
+    }
+
+    #[test]
+    fn a_new_change_does_not_wait_for_all_before_it() {
+        let mut changes = Changes::default();
+        let all = ["1", "2", "3", "4", "5"].map(Path::new);
+        for path in all {
+            changes.whole(path, 0);
+        }
+        let due = changes.due(Instant::now());
+        assert_eq!(due, ["1", "5", "2", "4", "3"].map(Path::new));
+    }
+
+    #[test]
+    fn failures_in_a_row_wait_longer_and_later_ones_begin_anew() {
+        let mut wait = Duration::ZERO;
+        let mut all = vec![];
+        for _ in 0..8 {
+            wait = retry(wait, Duration::ZERO);
+            all.push(wait.as_secs());
+        }
+        assert_eq!(all, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(retry(wait, SECOND * 30), SECOND * 60);
+        assert_eq!(retry(wait, SECOND * 61), SECOND);
     }
 
     #[test]

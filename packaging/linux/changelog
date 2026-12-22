@@ -15,6 +15,7 @@ biteverything (1.1.0) unstable; urgency=medium
     ones, are no longer downloaded by a search inside files.
   * Pressing Enter right after typing opens what you typed, not a result of
     the search before.
+  * Indexing no longer goes on without end where programs keep writing.
   * Closing the app while it starts no longer loses the saved index.
   * A new logo.
   * Linux is supported on x64 and ARM64: AppImage, RPM, Debian package,

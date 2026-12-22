@@ -2,7 +2,7 @@
 use crate::{
     folders::{Block, Folder, Folders, Place, Run, View},
     ntfs::{self, Mend, Volume},
-    pace::{Allowance, Changes, rest},
+    pace::{Allowance, Changes, MOST, rest},
     rules::{self, Leaves, is_pattern},
     sizes::Sizes,
     store::{self, Cursor},
@@ -12,7 +12,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, io,
+    fs,
+    hash::{Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -50,6 +52,18 @@ impl Settings {
     /// for which there can be patterns of their own, is not known.
     pub(crate) fn allows_item(&self, path: &Path) -> bool {
         self.lets(path, false)
+    }
+
+    // Leave out `folder` under the name it was given and the one it is known
+    // by. In the Store version Windows shows the app's own folder under both.
+    // A location chosen to be the folder itself is respected, not emptied.
+    fn leave_out(&mut self, folder: PathBuf) {
+        let known = real(&folder);
+        for path in [folder, known] {
+            if self.allows(&path) && !self.roots.contains(&path) {
+                self.excluded.push(path);
+            }
+        }
     }
 
     fn lets(&self, path: &Path, folder: bool) -> bool {
@@ -927,6 +941,8 @@ const RECHECK: Duration = Duration::from_secs(5);
 const TIMES: u32 = 10;
 // The most time taken for changes before looking at what else there is.
 const TURN: Duration = Duration::from_millis(100);
+// And about the most a pass in the background takes before that.
+const SLICE: Duration = Duration::from_millis(20);
 // Results are shown at once this many times, and then every PROGRESS while
 // changes keep coming.
 const QUICK: u32 = 4;
@@ -955,11 +971,50 @@ impl Queue {
         self.pushed += 1;
         self.waiting.insert((id & RECORD, self.pushed), path);
     }
+    fn batch(&mut self, most: usize) -> Vec<Arc<Path>> {
+        let all = std::iter::from_fn(|| self.pop());
+        all.take(most).map(Arc::from).collect()
+    }
     fn pop(&mut self) -> Option<PathBuf> {
         let ahead = self.waiting.range((self.at, 0)..).next();
         let key = *ahead.or_else(|| self.waiting.iter().next())?.0;
         self.at = key.0;
         self.waiting.remove(&key)
+    }
+}
+
+// Folders found in the background. Each is read as soon as it is found, as
+// what is new ends by itself, however much of it there is. What is found
+// again and again, as below a folder that is always moved about, waits until
+// there is time left for changes.
+#[derive(Default)]
+struct Found {
+    new: Queue,
+    again: Queue,
+    // What was found lately, by a hash of its path, and since when.
+    seen: HashSet<u64>,
+    since: Option<Instant>,
+}
+
+impl Found {
+    fn push(&mut self, id: u64, path: PathBuf) {
+        if self.since.is_none_or(|at| at.elapsed() >= MOST) {
+            self.seen = HashSet::new();
+            self.since = Some(Instant::now());
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        path.hash(&mut hash);
+        match self.seen.insert(hash.finish()) {
+            true => self.new.push(id, path),
+            false => self.again.push(id, path),
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.new.waiting.is_empty() && self.again.waiting.is_empty()
+    }
+    fn holds(&self, path: &Path) -> bool {
+        let mut all = (self.new.waiting.values()).chain(self.again.waiting.values());
+        all.any(|p| p == path)
     }
 }
 
@@ -989,6 +1044,20 @@ impl Tree {
         let tops = settings.roots.iter().map(PathBuf::as_path);
         let depth = tops.chain(self.home.as_deref()).filter_map(below).min();
         watch::rank(depth.unwrap_or(0), time)
+    }
+
+    // Whether the folder just listed is held at another path and still there
+    // as well, as when Windows shows one folder in two places. Were it moved,
+    // each of the two would take the place of the other without end, so the
+    // one held first stays. Two spellings of one path are not two places.
+    fn twin(&self, dir: &Directory) -> bool {
+        let folded = |p: &Path| p.to_string_lossy().to_lowercase();
+        self.dirs.ids()
+            && (self.dirs.by_id(dir.id)).is_some_and(|was| {
+                *was != *dir.path
+                    && folded(&was) != folded(&dir.path)
+                    && system::stamp(&was).is_some_and(|s| s.id == dir.id)
+            })
     }
 
     // Returns the path a folder has left when it turns up at a new one.
@@ -1041,7 +1110,7 @@ impl Tree {
         had: bool,
         watch: Option<bool>,
         loaded: Loaded,
-        pending: &mut Queue,
+        push: &mut dyn FnMut(u64, PathBuf),
         settings: &Settings,
     ) -> bool {
         let old = self.dirs.get(&path);
@@ -1070,6 +1139,9 @@ impl Tree {
         };
         match read {
             Ok((dir, ids)) => {
+                if self.twin(&dir) {
+                    return self.remove(&path);
+                }
                 // A folder that cannot be listed cannot be watched either,
                 // and says nothing about watching the rest.
                 self.watch_failed |= missed(watch);
@@ -1094,7 +1166,7 @@ impl Tree {
                     // is still held. Anything else is read.
                     let listed = same.is_some() || gone.remove(&child);
                     if !listed || !self.dirs.contains(&child) {
-                        pending.push(id, child);
+                        push(id, child);
                     }
                 }
                 for child in gone {
@@ -1105,7 +1177,7 @@ impl Tree {
                     return false;
                 }
                 if let Some(left) = self.insert(Arc::new(dir)) {
-                    pending.push(0, left.to_path_buf());
+                    push(0, left.to_path_buf());
                 }
                 true
             }
@@ -1151,6 +1223,8 @@ fn load(
     settings: &Settings,
     stop: &AtomicBool,
 ) -> (Option<bool>, Loaded) {
+    #[cfg(test)]
+    tests::slow(path);
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
@@ -1287,7 +1361,7 @@ struct Shard<'a> {
     pending: Queue,
     // Folders found since by other means. They are read in the background,
     // and no scan waits for them.
-    found: Queue,
+    found: Found,
     // Folders reported to have changed.
     changes: Changes,
     // Changes were lost, so one more pass over every folder is owed. It
@@ -1358,7 +1432,7 @@ impl Shard<'_> {
             touched,
             view: self.tree.dirs.view(),
             scanning,
-            unread: !self.pending.waiting.is_empty() || !self.found.waiting.is_empty(),
+            unread: !self.pending.waiting.is_empty() || !self.found.is_empty(),
             skipped: self.skipped,
             missing: self.roots.iter().any(|r| !self.tree.dirs.contains(r)),
             watch_failed: self.tree.watch_failed,
@@ -1477,7 +1551,7 @@ impl Shard<'_> {
         // One thread at a time makes up for lost changes, which can go on for
         // as long as changes are lost.
         let threads = match why {
-            Why::Check if self.recheck => 1,
+            Why::Check if self.recheck && self.checking => 1,
             _ => self.threads,
         };
         let jobs: Vec<_> = batch
@@ -1511,11 +1585,12 @@ impl Shard<'_> {
                     _ => {}
                 }
             }
-            let queue = match why {
-                Why::Scan | Why::Sweep => &mut self.pending,
-                _ => &mut self.found,
+            let (pending, found) = (&mut self.pending, &mut self.found);
+            let mut push = |id, path| match why {
+                Why::Scan | Why::Sweep => pending.push(id, path),
+                _ => found.push(id, path),
             };
-            changed |= (self.tree).apply(path.clone(), had, watch, loaded, queue, settings);
+            changed |= (self.tree).apply(path.clone(), had, watch, loaded, &mut push, settings);
             if why == Why::Change {
                 self.changes.done(&path, took + began.elapsed());
             }
@@ -1623,7 +1698,9 @@ impl Shard<'_> {
 
     // Locations come and go without a word: a drive is unplugged or comes
     // back, a folder above one is renamed. Compare each with what is held.
-    fn look(&mut self) {
+    // Returns whether anything the index holds has changed.
+    fn look(&mut self) -> bool {
+        let mut changed = false;
         for root in self.roots {
             let now = system::stamp(root).map(|s| s.id);
             if now == self.tree.dirs.id(root) {
@@ -1639,10 +1716,18 @@ impl Shard<'_> {
                 self.restored = true;
                 self.distrust();
                 self.guard();
-            } else if !self.found.waiting.values().any(|p| p == root) {
+            } else if now.is_some() && self.tree.dirs.id(root).is_none() {
+                // A location that was not there before is scanned like one
+                // there at the launch, once it is known that it can be read.
+                changed |= self.read(vec![Arc::from(root.as_path())], Why::Scan);
+                if self.tree.dirs.contains(root) && !self.pending.waiting.is_empty() {
+                    self.settled = false;
+                }
+            } else if !self.found.holds(root) {
                 self.found.push(0, root.clone());
             }
         }
+        changed
     }
 
     // Queue a folder to be read again before the scan is done.
@@ -1663,8 +1748,7 @@ impl Shard<'_> {
             if is_empty(&path) {
                 self.retire(&path);
             } else if self.dormant.id(&path) == Some(now) {
-                self.look();
-                return false;
+                return self.look();
             }
         }
         self.note(path, true)
@@ -1808,7 +1892,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             dated: Mutex::default(),
         },
         pending: Queue::default(),
-        found: Queue::default(),
+        found: Found::default(),
         changes: Changes::default(),
         owed: false,
         resting: Instant::now(),
@@ -2047,7 +2131,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             }
         }
         let sweeping = s.swept < s.order.len();
-        let unread = !s.found.waiting.is_empty();
+        let unread = !s.found.is_empty();
         let busy = working || sweeping || unread;
         if !busy && !s.owed && s.verified >= s.order.len() && !s.proven {
             // Nothing is left unchecked. From here a journal position is
@@ -2083,7 +2167,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if since >= PROGRESS * 5 {
             quick = 0;
         }
-        let now = since >= PROGRESS || (!busy && quick < QUICK);
+        // A pass in the background does not hold back what changed meanwhile.
+        let now = since >= PROGRESS || (!working && !unread && quick < QUICK);
         if ((show || changed) && now) || scanning != reported {
             let began = Instant::now();
             s.tree
@@ -2134,9 +2219,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             pause = pause.min(poll);
         }
         if !waiting {
-            if !s.pending.waiting.is_empty() || s.swept < s.order.len() {
+            let sweeping = s.swept < s.order.len() && !s.checking;
+            if !s.pending.waiting.is_empty() || !s.found.new.waiting.is_empty() || sweeping {
                 pause = Duration::ZERO;
-            } else if s.verified < s.order.len() {
+            } else if s.swept.min(s.verified) < s.order.len() {
                 pause = pause.min(until(reading));
             }
             if s.owed {
@@ -2146,7 +2232,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 pause = pause.min(until(last + PROGRESS));
             }
         }
-        let next = match unread && !waiting {
+        let next = match !s.found.again.waiting.is_empty() && !waiting {
             true => Some(Duration::ZERO),
             false => s.changes.next(now),
         };
@@ -2160,7 +2246,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         } else {
             std::thread::sleep(pause.min(short));
         }
-        if !pause.is_zero() && !heard.is_empty() {
+        if !pause.is_zero() && !sweeping && !heard.is_empty() {
             // Let a burst of changes finish, then take it in as one. Keep
             // reading meanwhile so the kernel's queue cannot overflow.
             let until = Instant::now() + Duration::from_millis(125);
@@ -2172,6 +2258,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 heard.extend(watch::heard(&mut s.tree.watcher, Duration::ZERO));
                 cost += began.elapsed();
             }
+        }
+        #[cfg(test)]
+        if tests::lost(roots) {
+            s.lose();
         }
         let began = Instant::now();
         // Catching up is part of a scan, and takes what it takes.
@@ -2259,9 +2349,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         }
         if short.is_zero() {
             changed |= s.take_changes(width);
-            if !waiting && !s.found.waiting.is_empty() {
-                let batch = std::iter::from_fn(|| s.found.pop()).take(width);
-                let batch = batch.map(Arc::from).collect();
+            if !waiting && !s.found.again.waiting.is_empty() {
+                let batch = s.found.again.batch(width);
                 changed |= s.read(batch, Why::Look);
             }
             if !caught {
@@ -2272,10 +2361,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if waiting {
             continue;
         }
+        if !s.found.new.waiting.is_empty() {
+            let batch = s.found.new.batch(width);
+            changed |= s.read(batch, Why::Look);
+        }
         let working = working || catching || !s.settled;
         if !working && s.swept >= s.order.len() && looked.elapsed() >= LOOK {
             looked = Instant::now();
-            s.look();
+            changed |= s.look();
         }
         #[cfg(target_os = "linux")]
         if !working && s.swept >= s.order.len() && s.journal.is_none() {
@@ -2283,31 +2376,43 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         }
 
         let sweeping = s.swept < s.order.len();
-        if sweeping && !(s.checking && !s.pending.waiting.is_empty()) {
+        let rested = Instant::now() >= reading;
+        if sweeping && (!s.checking || s.pending.waiting.is_empty() && rested) {
+            // In the background little is read at a time, by what it takes
+            // and not by how many, so that changes are heard meanwhile.
             let began = Instant::now();
-            let end = s.order.len().min(s.swept + width);
-            let batch = s.order[s.swept..end]
-                .iter()
-                .filter_map(|&p| s.tree.dirs.path_at(p))
-                .map(|p| Arc::from(p.as_path()))
-                .collect();
-            s.swept = end;
-            changed |= match s.checking {
-                true => s.read(batch, Why::Check),
-                false => s.read(batch, Why::Sweep),
+            let mut most = match s.checking {
+                true if s.recheck => 8,
+                true => threads * 8,
+                false => width,
             };
+            loop {
+                let end = s.order.len().min(s.swept + most);
+                let batch = s.order[s.swept..end]
+                    .iter()
+                    .filter_map(|&p| s.tree.dirs.path_at(p))
+                    .map(|p| Arc::from(p.as_path()))
+                    .collect();
+                s.swept = end;
+                let why = if s.checking { Why::Check } else { Why::Sweep };
+                changed |= s.read(batch, why);
+                if !s.checking || end == s.order.len() || began.elapsed() >= SLICE {
+                    break;
+                }
+                most *= 2;
+            }
             if s.checking {
-                // In the background, at half speed.
+                // At half speed.
                 let took = began.elapsed();
                 s.took += took;
-                std::thread::sleep(took);
-                if end == s.order.len() {
+                reading = Instant::now() + took;
+                if s.swept == s.order.len() {
                     s.checking = false;
                     if s.recheck {
                         let rest = rest(s.took, TIMES, RECHECK);
                         s.resting = Instant::now() + rest;
                         trace(|| {
-                            let (took, folders) = (s.took, end);
+                            let (took, folders) = (s.took, s.swept);
                             format!(
                                 "{roots:?}: checked {folders} folders in {took:.1?}, then {rest:.1?} of rest"
                             )
@@ -2316,10 +2421,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 }
             }
         } else if !s.pending.waiting.is_empty() {
-            let batch = std::iter::from_fn(|| s.pending.pop()).take(width);
-            let batch = batch.map(Arc::from).collect();
+            let batch = s.pending.batch(width);
             changed |= s.read(batch, Why::Scan);
-        } else if s.verified < s.order.len() && Instant::now() >= reading {
+        } else if !sweeping && s.verified < s.order.len() && rested {
             // Sizes and dates of files edited in place while the app was
             // closed, or while changes were lost, are the one thing a
             // folder's time cannot reveal. Read them back at half speed so
@@ -2396,19 +2500,16 @@ pub fn run(
     // folders would be read twice and found twice.
     // A folder is known by one spelling, so it cannot be held twice.
     trace(|| "started".into());
+    let mut own = own_folders();
+    own.extend(settings.excluded.iter().filter(|p| !is_pattern(p)).cloned());
     settings = settings.spelled();
     let mut roots = std::mem::take(&mut settings.roots);
     roots.sort();
     roots.dedup();
     let outermost = |root: &&PathBuf| !roots.iter().any(|r| r != *root && root.starts_with(r));
     settings.roots = roots.iter().filter(outermost).cloned().collect();
-    for folder in own_folders() {
-        let folder = real(&folder);
-        // Left out when it lies inside a location; a location the user chose
-        // to be the folder itself is respected, not emptied.
-        if settings.allows(&folder) && !settings.roots.contains(&folder) {
-            settings.excluded.push(folder);
-        }
+    for folder in own {
+        settings.leave_out(folder);
     }
     // Only the program holding the index file writes it. Others start from
     // it and keep their changes to themselves. The claim comes first, so
@@ -2661,4 +2762,221 @@ fn a_file_deleted_while_it_is_listed_is_not_passed_over() {
     let leaves = settings.leaves(&root);
     assert!(!add(&mut dir, &file, &leaves, &settings, &mut skipped));
     assert_eq!((skipped, dir.entries.len()), (0, 0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reading a folder beneath one of this name takes as long as on a slow
+    // disk or a share, however many are read at once.
+    const SLOW: &str = "bit-slow-";
+    pub fn slow(path: &Path) {
+        if path.to_string_lossy().contains(SLOW) {
+            std::thread::sleep(Duration::from_micros(2000) * system::cores() as u32);
+        }
+    }
+
+    // Changes are lost once when this file stands beside such a location.
+    pub fn lost(roots: &[PathBuf]) -> bool {
+        roots.iter().any(|r| {
+            r.to_string_lossy().contains(SLOW) && fs::remove_file(r.with_file_name("lost")).is_ok()
+        })
+    }
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("{tag}{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(real(&path))
+        }
+        fn grow(&self, name: &str, folders: usize) {
+            for i in 0..folders {
+                fs::create_dir_all(self.0.join(format!("{name}/{}/{i}", i / 50))).unwrap();
+            }
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Index `root` while `scene` runs, which can look at the latest state.
+    fn indexed(root: PathBuf, scene: impl FnOnce(&dyn Fn() -> Arc<Snapshot>)) {
+        // The share of watches is one for the whole program.
+        #[cfg(target_os = "linux")]
+        let _alone = watch::ALONE.lock();
+        let last = Mutex::new(Arc::new(Snapshot {
+            scanning: true,
+            ..Snapshot::default()
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let settings = Settings {
+            roots: vec![root],
+            hidden: true,
+            excluded: vec![],
+        };
+        // Ends the index also when the scene fails.
+        struct End(Arc<AtomicBool>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|threads| {
+            let _end = End(stop.clone());
+            threads.spawn(|| run(settings, None, stop.clone(), |s| *last.lock().unwrap() = s));
+            scene(&|| last.lock().unwrap().clone());
+        });
+    }
+
+    fn until(what: &str, secs: u64, done: impl Fn() -> bool) -> Duration {
+        let began = Instant::now();
+        while !done() {
+            let late = began.elapsed().as_secs() >= secs;
+            assert!(!late, "{what} took over {secs} s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        began.elapsed()
+    }
+
+    // With a file number for each folder, as a change journal needs.
+    fn tree() -> Tree {
+        Tree {
+            dirs: Folders::with_ids(true),
+            watcher: None,
+            skipped: HashMap::new(),
+            surveyed: HashMap::new(),
+            watch_failed: false,
+            home: None,
+            dated: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn a_folder_seen_at_two_places_is_kept_at_one() {
+        let tmp = Temp::new("bit-twin-");
+        let (first, second) = (tmp.0.join("first"), tmp.0.join("second"));
+        for path in [&first, &second] {
+            fs::create_dir_all(path.join("below")).unwrap();
+        }
+        let id = system::stamp(&first).unwrap().id;
+        let settings = Settings {
+            roots: vec![tmp.0.clone()],
+            hidden: true,
+            excluded: vec![],
+        };
+        let mut tree = tree();
+        // Both paths list the same folder. Returns what is to be read next.
+        let mut read = |path: &Path| {
+            let mut dir = Directory::new(Arc::from(path));
+            dir.id = id;
+            dir.push("below", true, 0, 0);
+            let (mut next, loaded) = (vec![], Loaded::Read(Ok((dir, vec![0])), 0));
+            let mut push = |_, path| next.push(path);
+            let had = tree.dirs.contains(path);
+            tree.apply(Arc::from(path), had, None, loaded, &mut push, &settings);
+            let held = [&first, &second].map(|p| tree.dirs.contains(p));
+            (held, next)
+        };
+        assert_eq!(read(&first), ([true, false], vec![first.join("below")]));
+        for _ in 0..3 {
+            assert_eq!(read(&second), ([true, false], vec![]));
+        }
+        // Moved for good, it is held where it is now.
+        fs::remove_dir_all(&first).unwrap();
+        let (held, next) = read(&second);
+        assert_eq!(held, [false, true]);
+        assert!(next.contains(&second.join("below")));
+    }
+
+    #[test]
+    fn what_is_found_again_waits_for_its_turn() {
+        let mut found = Found::default();
+        for _ in 0..3 {
+            found.push(0, "a".into());
+        }
+        found.push(0, "b".into());
+        let count = |q: &Queue| q.waiting.len();
+        assert_eq!((count(&found.new), count(&found.again)), (2, 2));
+        found.since = Instant::now().checked_sub(MOST);
+        if found.since.is_some() {
+            found.push(0, "a".into());
+            assert_eq!((count(&found.new), count(&found.again)), (3, 2));
+        }
+    }
+
+    // A folder redirected by Windows has another name than the one given, as
+    // one reached through a link has.
+    #[cfg(unix)]
+    #[test]
+    fn an_excluded_folder_is_left_out_under_both_its_names() {
+        let tmp = Temp::new("bit-names-");
+        let (link, target) = (tmp.0.join("link"), tmp.0.join("target"));
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let mut settings = Settings {
+            roots: vec![tmp.0.clone()],
+            hidden: true,
+            excluded: vec![],
+        };
+        settings.leave_out(link.clone());
+        settings.leave_out(target.clone());
+        settings.leave_out(tmp.0.clone());
+        assert_eq!(settings.excluded, [link, target]);
+    }
+
+    #[test]
+    fn a_location_that_turns_up_later_is_scanned() {
+        let tmp = Temp::new("bit-slow-late-");
+        tmp.grow("away", 300);
+        let root = tmp.0.join("drive");
+        indexed(root.clone(), |now| {
+            until("a scan of nothing", 20, || !now().scanning);
+            fs::rename(tmp.0.join("away"), &root).unwrap();
+            until("the location", 20, || now().count > 0);
+            assert!(now().scanning, "half read and shown as if it were done");
+            until("its scan", 20, || !now().scanning);
+            assert_eq!(now().count, 306);
+        });
+    }
+
+    // Reading it takes seven seconds, and over 15 with no more than the share
+    // of time that changes get.
+    #[test]
+    fn a_large_folder_moved_in_is_read_at_full_speed() {
+        let tmp = Temp::new("bit-slow-moved-");
+        tmp.grow("away", 3450);
+        let root = tmp.0.join("tree");
+        fs::create_dir(&root).unwrap();
+        indexed(root.clone(), |now| {
+            until("a scan of nothing", 20, || !now().scanning);
+            fs::rename(tmp.0.join("away"), root.join("moved")).unwrap();
+            let took = until("the folder", 60, || now().count == 3520 && !now().unread);
+            assert!(took.as_secs_f64() < 11., "{took:.1?}");
+        });
+    }
+
+    #[test]
+    fn a_change_shows_while_lost_ones_are_made_up_for() {
+        let tmp = Temp::new("bit-slow-lost-");
+        tmp.grow("tree", 1000);
+        let root = tmp.0.join("tree");
+        indexed(root.clone(), |now| {
+            until("the scan", 30, || !now().scanning);
+            fs::write(tmp.0.join("lost"), "").unwrap();
+            until("the loss", 10, || !tmp.0.join("lost").exists());
+            let mut worst = Duration::ZERO;
+            for i in 0..5 {
+                std::thread::sleep(Duration::from_millis(150));
+                fs::write(root.join(format!("{i}.txt")), "1").unwrap();
+                let shown = until("a new file", 20, || now().count == 1021 + i);
+                worst = worst.max(shown);
+            }
+            assert!(worst.as_secs_f64() < 1.2, "{worst:.1?}");
+        });
+    }
 }

@@ -525,7 +525,7 @@ mod records {
 #[cfg(windows)]
 mod system {
     use super::{Change, Rank, records, told::Told};
-    use crate::system::open;
+    use crate::{pace::retry, system::open};
     use std::{
         collections::HashMap,
         ffi::OsString,
@@ -537,7 +537,7 @@ mod system {
         path::{Path, PathBuf},
         sync::{Arc, Mutex, mpsc},
         thread::JoinHandle,
-        time::Duration,
+        time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_NOTIFY_ENUM_DIR, HANDLE, WAIT_OBJECT_0},
@@ -628,6 +628,12 @@ mod system {
         };
         let full =
             || io::Error::last_os_error().raw_os_error() == Some(ERROR_NOTIFY_ENUM_DIR as i32);
+        // Not again and again without a pause, as a server that always answers
+        // so would have it. Returns whether to stop.
+        let lost = || {
+            told.lose();
+            stop.wait(Duration::from_millis(100))
+        };
         let mut first = true;
         loop {
             // The buffer and the structure stay where they are, and nothing
@@ -651,9 +657,7 @@ mod system {
                 armed();
             }
             if ok == 0 {
-                told.lose();
-                // Not again and again without a pause.
-                if stop.wait(Duration::from_millis(100)) {
+                if lost() {
                     return None;
                 }
                 continue;
@@ -677,7 +681,9 @@ mod system {
             }
             // More happened than fits, and none of it is told.
             if got == 0 {
-                told.lose();
+                if lost() {
+                    return None;
+                }
                 continue;
             }
             // Initialised plain data of the stated size, which Windows is
@@ -699,12 +705,15 @@ mod system {
     // What ends it later, as a drive that drops out for a moment does, is
     // tried again, and whatever changed meanwhile is lost and said to be.
     fn follow(path: &Path, told: &Told, stop: &Event, answer: mpsc::Sender<bool>) {
-        let least = Duration::from_secs(1);
-        let (mut answer, mut pause) = (Some(answer), least);
+        let (mut answer, mut pause) = (Some(answer), Duration::ZERO);
         loop {
-            let worked = listen(path, told, stop, || match answer.take() {
-                Some(answer) => _ = answer.send(true),
-                None => told.lose(),
+            let mut since = None;
+            let worked = listen(path, told, stop, || {
+                since = Some(Instant::now());
+                match answer.take() {
+                    Some(answer) => _ = answer.send(true),
+                    None => told.lose(),
+                }
             });
             let Some(worked) = worked else {
                 return;
@@ -716,10 +725,10 @@ mod system {
             if worked {
                 told.lose();
             }
+            pause = retry(pause, since.map_or(Duration::ZERO, |at| at.elapsed()));
             if stop.wait(pause) {
                 return;
             }
-            pause = (pause * 2).min(least * 60);
         }
     }
 

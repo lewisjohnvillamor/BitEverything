@@ -7,4 +7,5 @@ New in 1.1.0
 • Whole words and your own files now rank first, and search ignores accents.
 • Leave names out of the index by pattern, such as node_modules or *.tmp.
 • OneDrive files that are only online are no longer downloaded by a search inside files.
+• Indexing no longer goes on without end where programs keep writing, as in AppData, or where Windows shows one folder in two places.
 • A new logo.
