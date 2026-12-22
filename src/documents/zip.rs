@@ -37,7 +37,7 @@ pub fn text(source: &Source, scratch: &mut Scratch, out: Out) -> Result<(), Stop
             continue;
         };
         // Not one more after too much of them.
-        source.spend(0)?;
+        source.spend(1 << 10)?;
         let mut own = [0; 30];
         source.read(header, &mut own)?;
         if !own.starts_with(b"PK\x03\x04") {
@@ -46,15 +46,18 @@ pub fn text(source: &Source, scratch: &mut Scratch, out: Out) -> Result<(), Stop
         let mut next = header + 30 + u64::from(short(&own, 26)) + u64::from(short(&own, 28));
         let Part::Xml(kind) = kind else {
             // Never packed twice, and a damaged one hides no other.
-            if method == 0 && iwork::text(source, next, next + packed, out) == Err(Stop::Enough) {
-                return Err(Stop::Enough);
+            if method == 0
+                && let Err(stop) = iwork::text(source, next, next + packed, out)
+                && stop != Stop::Unreadable
+            {
+                return Err(stop);
             }
             continue;
         };
         let mut left: u64 = packed;
         let mut fill = |into: &mut [u8]| {
             let most = into.len().min(left.try_into().unwrap_or(usize::MAX));
-            let n = source.read(next, &mut into[..most])?;
+            let n = source.read_packed(next, &mut into[..most])?;
             next += n as u64;
             left -= n as u64;
             Ok(n)
@@ -70,7 +73,7 @@ pub fn text(source: &Source, scratch: &mut Scratch, out: Out) -> Result<(), Stop
             inflate.run(&mut fill, &mut read)
         };
         // One damaged member does not hide what the others say.
-        if result == Err(Stop::Enough) {
+        if !matches!(result, Ok(()) | Err(Stop::Unreadable)) {
             return result;
         }
         xml.end(out)?;
@@ -166,7 +169,12 @@ mod tests {
     // A small file whose list names the same large member again and again.
     #[test]
     fn a_file_that_unfolds_without_end_is_given_up() {
-        let body = [&b"<w:t>"[..], &b"x".repeat(1_200_000)].concat();
+        endless(0, &[&b"<w:t>"[..], &b"x".repeat(1_200_000)].concat());
+        // Blocks with nothing in them take work too.
+        endless(8, &b"\0\0\0\xff\xff".repeat(200_000));
+    }
+
+    fn endless(method: u8, body: &[u8]) {
         let len = (body.len() as u32).to_le_bytes();
         let own = [
             b"PK\x03\x04",
@@ -177,7 +185,9 @@ mod tests {
         .concat();
         let entry = [
             &b"PK\x01\x02"[..],
-            &[0; 16],
+            &[0; 6],
+            &[method, 0],
+            &[0; 8],
             &len,
             &len,
             &[17, 0],
@@ -186,11 +196,12 @@ mod tests {
         ]
         .concat();
         let list = entry.repeat(1000);
-        let mut all = [&own[..], &body, &list, b"PK\x05\x06", &[0; 8]].concat();
+        let mut all = [&own[..], body, &list, b"PK\x05\x06", &[0; 8]].concat();
         all.extend_from_slice(&(list.len() as u32).to_le_bytes());
         all.extend_from_slice(&((own.len() + body.len()) as u32).to_le_bytes());
         all.extend_from_slice(&[0; 2]);
-        let path = std::env::temp_dir().join(format!("bit-endless-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("bit-endless-{method}-{}", std::process::id()));
         std::fs::File::create(&path)
             .unwrap()
             .write_all(&all)
@@ -213,9 +224,11 @@ mod tests {
             (end, n)
         };
         let (end, n) = read(&|| false);
-        // 64 MiB and 64 times its own size, of the 1.2 GB it would come to.
+        // 64 MiB and 64 times its own size, both read and given out, of the
+        // 1.2 GB it would come to.
         assert_eq!(end, Err(Stop::Unreadable));
-        assert!((120_000_000..150_000_000).contains(&n), "{n}");
+        let whole = method == 0;
+        assert!(!whole || (60_000_000..75_000_000).contains(&n), "{n}");
         // Given up at once when the search is.
         let asked = std::cell::Cell::new(0);
         let (end, n) = read(&|| {

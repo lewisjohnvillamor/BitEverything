@@ -1,7 +1,7 @@
 //! PDF. Objects are read where they stand in the file as they are needed and
 //! streams a piece at a time, so memory does not grow with the file: at most
-//! `PLACES` for finding objects, `KEPT` each for fonts and for unpacked
-//! objects, and `LARGEST` for the one being read.
+//! `PLACES` for finding objects and pages, `KEPT` each for fonts and for
+//! unpacked objects, and `LARGEST` for each of the few being read.
 mod crypt;
 mod filter;
 mod font;
@@ -22,6 +22,9 @@ const PLACES: usize = 1 << 20;
 const KEPT: usize = 4 << 20;
 // Most bytes of one object, but for the data of streams.
 const LARGEST: usize = 1 << 20;
+
+// Known by this number in `Doc::fonts`: no font at all.
+const NONE: u32 = u32::MAX - 1;
 
 const DAMAGED: Stop = Stop::Unreadable;
 
@@ -51,7 +54,7 @@ fn soft<T>(result: Result<T, Stop>) -> Result<Option<T>, Stop> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(Stop::Unreadable) => Ok(None),
-        Err(Stop::Enough) => Err(Stop::Enough),
+        Err(stop) => Err(stop),
     }
 }
 
@@ -68,6 +71,20 @@ struct Object {
 type Place = (u32, u32);
 const PACKED: u32 = 1 << 31;
 
+// An unpacked stream of objects, and the number and place of each in it. In
+// order, for a file can ask for them, or for one that is not there, without
+// end.
+struct Pack {
+    data: Vec<u8>,
+    places: Vec<Place>,
+}
+
+impl Pack {
+    fn size(&self) -> usize {
+        self.data.len() + self.places.len() * 8
+    }
+}
+
 pub struct Doc<'a> {
     source: &'a Source<'a>,
     // For what is needed in the middle of a page.
@@ -82,7 +99,7 @@ pub struct Doc<'a> {
     // Objects being read to read another.
     deep: usize,
     // Unpacked streams of objects, and fonts, the newest last.
-    packs: Vec<(u32, Rc<Vec<u8>>)>,
+    packs: Vec<(u32, Rc<Pack>)>,
     fonts: Vec<(u32, Rc<Font>)>,
 }
 
@@ -224,11 +241,13 @@ impl Doc<'_> {
         loop {
             self.piece.resize(size, 0);
             let n = self.source.read(at, &mut self.piece)?;
-            self.source.spend(512)?;
+            // Nearly all are found at once.
+            if size > 2048 {
+                self.source.spend(n)?;
+            }
             if let Some(found) = read(&self.piece[..n]) {
                 return Ok(found);
             }
-            self.source.spend(n)?;
             if n < size || size >= LARGEST {
                 return Err(DAMAGED);
             }
@@ -305,15 +324,18 @@ impl Doc<'_> {
 
     // Object `number` out of the stream of them that object `pack` is.
     fn unpack(&mut self, pack: u32, number: u32) -> Result<Vec<u8>, Stop> {
-        let data = self.pack(pack)?;
-        let at = packed_in(&data).find(|p| p.0 == number).ok_or(DAMAGED)?.1;
-        let value = value(&data, &mut { at }).ok_or(DAMAGED)?;
-        self.source.spend(512 + value.len())?;
-        Ok(value.to_vec())
+        self.source.spend(256)?;
+        let pack = self.pack(pack)?;
+        let at = pack.places.binary_search_by_key(&number, |p| p.0);
+        let at = pack.places[at.map_err(|_| DAMAGED)?].1 as usize;
+        let rest = pack.data.get(at..).ok_or(DAMAGED)?;
+        let rest = &rest[..rest.len().min(LARGEST)];
+        let value = value(rest, &mut 0);
+        self.source.spend(value.map_or(rest.len(), <[u8]>::len))?;
+        Ok(value.ok_or(DAMAGED)?.to_vec())
     }
 
-    // Unpacked: where its objects start, a line, and what it holds.
-    fn pack(&mut self, pack: u32) -> Result<Rc<Vec<u8>>, Stop> {
+    fn pack(&mut self, pack: u32) -> Result<Rc<Pack>, Stop> {
         if let Some((_, data)) = self.packs.iter().find(|p| p.0 == pack) {
             return Ok(data.clone());
         }
@@ -321,7 +343,7 @@ impl Doc<'_> {
         let first = get(&object.value, b"First")
             .and_then(whole)
             .ok_or(DAMAGED)?;
-        let mut data = first.to_le_bytes().to_vec();
+        let mut data = vec![];
         let mut read = |piece: &[u8]| {
             if data.len() + piece.len() > KEPT {
                 return Err(DAMAGED);
@@ -332,12 +354,15 @@ impl Doc<'_> {
         soft(self.unfold_object(&object, &mut read))?;
         // So that a value at the very end is seen to end.
         data.extend_from_slice(b" . . ");
-        let data = Rc::new(data);
-        self.packs.push((pack, data.clone()));
-        while self.packs.len() > 1 && self.packs.iter().map(|p| p.1.len()).sum::<usize>() > KEPT {
+        data.shrink_to_fit();
+        let mut places: Vec<_> = packed_in(&data, first).take(KEPT / 16).collect();
+        settle(&mut places);
+        let unpacked = Rc::new(Pack { data, places });
+        self.packs.push((pack, unpacked.clone()));
+        while self.packs.len() > 1 && self.packs.iter().map(|p| p.1.size()).sum::<usize>() > KEPT {
             self.packs.remove(0);
         }
-        Ok(data)
+        Ok(unpacked)
     }
 
     // The value itself, or the one it refers to. Nothing if there is none.
@@ -430,7 +455,9 @@ impl Doc<'_> {
 
     // The font that `value` is or refers to.
     fn font(&mut self, value: &[u8]) -> Result<Rc<Font>, Stop> {
-        let number = reference(value).unwrap_or(u32::MAX);
+        // Any that are missing are the same one.
+        let missing = if value.is_empty() { NONE } else { u32::MAX };
+        let number = reference(value).unwrap_or(missing);
         if let Some((_, font)) = self
             .fonts
             .iter()
@@ -438,6 +465,7 @@ impl Doc<'_> {
         {
             return Ok(font.clone());
         }
+        self.source.spend(1 << 11)?;
         // Fonts that are not in use make room.
         let size = |fonts: &[(u32, Rc<Font>)]| fonts.iter().map(|f| f.1.size()).sum::<usize>();
         if size(&self.fonts) > KEPT || self.fonts.len() > 256 {
@@ -544,10 +572,13 @@ impl Doc<'_> {
             self.trailer = format!("<</Root {root} 0 R>>").into_bytes();
         }
         self.unlock()?;
+        let mut done = HashSet::new();
         for number in packs {
-            if let Some(data) = soft(self.pack(number))? {
-                for (inside, _) in packed_in(&data) {
-                    self.place(inside, number | PACKED);
+            if done.insert(number)
+                && let Some(pack) = soft(self.pack(number))?
+            {
+                for (inside, _) in &pack.places {
+                    self.place(*inside, number | PACKED);
                 }
             }
         }
@@ -562,20 +593,17 @@ impl Doc<'_> {
         let root = self.look(&trailer, b"Root")?;
         self.trailer = trailer;
         // Pages and lists of them, and what they show, the next one last,
-        // with the fonts and forms they have from the list they are in.
-        let nothing = Rc::new(vec![]);
-        let mut next: Vec<(u32, Rc<Vec<u8>>)> = vec![];
-        next.extend(
-            get(&root, b"Pages")
-                .and_then(reference)
-                .map(|n| (n, nothing.clone())),
-        );
+        // with the list that has the fonts and forms for them, or 0. Only its
+        // number, for each could have a megabyte of them.
+        let mut next: Vec<(u32, u32)> = vec![];
+        next.extend(get(&root, b"Pages").and_then(reference).map(|n| (n, 0)));
         if next.is_empty() {
-            next.extend(self.loose.drain(..).map(|n| (n, nothing.clone())));
+            next.extend(std::mem::take(&mut self.loose).into_iter().map(|n| (n, 0)));
         }
         let mut done = HashSet::new();
         let mut any = false;
         while let Some((number, given)) = next.pop() {
+            next.truncate(PLACES);
             // One shown on many pages is read once.
             if !done.insert(number) {
                 continue;
@@ -584,21 +612,19 @@ impl Doc<'_> {
                 continue;
             };
             let dict = &object.value[..];
-            let given = match get(dict, b"Resources") {
-                Some(own) => Rc::new(own.to_vec()),
-                None => given,
-            };
+            let own = get(dict, b"Resources");
+            let given = if own.is_some() { number } else { given };
             let kids = self.look(dict, b"Kids")?;
             if !kids.is_empty() {
                 let from = next.len();
-                let kids = items(&kids)
-                    .filter_map(reference)
-                    .map(|n| (n, given.clone()));
-                next.extend(kids.take(PLACES.saturating_sub(from)));
+                next.extend(items(&kids).filter_map(reference).map(|n| (n, given)));
                 next[from..].reverse();
                 continue;
             }
-            let content = if object.data.is_none() {
+            // What it shows, or a list of the parts of that. They are read one
+            // at a time, for each could be large and named many times.
+            let (mut part, mut list) = (None, vec![]);
+            if object.data.is_none() {
                 any = true;
                 // What was filled in or noted on the page.
                 let notes = self.look(dict, b"Annots")?;
@@ -616,43 +642,49 @@ impl Doc<'_> {
                     }
                     let looks = self.look(&note, b"AP")?;
                     let looks = get(&looks, b"N").and_then(reference);
-                    next.extend(looks.map(|n| (n, nothing.clone())));
+                    next.extend(looks.map(|n| (n, 0)));
                 }
-                let content = get(dict, b"Contents").unwrap_or_default();
-                match reference(content)
-                    .map(|n| soft(self.object(n)))
-                    .transpose()?
-                {
-                    Some(Some(one)) if one.data.is_some() => vec![one],
-                    Some(None) => vec![],
-                    list => {
-                        let list = list.flatten().map_or(content.to_vec(), |l| l.value);
-                        let mut all = vec![];
-                        for one in items(&list).filter_map(reference) {
-                            all.extend(soft(self.object(one))?);
-                        }
-                        all
-                    }
+                list = get(dict, b"Contents").unwrap_or_default().to_vec();
+                if let Some(content) = reference(&list) {
+                    part = soft(self.object(content))?;
+                    list = part.as_mut().map_or(vec![], |p| match p.data {
+                        Some(_) => vec![],
+                        None => std::mem::take(&mut p.value),
+                    });
                 }
-            } else if get(dict, b"Subtype") == Some(b"/Form") {
-                vec![object]
-            } else {
+            } else if get(dict, b"Subtype") != Some(b"/Form") {
                 continue;
+            }
+            let own = match own {
+                Some(own) => self.resolve(own)?,
+                None => {
+                    let from = soft(self.object(given))?.map_or(vec![], |o| o.value);
+                    self.look(&from, b"Resources")?
+                }
             };
-            let own = self.resolve(&given)?;
             let fonts = self.look(&own, b"Font")?;
             let objects = self.look(&own, b"XObject")?;
             let mut page = page::Page::new(&fonts, &objects);
-            for part in content {
-                if let Some(packed) = soft(self.packed(&part))? {
+            if object.data.is_some() {
+                part = Some(object);
+            }
+            let mut numbers = items(&list).filter_map(reference);
+            loop {
+                if let Some(part) = part
+                    && let Some(packed) = soft(self.packed(&part))?
+                {
                     let mut read = |piece: &[u8]| page.push(self, piece, out);
                     // What came before any damage counts.
                     soft(packed.unfold(source, inflate, &mut read))?;
                 }
                 page.push(self, b"\n", out)?;
+                let Some(number) = numbers.next() else {
+                    break;
+                };
+                part = soft(self.object(number))?;
             }
-            let shown = page.finish(out)?;
-            next.extend(shown.into_iter().map(|n| (n, given.clone())));
+            let shown = page.finish(self, out)?;
+            next.extend(shown.into_iter().map(|n| (n, given)));
         }
         Ok(any)
     }
@@ -665,7 +697,11 @@ fn words(value: &[u8]) -> String {
     if let Some(string) = token(value, &mut 0) {
         unescape(string, &mut bytes);
     }
-    match &bytes[..] {
+    letters(&bytes)
+}
+
+fn letters(bytes: &[u8]) -> String {
+    match bytes {
         [0xfe, 0xff, wide @ ..] => {
             let units = wide
                 .as_chunks::<2>()
@@ -679,17 +715,17 @@ fn words(value: &[u8]) -> String {
     }
 }
 
-// The number and place of each object in an unpacked stream of them.
-fn packed_in(data: &[u8]) -> impl Iterator<Item = (u32, usize)> {
-    let first = data.first_chunk().map_or(0, |n| u32::from_le_bytes(*n)) as usize + 4;
-    let list = &data[4.min(data.len())..first.min(data.len())];
+// The number and place of each object in an unpacked stream of them, the
+// first of which is at `first`.
+fn packed_in(data: &[u8], first: u32) -> impl Iterator<Item = Place> {
+    let list = &data[..data.len().min(first as usize)];
     let mut at = 0;
     std::iter::from_fn(move || {
         let mut next = || match token(list, &mut at) {
             Some(Token::Word(word)) => whole(word),
             _ => None,
         };
-        Some((next()?, first + next()? as usize))
+        Some((next()?, first.saturating_add(next()?)))
     })
 }
 
@@ -699,6 +735,11 @@ mod tests {
     use std::io::Write;
 
     fn read(name: &str, data: &[u8]) -> String {
+        read_after(0, name, data)
+    }
+
+    // With so much of the work a document may take done already.
+    fn read_after(spent: u64, name: &str, data: &[u8]) -> String {
         let path = std::env::temp_dir().join(format!("bit-pdf-{name}-{}", std::process::id()));
         std::fs::File::create(&path)
             .unwrap()
@@ -707,12 +748,8 @@ mod tests {
         let file = std::fs::File::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let mut all = vec![];
-        let source = Source {
-            file: &file,
-            len: data.len() as u64,
-            cancel: &|| false,
-            spent: Default::default(),
-        };
+        let source = Source::new(&file, data.len() as u64, &|| false);
+        source.spent.set(spent);
         let _ = text(&source, &mut Scratch::default(), &mut |piece| {
             all.extend_from_slice(piece);
             Ok(())
@@ -769,7 +806,7 @@ mod tests {
             b"<</A<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>/B 6 0 R/C 7 0 R>>"
                 .to_vec(),
             b"<</Subtype/Type1/FirstChar 97/Widths[500 500 500]/Encoding<</Differences[97/fi\
-              /eacute/uni0416 1/acute 2/dotlessi]>>>>"
+              /eacute/uni0416 1/acute 2/dotlessi/uniFE90/uniFEFB]>>>>"
                 .to_vec(),
             b"<</Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts[<</DW 500\
               /W[1[600 600]3 9 700]>>]>>"
@@ -814,6 +851,19 @@ mod tests {
             ("/A 10 Tf (caf\\264) Tj -6 0 Td", "caf´"),
             ("/A 10 Tf [(caf\\264) 600 (e)] TJ", "cafe\u{301}"),
             ("/C 10 Tf <000100020003> Tj <00100011> Tj", "ABCfi😀"),
+            // Said to be something else: a place to cut a word, and letters
+            // that are drawn as signs of their own.
+            (
+                "/A 10 Tf (docu) Tj /Span<</ActualText<FEFF00AD>>>BDC ( ) Tj EMC (ment) Tj",
+                "document",
+            ),
+            (
+                "/A 10 Tf (z) Tj /P<</MCID 1>>BDC /Span<</ActualText<FEFF00E9006C>>>BDC (abc) Tj \
+                 9 0 Td (d) Tj EMC (e) Tj EMC (s) Tj",
+                "zéles",
+            ),
+            // Shapes of Arabic letters are the letters.
+            ("/B 10 Tf (\\4\\3) Tj", "\u{628}\u{644}\u{627}"),
             // Right to left, and drawn from its end.
             ("/C 10 Tf <00200020> Tj /A 10 Tf (x) Tj", "\u{5d0}\u{5d0}x"),
             (
@@ -824,6 +874,23 @@ mod tests {
             let seen = shown(&format!("BT {content} ET"));
             assert_eq!(seen, format!("a (note)\n{text}"), "{content}");
         }
+    }
+
+    #[test]
+    fn letters_that_stand_for_many_are_given_up() {
+        let map = format!("beginbfchar <41> <{}>", "0061".repeat(250));
+        let show = format!("({}) Tj ", "A".repeat(30_000));
+        let font = "<</Font<</F<</Subtype/Type1/ToUnicode 5 0 R>>>>>>";
+        let (file, _) = objects([
+            (1, &b"<</Pages 2 0 R>>"[..]),
+            (2, format!("<</Contents 4 0 R/Resources{font}>>").as_bytes()),
+            (4, &stream("", format!("/F 1 Tf {}", show).as_bytes())),
+            (5, &stream("", map.as_bytes())),
+        ]);
+        let file = [&file[..], b"trailer<</Root 1 0 R>>"].concat();
+        assert_eq!(read("many", &file).len(), 30_000 * 250 + 1);
+        let len = read_after(64 << 20, "many", &file).len();
+        assert!((1 << 20..4 << 20).contains(&len), "{len}");
     }
 
     // The newer way: objects packed in a stream, and the list of them in

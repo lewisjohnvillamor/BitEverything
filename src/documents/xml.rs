@@ -72,7 +72,8 @@ pub struct Xml {
     // Whether text now is text of the document, or how many paragraphs are
     // open, one inside another.
     within: u32,
-    // This cell holds the number of a shared text, not a value.
+    // This cell holds the number of a shared text, not a value. In
+    // OpenDocument, tables are sheets.
     shared: bool,
     flow: Flow,
     line: Vec<u8>,
@@ -266,14 +267,14 @@ impl Xml {
 
     fn entity(&mut self, out: Out) -> Result<(), Stop> {
         // From U+00A0 on. HTML has more, seldom written this way.
-        const NAMES: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not \
+        const NAMES: &str = " nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not \
             shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo \
             frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil \
             Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc \
             Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute \
             acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc \
             iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc \
-            uuml yacute thorn yuml";
+            uuml yacute thorn yuml ";
         let name = std::str::from_utf8(&self.head).unwrap_or_default();
         let code = if let Some(number) = name.strip_prefix('#') {
             match number.strip_prefix(['x', 'X']) {
@@ -296,10 +297,11 @@ impl Xml {
                 "rdquo" => 0x201d,
                 "hellip" => 0x2026,
                 "euro" => 0x20ac,
-                _ => match NAMES.split_ascii_whitespace().position(|n| n == name) {
-                    Some(at) => 0xa0 + at as u32,
-                    None => 0xfffd,
-                },
+                _ => {
+                    let at = memchr::memmem::find(NAMES.as_bytes(), format!(" {name} ").as_bytes());
+                    let count = |at| NAMES[..at].bytes().filter(|b| *b == b' ').count() as u32;
+                    at.map_or(0xfffd, |at| 0xa0 + count(at))
+                }
             }
         };
         let letter = char::from_u32(code).unwrap_or('\u{fffd}');
@@ -341,7 +343,11 @@ impl Xml {
             // How a word is said, set above it, what was moved elsewhere, and
             // the same text box again for old programs.
             Kind::Office => matches!(name, b"rt" | b"rPh" | b"moveFrom" | b"Fallback"),
-            Kind::Open => matches!(name, b"ruby-text" | b"note-citation" | b"tracked-changes"),
+            // And what a layout of slides asks to be clicked.
+            Kind::Open => {
+                matches!(name, b"ruby-text" | b"note-citation" | b"tracked-changes")
+                    || name == b"frame" && attribute(head, b"layer") == Some(b"backgroundobjects")
+            }
             Kind::Html => matches!(name, b"rt" | b"rp" | b"script" | b"style" | b"title"),
         };
         if opening && skip {
@@ -386,6 +392,14 @@ impl Xml {
                 if closing || opening {
                     self.flow.aside(opening, hangs, out)?;
                 }
+            }
+            // The name of a sheet, which a table in a text has too.
+            (Kind::Open, b"spreadsheet") => self.shared = opening,
+            (Kind::Open, b"table") if !closing && self.shared => {
+                let within = std::mem::replace(&mut self.within, 1);
+                self.push(attribute(head, b"name").unwrap_or_default(), out)?;
+                (self.place, self.within) = (Place::Text, within);
+                self.flow.pause(out)?;
             }
             (Kind::Open, b"p" | b"h") if !alone => {
                 self.flow.pause(out)?;
@@ -569,6 +583,19 @@ mod tests {
             ),
             "Top\none two  gap end\nunder\n1234.5\n1,234.50\nslide\n"
         );
+        // Sheets have names that show, and tables in a text do not. What a
+        // layout says is on no slide.
+        assert_eq!(
+            text(
+                Kind::Open,
+                "<table:table table:name=\"No\"/><office:spreadsheet><table:table \
+                 table:name=\"Plan &amp; cost\"><text:p>x</text:p></table:table>\
+                 </office:spreadsheet><draw:frame draw:layer=\"backgroundobjects\"><text:p>Click\
+                 </text:p></draw:frame><draw:frame draw:layer=\"layout\"><text:p>y</text:p>\
+                 </draw:frame>"
+            ),
+            "Plan & cost\nx\ny\n"
+        );
     }
 
     #[test]
@@ -579,9 +606,9 @@ mod tests {
                 "<!DOCTYPE html PUBLIC \"-//W3C//DTD\" \"x\"><html><head><title>T</title><style>p > a \
                  {}</style><script>if (a<b && '</b>') x(\"it's\")</script></head><BODY><P>A \
                  line\n wrapped</P><!-- it's <p>hidden --><div>caf&eacute;&nbsp;1 < 2 &amp; AT&T; \
-                 <b>bo</b>ld</div><td>l</td><td>r<br/>s</td>"
+                 <b>bo</b>ld &yuml;&nbs;</div><td>l</td><td>r<br/>s</td>"
             ),
-            "A line wrapped\ncafé\u{a0}1 < 2 & AT\u{fffd} bold\nl\nr\ns\n"
+            "A line wrapped\ncafé\u{a0}1 < 2 & AT\u{fffd} bold \u{ff}\u{fffd}\nl\nr\ns\n"
         );
     }
 

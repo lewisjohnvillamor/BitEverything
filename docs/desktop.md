@@ -37,19 +37,19 @@ It finds text in:
 - Plain text of any kind, such as notes, code, CSV and logs, in UTF-8 or UTF-16.
 - PDF.
 - Word, Excel and PowerPoint, both today's files and those from 97 to 2003, OpenDocument, RTF and EPUB. Headers, notes, comments and text boxes count too. Pages, Numbers and Keynote files are read where they hold text plainly.
-- Saved mail: `.eml`, `.emlx`, `.msg` and `.mht`. In `.eml`, text attachments and the names of all attachments count, but not what is inside an attached document.
+- Saved mail: `.eml`, `.emlx`, `.msg` and `.mht`. In `.eml`, what the headers say, text attachments and the names of all attachments count, but not what is inside an attached document.
 - Web pages, both as they are written and as they show.
 
-A phrase is found wherever it reads as one: over a line break in a PDF, or with some of its letters in bold. Text of two cells, paragraphs or slides is never joined. Any other file is searched as the bytes it is.
+A phrase is found wherever it reads as one: over a line break in a PDF, or with some of its letters in bold. Text of two cells, paragraphs or slides is not joined. A PDF does not say where those end, so in one, cells and lines close together can read as one text. In Excel files, dates and percentages are found as the number behind them, such as 46095 for 2026-03-14 or 0.125 for 12.5%. Any other file is searched as the bytes it is.
 
 It does not find:
 
 - Words in scanned pages or photos. They are pictures, with no text in them.
-- Anything in a document that needs a password to open.
+- Anything in a document that needs a password to open, or that is made to take more work than any real one.
 - Files over 64 MiB, links, and on a Mac files that are only in the cloud.
 - Text more than 256 KiB into a picture, video or sound. Captions and titles are near the start. To have such files read whole, name their type, as in `ext:jpg`, or choose Images, Videos or Audio at the side.
 - Text in a zip or other archive, apart from what lies in it as it is, such as the names of its files.
-- Words in a few files that keep them in a way of their own: some PDF fonts without a table of letters, `.xlsb` sheets, and some RTF files and mail in Chinese, Japanese or Korean.
+- Words in a few files that keep them in a way of their own: some PDF fonts without a table of letters, letters set far apart in a PDF, `.xlsb` sheets, and some RTF files and mail in Chinese, Japanese or Korean.
 
 Matches show while the search goes on. A document costs more work than a plain file, so documents are read beside the others and hold none of them up. When a search is done and you add to it, or a file changes somewhere, files that did not change since are not read again.
 

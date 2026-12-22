@@ -542,7 +542,7 @@ fn book(disk: &Disk, file: &File, text: &mut Text) -> Result<(), Stop> {
         let string = match kind {
             // Locked with a password.
             0x2f => return Err(Stop::Unreadable),
-            0x809 if len >= 2 => {
+            0x809 if data.len() >= 2 => {
                 old = short(data, 0) < 0x600;
                 continue;
             }
@@ -843,6 +843,17 @@ mod tests {
         );
         // Some other program's, as it is.
         assert!(text(&[("Other", b"text of it")]).contains("text of it"));
+    }
+
+    // Every record ends where the file does, whatever length it claims.
+    #[test]
+    fn records_cut_off_are_passed_over() {
+        for kind in 0..=0x1200_u16 {
+            for left in 0..3 {
+                let record = [&kind.to_le_bytes()[..], &[14, 0], &[9; 2][..left]].concat();
+                text(&[("Workbook", &record)]);
+            }
+        }
     }
 
     #[test]

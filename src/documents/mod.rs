@@ -16,6 +16,7 @@ use std::{
     cell::Cell,
     fs::File,
     io::{ErrorKind, Read, Seek, SeekFrom},
+    time::{Duration, Instant},
 };
 
 /// Why reading ends before the end of a document.
@@ -25,6 +26,9 @@ pub enum Stop {
     Enough,
     /// Damaged, locked with a password, or too much to be a real document.
     Unreadable,
+    /// More work than any real document takes. Unlike damage in one part,
+    /// this ends all of it. Outside of here it is `Unreadable`.
+    Spent,
 }
 
 /// Takes the text of a document as it is read: UTF-8, cut anywhere, even
@@ -104,19 +108,18 @@ pub fn text(
     cancel: &dyn Fn() -> bool,
     out: Out,
 ) -> Result<(), Stop> {
-    let source = Source {
-        file,
-        len,
-        cancel,
-        spent: Cell::new(0),
-    };
-    match format {
+    let source = Source::new(file, len, cancel);
+    let result = match format {
         Format::Zip => zip::text(&source, scratch, out),
         Format::Pdf => pdf::text(&source, scratch, out),
         Format::Rtf => rtf::text(&source, out),
         Format::Ole => ole::text(&source, scratch, out),
         Format::Mail => mail::text(&source, out),
         Format::Html => xml::html(&source, out),
+    };
+    match result {
+        Err(Stop::Spent) => Err(Stop::Unreadable),
+        other => other,
     }
 }
 
@@ -135,27 +138,58 @@ pub struct Source<'a> {
     len: u64,
     cancel: &'a dyn Fn() -> bool,
     spent: Cell<u64>,
+    begun: Instant,
+    // How long the disk took of that.
+    waited: Cell<Duration>,
 }
 
-impl Source<'_> {
-    /// Read at `at` until `into` is full or the file ends.
-    fn read(&self, at: u64, into: &mut [u8]) -> Result<usize, Stop> {
-        if (self.cancel)() {
-            return Err(Stop::Enough);
+// Longest work on one document, for one made to be slow in a way that
+// `spend` does not see. The largest real ones take a few seconds.
+const LONGEST: Duration = Duration::from_secs(10);
+
+impl<'a> Source<'a> {
+    fn new(file: &'a File, len: u64, cancel: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            file,
+            len,
+            cancel,
+            spent: Cell::new(0),
+            begun: Instant::now(),
+            waited: Cell::default(),
         }
-        read_at(self.file, at, into).map_err(|_| Stop::Unreadable)
     }
 
-    /// Count `n` bytes taken out of compressed data. A small file made to
-    /// unfold into a huge one is given up long before its end: real documents
-    /// rarely grow twentyfold, and one of 64 MiB is still done in seconds.
+    /// Read at `at` until `into` is full or the file ends.
+    fn read(&self, at: u64, into: &mut [u8]) -> Result<usize, Stop> {
+        // What is read is work too, even where nothing comes of it.
+        self.spend(256 + into.len() / 16)?;
+        let begun = Instant::now();
+        let n = read_at(self.file, at, into).map_err(|_| Stop::Unreadable);
+        self.waited.set(self.waited.get() + begun.elapsed());
+        n
+    }
+
+    /// The same for compressed data, which counts in full: it may unfold to
+    /// nothing.
+    fn read_packed(&self, at: u64, into: &mut [u8]) -> Result<usize, Stop> {
+        let n = self.read(at, into)?;
+        self.spend(n)?;
+        Ok(n)
+    }
+
+    /// Count `n` bytes taken out of compressed data, or as much other work. A
+    /// small file made to unfold into a huge one is given up long before its
+    /// end: real documents rarely grow twentyfold, and one of 64 MiB is still
+    /// done in seconds.
     fn spend(&self, n: usize) -> Result<(), Stop> {
         if (self.cancel)() {
             return Err(Stop::Enough);
         }
         self.spent.set(self.spent.get() + n as u64);
-        if self.spent.get() > ((64 << 20) + self.len * 64).min(1 << 30) {
-            return Err(Stop::Unreadable);
+        if self.spent.get() > ((64 << 20) + self.len * 64).min(1 << 30)
+            || self.begun.elapsed().saturating_sub(self.waited.get()) > LONGEST
+        {
+            return Err(Stop::Spent);
         }
         Ok(())
     }
@@ -193,6 +227,27 @@ fn read_at(mut file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_without_end_is_given_up() {
+        let path = std::env::temp_dir().join(format!("bit-work-{}", std::process::id()));
+        std::fs::write(&path, [0; 100]).unwrap();
+        let file = File::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // Reading counts, whatever comes of it.
+        let mut source = Source::new(&file, 100, &|| false);
+        let read = |source: &Source| source.read_packed(0, &mut [0; 100]);
+        let times = (0..1 << 20).take_while(|_| read(&source).is_ok()).count();
+        assert!((180_000..190_000).contains(&times), "{times}");
+        assert_eq!(read(&source), Err(Stop::Spent));
+        // And so does time, but not that spent waiting for the disk.
+        source.spent.set(0);
+        source.waited.set(Duration::ZERO);
+        source.begun = Instant::now().checked_sub(LONGEST).unwrap();
+        assert_eq!(source.spend(0), Err(Stop::Spent));
+        source.waited.set(LONGEST);
+        assert_eq!(source.spend(0), Ok(()));
+    }
 
     /// How reading `data` ends, and the text in it.
     pub fn read(format: Format, data: &[u8]) -> (Result<(), Stop>, String) {

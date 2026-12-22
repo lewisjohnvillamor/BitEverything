@@ -46,7 +46,7 @@ impl Inflate {
         (self.at, self.end, self.bits, self.count) = (0, 0, 0, 0);
         (self.made_up, self.len, self.sent, self.given) = (0, 0, 0, 0);
         let result = self.blocks(fill, out);
-        if result != Err(Stop::Enough) {
+        if matches!(result, Ok(()) | DAMAGED) {
             out(&self.window[self.sent..self.len])?;
         }
         result
@@ -67,19 +67,24 @@ impl Inflate {
         // Tables cost time that no output pays for: a file of nothing but
         // tables is not a document.
         let mut tables = 0;
+        // The usual codes are still set from the block before.
+        let mut usual = false;
         loop {
             let last = self.take(1, fill)? == 1;
             match self.take(2, fill)? {
                 0 => self.stored(fill, out)?,
                 1 => {
-                    let mut lengths = [8; 288];
-                    lengths[144..256].fill(9);
-                    lengths[256..280].fill(7);
-                    self.letters.set(&lengths)?;
-                    self.distances.set(&[5; 30])?;
+                    if !std::mem::replace(&mut usual, true) {
+                        let mut lengths = [8; 288];
+                        lengths[144..256].fill(9);
+                        lengths[256..280].fill(7);
+                        self.letters.set(&lengths)?;
+                        self.distances.set(&[5; 30])?;
+                    }
                     self.codes(fill, out)?;
                 }
                 2 => {
+                    usual = false;
                     tables += 1;
                     if tables > 500 + (self.given + self.len) / 128 {
                         return DAMAGED;

@@ -31,8 +31,9 @@ Usage: bite [options] <words>...
 Every word must appear in the name, in any case. Filters work as in the
 app: ext:pdf  size:1mb..5mb  date:2026-01  path:projects  file:  folder:
 regex:^img_\\d+  content:text (reads inside text, PDF, Office and mail files,
-slower)  -word or !word to leave out. a|b finds either, <a b>|c groups, and inv* is a whole name. Put a
-query with | < > ( ) * ? or ! in single quotes, so the shell leaves it alone.
+slower)  -word or !word to leave out. a|b finds either, <a b>|c groups, and
+inv* is a whole name. Put a query with | < > ( ) * ? or ! in single quotes, so
+the shell leaves it alone.
 
 Options:
   -n, --limit N     show at most N results (default 50, 0 to count only)

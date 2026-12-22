@@ -124,7 +124,6 @@ fn read_header(
     let value = header[colon + 1..].trim_ascii();
     let mut line = vec![];
     let shown = match &header[..colon].to_ascii_lowercase()[..] {
-        b"subject" | b"from" | b"to" | b"cc" | b"bcc" | b"reply-to" | b"date" => value,
         b"content-type" => {
             let kind = value.split(|&b| b == b';').next().unwrap_or_default();
             part.kind = kind.trim_ascii().to_ascii_lowercase();
@@ -161,7 +160,8 @@ fn read_header(
             }
             setting(value, b"filename").unwrap_or_default()
         }
-        _ => return Ok(()),
+        // Of the others, what they say.
+        _ => value,
     };
     words(shown, &mut line);
     line.push(b'\n');
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn mail_is_read_as_it_is_shown() {
         let mail = "From: =?iso-8859-1?Q?J=FCrgen_K?= <j@example.com>\n\
-             Message-ID: <hidden>\n\
+             Message-ID: <id-5>\n\
              Subject: =?utf-8?B?0J/RgNC4?=\n =?UTF-8?q?=D0=B2=D0=B5=D1=82?= to =? all\n\
              Content-Type: multipart/mixed;\n\tboundary=\"a b\"\n\npassed\n--a b\n\
              Content-Type: multipart/alternative; boundary=inner\n\n--inner\n\
@@ -379,7 +379,7 @@ mod tests {
              Content-Type: message/rfc822\n\nSubject: inside\n\n--not a mark\n--a b--\nhidden\n";
         assert_eq!(
             text(mail),
-            "J\u{fc}rgen K <j@example.com>\n\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} to =? all\n\
+            "J\u{fc}rgen K <j@example.com>\n<id-5>\n\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} to =? all\n\
              caf\u{e9} and a long line that goes on here = 5\nR&D budget\nh\u{f6}lz.png\n\
              inside\n--not a mark\n\n"
         );

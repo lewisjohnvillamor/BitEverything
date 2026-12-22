@@ -8,7 +8,7 @@ const BLOCK: usize = 1 << 16;
 
 /// The member of the archive from `at` to `end`.
 pub fn text(source: &Source, mut at: u64, end: u64, out: Out) -> Result<(), Stop> {
-    let read = |at, into: &mut [u8]| source.read(at, into);
+    let read = |at, into: &mut [u8]| source.read_packed(at, into);
     let mut window = Window::new(1 << 14, &read);
     let mut block = Vec::with_capacity(BLOCK);
     while at < end {

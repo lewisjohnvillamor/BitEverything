@@ -37,9 +37,16 @@ impl Packed {
     pub fn unfold(mut self, source: &Source, inflate: &mut Inflate, out: Out) -> Result<(), Stop> {
         let (mut group, mut n, mut done) = (0_u32, 0, false);
         let (cipher, at, end) = (&mut self.cipher, &mut self.at, self.end);
+        let start = *at;
         let mut raw = |into: &mut [u8]| {
-            let most = into.len().min((end - *at).try_into().unwrap_or(usize::MAX));
-            let read = source.read(*at, &mut into[..most])?;
+            let left = end.saturating_sub(*at).try_into().unwrap_or(usize::MAX);
+            let most = left.min(into.len());
+            let into = &mut into[..most];
+            // Most streams end long before their first piece does.
+            let read = match *at == start {
+                true => source.read(*at, into)?,
+                false => source.read_packed(*at, into)?,
+            };
             *at += read as u64;
             Ok(cipher.apply(&mut into[..read]))
         };
@@ -115,7 +122,7 @@ impl Packed {
                 None => out(piece),
             }
         };
-        match self.method {
+        let result = match self.method {
             Method::Stored => inflate.copy(&mut fill, &mut read),
             Method::Lzw(early) => lzw(&mut fill, early, &mut read),
             Method::Flate => {
@@ -134,8 +141,25 @@ impl Packed {
                 };
                 inflate.run(&mut fill, &mut read)
             }
+        };
+        // What came before any damage counts.
+        if matches!(result, Ok(()) | Err(Stop::Unreadable)) {
+            out(&row.done)?;
         }
+        result
     }
+}
+
+// Rows and codes can stand for a byte each, and whoever reads them starts
+// anew with every piece. So they are given out when this much is there.
+const PIECE: usize = 1 << 14;
+
+fn give(done: &mut Vec<u8>, out: Out) -> Result<(), Stop> {
+    if done.len() >= PIECE {
+        out(done)?;
+        done.clear();
+    }
+    Ok(())
 }
 
 // Puts back together rows written as how they differ from the one before,
@@ -145,6 +169,7 @@ struct Row {
     // How this row was written, and the row.
     now: Vec<u8>,
     before: Vec<u8>,
+    done: Vec<u8>,
 }
 
 impl Row {
@@ -180,7 +205,8 @@ impl Row {
                     _ => 0,
                 });
             }
-            out(&now[1..])?;
+            self.done.extend_from_slice(&now[1..]);
+            give(&mut self.done, out)?;
             std::mem::swap(&mut self.now, &mut self.before);
             self.now.clear();
         }
@@ -191,6 +217,15 @@ impl Row {
 // The way of packing before Flate. Each code stands for that of an earlier
 // one and a byte more.
 fn lzw(fill: Fill, early: bool, out: Out) -> Result<(), Stop> {
+    let mut done = vec![];
+    let result = codes(fill, early, &mut done, out);
+    if matches!(result, Ok(()) | Err(Stop::Unreadable)) {
+        out(&done)?;
+    }
+    result
+}
+
+fn codes(fill: Fill, early: bool, done: &mut Vec<u8>, out: Out) -> Result<(), Stop> {
     const CLEAR: usize = 256;
     const END: usize = 257;
     const MOST: usize = 4096;
@@ -250,7 +285,8 @@ fn lzw(fill: Fill, early: bool, out: Out) -> Result<(), Stop> {
                 next += 1;
             }
             before = Some(code);
-            out(&whole[from..])?;
+            done.extend_from_slice(&whole[from..]);
+            give(done, out)?;
         }
     }
 }
@@ -258,6 +294,31 @@ fn lzw(fill: Fill, early: bool, out: Out) -> Result<(), Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // As a file that grows while it is read can have them.
+    #[test]
+    fn data_after_the_end_is_none() {
+        let path = std::env::temp_dir().join(format!("bit-grown-{}", std::process::id()));
+        std::fs::write(&path, "longer than it was").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let packed = Packed {
+            at: 10,
+            end: 5,
+            cipher: Cipher::None,
+            ascii: Ascii::No,
+            method: Method::Stored,
+            rows: None,
+        };
+        let source = Source::new(&file, 5, &|| false);
+        let mut n = 0;
+        let mut out = |piece: &[u8]| {
+            n += piece.len();
+            Ok(())
+        };
+        let end = packed.unfold(&source, &mut Inflate::default(), &mut out);
+        assert_eq!((end, n), (Ok(()), 0));
+    }
 
     #[test]
     fn rows_and_codes_come_out_as_they_went_in() {
@@ -284,12 +345,22 @@ mod tests {
             let (mut row, mut all) = (Row::default(), vec![]);
             for piece in rows.chunks(cut) {
                 let mut out = |piece: &[u8]| {
-                    all.push(piece.to_vec());
+                    all.extend_from_slice(piece);
                     Ok(())
                 };
                 row.push(piece, 3, 1, &mut out).unwrap();
             }
-            assert_eq!(all, [b"abc", b"abc", b"acc", b"1KX", b"2KY"]);
+            all.extend(row.done);
+            assert_eq!(all, b"abcabcacc1KX2KY");
         }
+        // Rows of one byte are not given out one by one.
+        let mut pieces = 0;
+        let mut out = |_: &[u8]| {
+            pieces += 1;
+            Ok(())
+        };
+        let mut row = Row::default();
+        row.push(&[0; 1 << 20], 1, 1, &mut out).unwrap();
+        assert_eq!(pieces, 32);
     }
 }

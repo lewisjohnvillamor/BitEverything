@@ -4,6 +4,7 @@ use memchr::memmem::Finder;
 use std::{
     fs::File,
     io::{Read, Seek},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
 };
 
@@ -37,7 +38,7 @@ pub struct Needle {
     // The same as it is looked for in a document, if that is not the same.
     tidy: Option<Box<Needle>>,
     // Its longest word of plain letters and digits, if that is not all of
-    // it. A web page that has or shows the text has that word as it is.
+    // it. Few web pages have it.
     word: Option<Box<Needle>>,
     // Its longest run of plain text, where it has other letters too. A file
     // has that run as it is, which is much quicker to look for.
@@ -57,8 +58,8 @@ impl Needle {
     }
 
     /// Whether every file that holds this one holds `other`, known for sure.
-    /// Not for a phrase that grew: only a phrase is looked for in what a web
-    /// page shows, too.
+    /// Not for a phrase that grew: in a web page only its longest word says
+    /// whether to look closer.
     pub fn narrows(&self, other: &Needle) -> bool {
         let (now, was) = (self.plain.needle(), other.plain.needle());
         now == was
@@ -207,17 +208,76 @@ impl<'a> Reader<'a> {
             }
             _ => CONTENT_LIMIT,
         };
+        if html {
+            // In a web page a phrase may be spread over lines, a word be cut
+            // by a tag, and é written as &eacute;. All that takes a longer
+            // look, but only where the longest word is, or could be.
+            let word = needle.word.as_deref().unwrap_or(needle);
+            let there = self.has(&file, len, most, word, cancel);
+            if there && needle.word.is_none() {
+                return true;
+            }
+            if file.rewind().is_err() {
+                return false;
+            }
+            return if there {
+                self.has(&file, len, most, needle, cancel)
+                    || self.reads(Format::Html, &file, len, needle, cancel)
+            } else {
+                self.cut(&file, word.plain.needle(), cancel)
+                    && self.reads(Format::Html, &file, len, needle, cancel)
+            };
+        }
         // What has to be there first, as few files have it.
-        let part = if html { &needle.word } else { &needle.run };
-        if let Some(part) = part
+        if let Some(part) = &needle.run
             && !(self.has(&file, len, most, part, cancel) && file.rewind().is_ok())
         {
             return false;
         }
-        // In a web page a phrase may be spread over lines, and é written as
-        // &eacute;.
         self.has(&file, len, most, needle, cancel)
-            || html && needle.word.is_some() && self.reads(Format::Html, &file, len, needle, cancel)
+    }
+
+    // Whether a web page may show `word`, in small letters, with tags or signs
+    // such as &shy; inside it: the first part of it stands before one of them
+    // and the next letter behind.
+    fn cut(&mut self, file: &File, word: &[u8], cancel: &dyn Fn() -> bool) -> bool {
+        let mut file = file.take(CONTENT_LIMIT);
+        let goes_on = |mut rest: &[u8], next: u8| {
+            loop {
+                let end = match rest {
+                    // Cut off here, a comment, or a letter by its number.
+                    [] | [b'<', b'!', ..] | [b'&', b'#', ..] => return true,
+                    [b'<', ..] => b'>',
+                    [b'&', ..] => b';',
+                    [letter, ..] => return letter.eq_ignore_ascii_case(&next),
+                };
+                rest = memchr::memchr(end, rest).map_or(&[], |at| &rest[at + 1..]);
+            }
+        };
+        let mut held = 0;
+        while !cancel() {
+            let Ok(n) = file.read(&mut self.buffer[held..]) else {
+                self.unsure = true;
+                return false;
+            };
+            if n == 0 {
+                return false;
+            }
+            let data = &self.buffer[..held + n];
+            let mut marks = memchr::memchr2_iter(b'<', b'&', data);
+            if marks.any(|at| {
+                (1..word.len().min(at + 1)).any(|n| {
+                    data[at - n..at].eq_ignore_ascii_case(&word[..n])
+                        && goes_on(&data[at..], word[n])
+                })
+            }) {
+                return true;
+            }
+            let from = data.len() - data.len().min(word.len()).min(PIECE / 2);
+            held = data.len() - from;
+            self.buffer.copy_within(from..from + held, 0);
+        }
+        false
     }
 
     // Whether the first `most` bytes of a file, `len` long, hold `needle`.
@@ -264,9 +324,15 @@ impl<'a> Reader<'a> {
         let needle = needle.tidy.as_deref().unwrap_or(needle);
         let mut search = Search::new(needle, &mut self.buffer);
         // Text before the damage in a damaged file counts too.
-        let end = documents::text(format, file, len, &mut self.scratch, cancel, &mut |text| {
-            search.push(text)
-        });
+        let scratch = &mut self.scratch;
+        let read = || {
+            documents::text(format, file, len, scratch, cancel, &mut |text| {
+                search.push(text)
+            })
+        };
+        // A document can be anything. Should one ever trip up the reader, it
+        // is a file that could not be read, and the search goes on.
+        let end = catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Stop::Unreadable));
         let found = search.finish();
         self.unsure |= !found && end == Err(Stop::Unreadable);
         found
@@ -633,6 +699,19 @@ mod tests {
         assert_eq!(run("Cafe\u{301} Kilo Ma\u{df}").unwrap(), b"lo ma");
         assert_eq!(run("\u{e9}t\u{e9}"), None);
         assert_eq!(run("budget"), None);
+    }
+
+    // The next file is read as if nothing had been.
+    #[test]
+    fn a_document_that_trips_the_reader_is_only_not_read() {
+        let path = std::env::temp_dir().join(format!("bit-trip-{}.rtf", std::process::id()));
+        std::fs::write(&path, "{\\rtf1 a needle}").unwrap();
+        let needle = Needle::new("needle");
+        let mut reader = Reader::new(None);
+        assert!(!reader.holds(&path, &needle, &|| panic!("made to")));
+        assert!(std::mem::take(&mut reader.unsure));
+        assert!(reader.holds(&path, &needle, &|| false) && !reader.unsure);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

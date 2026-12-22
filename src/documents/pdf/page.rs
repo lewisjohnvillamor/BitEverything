@@ -3,7 +3,8 @@
 use super::{
     super::{Out, Stop},
     Doc,
-    font::{Font, leftward},
+    font::{Font, as_drawn, leftward, unshaped},
+    letters,
     syntax::{Token, Tokens, get, number, reference, token, unescape, value},
 };
 use std::{collections::HashSet, rc::Rc};
@@ -51,6 +52,8 @@ enum Given {
 const MOST: usize = 1 << 13;
 // Of q within q.
 const DEEPEST: usize = 64;
+// Of a name, as PDF has it.
+const NAME: usize = 127;
 
 pub struct Page<'a> {
     fonts: &'a [u8],
@@ -69,6 +72,10 @@ pub struct Page<'a> {
     at: Turn,
     start: Turn,
     pen: Pen,
+    // Marks open, one inside another, and the one that says what the letters
+    // in it stand for, with that text until the first of them is shown.
+    marks: u32,
+    meant: Option<(u32, Option<String>)>,
 }
 
 impl<'a> Page<'a> {
@@ -96,6 +103,8 @@ impl<'a> Page<'a> {
             at: SAME,
             start: SAME,
             pen: Pen::default(),
+            marks: 0,
+            meant: None,
         }
     }
 
@@ -108,9 +117,9 @@ impl<'a> Page<'a> {
     }
 
     /// At the end.
-    pub fn finish(mut self, out: Out) -> Result<Vec<u32>, Stop> {
+    pub fn finish(mut self, doc: &Doc, out: Out) -> Result<Vec<u32>, Stop> {
         self.pen.rest();
-        out(self.pen.text.as_bytes())?;
+        self.pen.flush(doc, out)?;
         Ok(self.shown)
     }
 
@@ -120,13 +129,11 @@ impl<'a> Page<'a> {
             Token::Name(name) => self.texts.extend_from_slice(name),
             Token::Text(_) | Token::Hex(_) => unescape(token, &mut self.texts),
             Token::Word(word) if !matches!(word[0], b'+'..=b'9') => {
-                self.operate(doc, word)?;
+                self.operate(doc, word, out)?;
                 self.given.clear();
                 self.texts.clear();
                 if self.pen.text.len() > 1 << 12 {
-                    self.pen.straighten();
-                    out(self.pen.text.as_bytes())?;
-                    self.pen.text.clear();
+                    self.pen.flush(doc, out)?;
                 }
                 return Ok(());
             }
@@ -160,12 +167,14 @@ impl<'a> Page<'a> {
 
     fn name(&self) -> &[u8] {
         match self.given.first() {
-            Some(Given::Text(from, to)) => &self.texts[*from as usize..*to as usize],
+            Some(Given::Text(from, to)) if (to - from) as usize <= NAME => {
+                &self.texts[*from as usize..*to as usize]
+            }
             _ => b"",
         }
     }
 
-    fn operate(&mut self, doc: &mut Doc, operator: &[u8]) -> Result<(), Stop> {
+    fn operate(&mut self, doc: &mut Doc, operator: &[u8], out: Out) -> Result<(), Stop> {
         let (first, second) = (self.number(0), self.number(1));
         let state = &mut self.state;
         match operator {
@@ -196,16 +205,36 @@ impl<'a> Page<'a> {
                 self.at = self.start;
             }
             b"T*" => self.go(0.0, -self.state.line),
-            b"Tj" | b"TJ" => self.show(),
+            b"Tj" | b"TJ" => self.show(doc, out)?,
             b"'" => {
                 self.go(0.0, -self.state.line);
-                self.show();
+                self.show(doc, out)?;
             }
             b"\"" => {
                 (state.word, state.letter) = (first, second);
                 self.given.drain(..self.given.len().min(2));
                 self.go(0.0, -self.state.line);
-                self.show();
+                self.show(doc, out)?;
+            }
+            b"BMC" | b"BDC" => {
+                self.marks = self.marks.saturating_add(1);
+                // A word may be drawn with letters that make no sense alone,
+                // and says so here.
+                let text = |given: &Given| match given {
+                    Given::Text(from, to) => &self.texts[*from as usize..*to as usize],
+                    Given::Number(_) => b"",
+                };
+                let mut given = self.given.iter().map(text);
+                if self.meant.is_none() && given.any(|name| name == b"ActualText") {
+                    let text = letters(given.next().unwrap_or_default());
+                    self.meant = Some((self.marks, Some(text)));
+                }
+            }
+            b"EMC" => {
+                if self.meant.as_ref().is_some_and(|m| m.0 >= self.marks) {
+                    self.meant = None;
+                }
+                self.marks = self.marks.saturating_sub(1);
             }
             b"Do" => {
                 let name = self.name();
@@ -243,7 +272,7 @@ impl<'a> Page<'a> {
         Ok(font)
     }
 
-    fn show(&mut self) {
+    fn show(&mut self, doc: &Doc, out: Out) -> Result<(), Stop> {
         let State {
             turn,
             font,
@@ -280,13 +309,26 @@ impl<'a> Page<'a> {
                 whole[4] + rise * whole[2] + gone * whole[0],
                 whole[5] + rise * whole[3] + gone * whole[1],
             );
+            let gap = self.pen.gap;
             self.pen.go(place, way, high);
+            // Between letters whose text is given there is nothing more.
+            if matches!(self.meant, Some((_, None))) {
+                self.pen.gap = gap;
+            }
             let from = self.pen.along;
             let begun = gone;
             for code in text.chunks(1 + usize::from(font.wide)) {
                 let code = code.iter().fold(0, |code, b| code << 8 | u32::from(*b));
                 self.pen.letter = from + (gone - begun) * step;
-                let mut width = font.letter(code, |c| self.pen.put(c)) * font.scale;
+                let mut width = match &mut self.meant {
+                    None => font.letter(code, |c| self.pen.put(c)),
+                    Some((_, text)) => {
+                        if let Some(text) = text.take() {
+                            as_drawn(&text, |c| self.pen.put(c));
+                        }
+                        font.letter(code, |_| {})
+                    }
+                } * font.scale;
                 if font.down {
                     width = 1.0;
                 }
@@ -300,6 +342,10 @@ impl<'a> Page<'a> {
                 if let Some((_, end @ f32::MAX)) = &mut self.pen.held {
                     *end = self.pen.along;
                 }
+                // One code can stand for many letters.
+                if self.pen.text.len() > 1 << 16 {
+                    self.pen.flush(doc, out)?;
+                }
             }
             self.pen.last = Some((
                 whole[4] + rise * whole[2] + gone * whole[0],
@@ -310,6 +356,7 @@ impl<'a> Page<'a> {
             true => moved(0.0, -gone, &self.at),
             false => moved(gone, 0.0, &self.at),
         };
+        Ok(())
     }
 }
 
@@ -411,6 +458,13 @@ impl Pen {
         if letter.is_control() {
             return;
         }
+        if let Some((letter, joined)) = unshaped(letter) {
+            self.put(letter);
+            if joined {
+                self.put('\u{644}');
+            }
+            return;
+        }
         let gap = std::mem::replace(&mut self.gap, Gap::None);
         if let Some((held, end)) = self.held.take() {
             let accent = accent(held);
@@ -436,8 +490,11 @@ impl Pen {
                 self.before = letter;
                 return;
             }
-            self.text.push(held);
-            self.before = held;
+            // Inside a line, it only says where the word could be cut.
+            if held != '\u{ad}' || gap > Gap::None {
+                self.text.push(held);
+                self.before = held;
+            }
             if cut {
                 self.text.push(letter);
                 self.before = letter;
@@ -476,6 +533,14 @@ impl Pen {
             let straight: String = self.text[from..to].chars().rev().collect();
             self.text.replace_range(from..to, &straight);
         }
+    }
+
+    fn flush(&mut self, doc: &Doc, out: Out) -> Result<(), Stop> {
+        self.straighten();
+        doc.source.spend(self.text.len())?;
+        out(self.text.as_bytes())?;
+        self.text.clear();
+        Ok(())
     }
 
     // Nothing follows.

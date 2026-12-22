@@ -807,3 +807,43 @@ fn files_that_did_not_change_are_not_read_again() {
     same();
     let _ = fs::remove_dir_all(&r);
 }
+
+// A word in a web page is what it looks like, whatever is written inside it.
+#[test]
+fn words_cut_by_tags_are_found_in_web_pages() {
+    let r = root("cutword");
+    let far = "<p>filler text</p>\n".repeat(20_000);
+    let pages = [
+        ("tag.html", "<p><B>IM</B>portant budget".to_owned()),
+        ("shy.html", "an im&shy;port&shy;ant thing".into()),
+        ("wbr.html", "impor<wbr>tant".into()),
+        ("deep.html", "imp<b><i></i></b><!-- > -->ortant".into()),
+        ("far.html", format!("{far}<i>impor</i>tant{far}")),
+        ("apart.html", "<td>im</td><td>portant</td>".into()),
+        ("space.html", "im</b> portant".into()),
+        ("other.html", format!("{far}<b>im</b>port budget")),
+        ("plain.txt", "<b>im</b>portant".into()),
+    ];
+    let names: Vec<_> = pages.iter().map(|p| p.0).collect();
+    for (name, text) in &pages {
+        fs::write(r.join(name), text).unwrap();
+    }
+    let d = snap(&r, &names);
+    let want = ["deep.html", "far.html", "shy.html", "tag.html", "wbr.html"];
+    assert_eq!(found(&d, "content:important"), want);
+    assert_eq!(found(&d, "content:\"important budget\""), ["tag.html"]);
+    assert_eq!(
+        found(&d, "content:\"<B>IM\""),
+        ["other.html", "plain.txt", "tag.html"]
+    );
+    // Wherever the ends of what is read at once fall.
+    for at in 65_520..65_540 {
+        fs::write(
+            r.join("far.html"),
+            format!("{}im<b>portant", " ".repeat(at)),
+        )
+        .unwrap();
+        assert_eq!(found(&d, "content:important"), want, "{at}");
+    }
+    let _ = fs::remove_dir_all(&r);
+}

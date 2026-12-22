@@ -174,13 +174,8 @@ impl Font {
         if letter & MANY != 0 {
             let at = (letter ^ MANY) as usize;
             let text = &self.texts[at + 1..][..self.texts[at].into()];
-            let text = std::str::from_utf8(text).unwrap_or_default().chars();
-            // The letters are given as they stand, from left to right.
-            if text.clone().next().is_some_and(leftward) {
-                text.rev().for_each(out);
-            } else {
-                text.for_each(out);
-            }
+            let text = std::str::from_utf8(text).unwrap_or_default();
+            as_drawn(text, out);
         } else if letter != 0
             && let Some(letter) = char::from_u32(letter)
         {
@@ -263,6 +258,54 @@ impl Font {
 /// Whether `letter` is of a script written from right to left.
 pub fn leftward(letter: char) -> bool {
     matches!(letter, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}')
+}
+
+/// Give the letters of `text` to `out` as they stand on the page, from left to
+/// right.
+pub fn as_drawn(text: &str, out: impl FnMut(char)) {
+    if text.chars().next().is_some_and(leftward) {
+        text.chars().rev().for_each(out);
+    } else {
+        text.chars().for_each(out);
+    }
+}
+
+/// The letter whose shape at the start, in the middle or at the end of a word
+/// `shape` is, and whether it is joined to a lam before it. Some fonts for
+/// Arabic know only shapes, and nobody types those.
+pub fn unshaped(shape: char) -> Option<(char, bool)> {
+    // Letters in the order of their shapes, with how many each has.
+    #[rustfmt::skip]
+    const MORE: [(u16, u8); 30] = [
+        (0x671, 2), (0x67b, 4), (0x67e, 4), (0x680, 4), (0x67a, 4), (0x67f, 4), (0x679, 4),
+        (0x6a4, 4), (0x6a6, 4), (0x684, 4), (0x683, 4), (0x686, 4), (0x687, 4), (0x68d, 2),
+        (0x68c, 2), (0x68e, 2), (0x688, 2), (0x698, 2), (0x691, 2), (0x6a9, 4), (0x6af, 4),
+        (0x6b3, 4), (0x6b1, 4), (0x6ba, 2), (0x6bb, 4), (0x6c0, 2), (0x6c1, 4),
+        (0x6be, 4), (0x6d2, 2), (0x6d3, 2),
+    ];
+    #[rustfmt::skip]
+    const USUAL: [(u16, u8); 40] = [
+        (0x621, 1), (0x622, 2), (0x623, 2), (0x624, 2), (0x625, 2), (0x626, 4), (0x627, 2),
+        (0x628, 4), (0x629, 2), (0x62a, 4), (0x62b, 4), (0x62c, 4), (0x62d, 4), (0x62e, 4),
+        (0x62f, 2), (0x630, 2), (0x631, 2), (0x632, 2), (0x633, 4), (0x634, 4), (0x635, 4),
+        (0x636, 4), (0x637, 4), (0x638, 4), (0x639, 4), (0x63a, 4), (0x641, 4), (0x642, 4),
+        (0x643, 4), (0x644, 4), (0x645, 4), (0x646, 4), (0x647, 4), (0x648, 2), (0x649, 2),
+        (0x64a, 4),
+        // Joined to a lam.
+        (0x622, 2), (0x623, 2), (0x625, 2), (0x627, 2),
+    ];
+    let code = u32::from(shape);
+    let (mut at, table) = match code {
+        0xfb50..=0xfbb1 => (0xfb50, &MORE[..]),
+        0xfbfc..=0xfbff => (0xfbfc, &[(0x6cc, 4)][..]),
+        0xfe80..=0xfefc => (0xfe80, &USUAL[..]),
+        _ => return None,
+    };
+    let of = table.iter().find(|(_, shapes)| {
+        at += u32::from(*shapes);
+        code < at
+    })?;
+    Some((char::from_u32(of.0.into())?, code >= 0xfef5))
 }
 
 // The accents a letter may have, by name, by themselves, and as they follow
