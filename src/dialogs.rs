@@ -88,6 +88,11 @@ impl App {
         self.input.clear();
         self.excluding.clear();
         self.naming.clear();
+        // A folder still being chosen was for the Settings closed before.
+        #[cfg(target_os = "linux")]
+        {
+            self.picking = None;
+        }
         self.settings_opened(ctx);
         self.dialog = Some(Dialog::Settings);
     }
@@ -213,11 +218,13 @@ impl App {
         let modal = Modal::new(Id::new("dialog").with(kind))
             .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                ui.set_width(if matches!(dialog, Dialog::Settings) {
+                let wide: f32 = if matches!(dialog, Dialog::Settings) {
                     600.
                 } else {
                     450.
-                });
+                };
+                // With large text the narrowest window is narrower than that.
+                ui.set_width(wide.min(ctx.screen_rect().width() - 80.));
                 ui.spacing_mut().item_spacing.y = 10.;
                 let head = match &dialog {
                     Dialog::Preview(..) => "Preview".into(),
@@ -926,17 +933,44 @@ impl App {
         }
         self.dialog = Some(Dialog::Preview(path, body))
     }
-    fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
-        if self.options.hotkey != self.prefs.hotkey {
+    // Put the shortcut, sign-in and both files to what is chosen. What went
+    // through before something failed is put back, so that what is in force is
+    // what the files say.
+    fn store_options(&mut self) -> Result<(), String> {
+        let shortcut = self.options.hotkey != self.prefs.hotkey;
+        let startup = self.options.startup != self.prefs.startup;
+        if shortcut {
             self.shortcut.set(&self.options.hotkey)?;
             self.hotkey_live = !self.options.hotkey.is_empty();
         }
-        if self.options.startup != self.prefs.startup {
-            preferences::startup(self.options.startup).map_err(|e| e.to_string())?
+        let mut stored = Ok(());
+        if startup {
+            stored = preferences::startup(self.options.startup)
+                .map_err(|e| failure("Could not change launch at sign-in.", &e));
         }
-        self.settle_pictures();
-        self.options.save().map_err(|e| e.to_string())?;
-        platform::save(&self.draft).map_err(|e| e.to_string())?;
+        if stored.is_ok() {
+            self.settle_pictures();
+            stored = (self.options.save())
+                .map_err(|e| failure("Could not save preferences.", &e))
+                .and_then(|()| {
+                    platform::save(&self.draft).map_err(|e| {
+                        let _ = self.prefs.save();
+                        failure("Could not save settings.", &e)
+                    })
+                });
+            if stored.is_err() && startup {
+                let _ = preferences::startup(self.prefs.startup);
+            }
+        }
+        if stored.is_err() && shortcut {
+            let back = self.shortcut.set(&self.prefs.hotkey).is_ok();
+            self.hotkey_live = back && !self.prefs.hotkey.is_empty();
+        }
+        stored
+    }
+
+    fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
+        self.store_options()?;
         let rebuild = self.config != self.draft
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
@@ -954,6 +988,14 @@ impl App {
             self.notify(e);
         }
         Ok(())
+    }
+}
+
+// What could not be done, and why. A message of the app's own says both.
+fn failure(what: &str, e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(_) => format!("{what} {e}"),
+        None => e.to_string(),
     }
 }
 

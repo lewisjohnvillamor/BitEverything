@@ -740,6 +740,38 @@ impl Worker {
     }
 }
 
+#[cfg(test)]
+impl Worker {
+    /// One without an indexer, over what the test hands it with `index`.
+    pub fn bare(window: Arc<OnceLock<Context>>) -> Self {
+        let (tx, requests) = channel();
+        let (latest, stop) = (Arc::<Tray>::default(), Arc::<AtomicBool>::default());
+        let (revision, seen) = (Arc::<AtomicU64>::default(), Arc::new(AtomicBool::new(true)));
+        let searches = Searches {
+            requests,
+            window,
+            output: latest.clone(),
+            current: revision.clone(),
+            quit: stop.clone(),
+            seen: seen.clone(),
+        };
+        thread::spawn(move || searches.keep(Query::default()));
+        Self {
+            tx,
+            latest,
+            revision,
+            stop,
+            seen,
+            sums: Arc::default(),
+            indexer: None,
+        }
+    }
+
+    pub fn index(&self, snapshot: Arc<Snapshot>) {
+        let _ = self.tx.send(Request::Index(snapshot));
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);

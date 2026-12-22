@@ -22,6 +22,8 @@ mod trash;
 #[cfg(windows)]
 mod tray;
 mod usage;
+#[cfg(test)]
+mod window_tests;
 mod worker;
 
 use biteverything::{
@@ -74,6 +76,9 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// How long it is still told that files are to be read after the last were, a
 /// little longer than it takes for the next that changed to be read.
 const CALM: Duration = Duration::from_secs(3);
+/// How long a key pressed right after the last letter waits for the results of
+/// what was typed. Later than that nobody expects a file to open.
+const HOLD: Duration = Duration::from_secs(2);
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -92,6 +97,7 @@ const REVEAL: &str = if MAC {
 const OPEN_KEY: &str = if MAC { "Return" } else { "Enter" };
 const REVEAL_KEY: &str = if MAC { "Cmd Return" } else { "Shift Enter" };
 
+#[derive(Debug, PartialEq)]
 enum Dialog {
     Preview(PathBuf, String),
     Help,
@@ -198,6 +204,9 @@ struct App {
     // Every match is to be picked once they are all here.
     all: bool,
     renaming: Option<actions::Renaming>,
+    // What the last keys asked for before the results they are meant for were
+    // there, and when.
+    held_back: Option<(Action, Instant)>,
     // What a file was called and is now, until the index has it.
     renamed: Option<(PathBuf, PathBuf)>,
     // A dialog just opened, whose button Enter is to press.
@@ -401,6 +410,7 @@ impl App {
             clicks: Default::default(),
             all: false,
             renaming: None,
+            held_back: None,
             renamed: None,
             confirm: false,
             focus: true,
@@ -615,6 +625,11 @@ impl App {
             return;
         }
         let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        // Whatever comes next, a key held back for the results is no longer
+        // what the person is waiting for.
+        if ctx.input(|i| i.events.iter().any(is_input)) {
+            self.held_back = None;
+        }
         // Everything typed goes into the name.
         if self.renaming.is_some() {
             if key(Modifiers::NONE, Key::Escape) {
@@ -622,6 +637,8 @@ impl App {
             }
             return;
         }
+        let editor = Id::new(if self.quick { "quick" } else { "search" });
+        let early = self.typed_before(ctx, editor);
         let cmd = Modifiers::COMMAND;
         if key(cmd, Key::B) && !self.quick {
             self.set_sidebar(!self.prefs.sidebar_expanded);
@@ -649,7 +666,7 @@ impl App {
             || (self.row_focus && key(Modifiers::NONE, Key::Space))
         {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t==" ")));
-            self.action(ctx, Action::Preview);
+            self.key_action(ctx, Action::Preview, early);
         }
         if key(cmd, Key::K) || key(cmd, Key::F) {
             self.focus = true;
@@ -700,12 +717,11 @@ impl App {
             self.focus = true;
         }
         if actions::path_key(ctx) {
-            self.action(ctx, Action::Copy)
+            self.key_action(ctx, Action::Copy, early)
         }
         if key(cmd, Key::E) {
             self.export(ctx);
         }
-        let editor = Id::new(if self.quick { "quick" } else { "search" });
         // What is typed after a click on a row or in a dialog is a search.
         let typed = ctx.input(|i| {
             let back = !self.row_focus && i.key_pressed(Key::Backspace);
@@ -718,14 +734,96 @@ impl App {
         if ctx.memory(|m| m.focused().is_some_and(|id| id != editor)) && !self.row_focus {
             return;
         }
-        self.file_keys(ctx);
+        self.file_keys(ctx, early);
+        // In one frame Enter can come after the arrow that chose its row.
+        const ARROWS: [Key; 4] = [Key::ArrowDown, Key::ArrowUp, Key::PageDown, Key::PageUp];
+        let (enter, arrow) = ctx.input(|i| (pressed(i, &[Key::Enter]), pressed(i, &ARROWS)));
+        let arrow_first = arrow.is_some() && arrow < enter;
+        if arrow_first {
+            self.arrows(ctx);
+        }
         // A Mac also takes Cmd Return to show in Finder and Cmd O to open,
         // as Spotlight and Finder do.
-        if (MAC && key(cmd, Key::Enter)) || key(Modifiers::SHIFT, Key::Enter) {
-            self.action(ctx, Action::Reveal)
-        } else if (MAC && key(cmd, Key::O)) || key(Modifiers::NONE, Key::Enter) {
-            self.action(ctx, Action::Open)
+        let reveal = (MAC && key(cmd, Key::Enter)) || key(Modifiers::SHIFT, Key::Enter);
+        let open = !reveal && ((MAC && key(cmd, Key::O)) || key(Modifiers::NONE, Key::Enter));
+        // The row such an arrow was for is not there yet.
+        if (reveal || open) && !(early && arrow_first) {
+            self.key_action(
+                ctx,
+                if reveal { Action::Reveal } else { Action::Open },
+                early,
+            )
         }
+        self.arrows(ctx);
+    }
+
+    /// Whether letters came in this frame that the search box has yet to take,
+    /// before a key that acts on a file. The results on show are not those the
+    /// key is for.
+    fn typed_before(&self, ctx: &Context, editor: Id) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        if focused.is_some_and(|id| id != editor) || self.disk.is_some() {
+            return false;
+        }
+        ctx.input(|i| {
+            let typed = i.events.iter().position(|e| match e {
+                Event::Text(text) => !(self.row_focus && text == " "),
+                Event::Paste(_) | Event::Cut | Event::Ime(ImeEvent::Commit(_)) => true,
+                Event::Key {
+                    key, pressed: true, ..
+                } => match key {
+                    Key::Backspace => focused.is_some() || !self.row_focus,
+                    Key::Delete => focused.is_some() && !self.row_focus,
+                    _ => false,
+                },
+                _ => false,
+            });
+            let acts = i.events.iter().position(|e| match e {
+                Event::Copy => true,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match key {
+                    Key::Enter | Key::F2 | Key::F3 => true,
+                    // Letters of their own otherwise.
+                    Key::C | Key::O => modifiers.command,
+                    _ => false,
+                },
+                _ => false,
+            });
+            typed.is_some_and(|typed| acts.is_none_or(|acts| typed < acts))
+        })
+    }
+
+    /// Do what a key asks for, or once the results it is for are there.
+    fn key_action(&mut self, ctx: &Context, action: Action, early: bool) {
+        if early || (self.waiting && !self.query.text.is_empty()) {
+            self.held_back = Some((action, Instant::now()));
+        } else {
+            self.action(ctx, action);
+        }
+    }
+
+    /// Do what a key was held back for, now that the results may be there.
+    fn catch_up(&mut self, ctx: &Context) {
+        let Some((action, at)) = self.held_back.take() else {
+            return;
+        };
+        let elsewhere = self.dialog.is_some() || self.disk.is_some() || self.renaming.is_some();
+        if elsewhere || at.elapsed() > HOLD {
+            return;
+        }
+        if self.waiting {
+            self.held_back = Some((action, at));
+        } else {
+            self.action(ctx, action);
+        }
+    }
+
+    fn arrows(&mut self, ctx: &Context) {
+        let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
         let (row, height) = self.rows_shown(ctx);
         let step = (height / row).floor() as isize;
         for (code, delta) in [
@@ -1006,6 +1104,21 @@ impl App {
     }
 }
 
+/// Where among what came in this frame the first of these keys was pressed.
+fn pressed(input: &InputState, keys: &[Key]) -> Option<usize> {
+    let mut events = input.events.iter();
+    events.position(|e| matches!(e, Event::Key { key, pressed: true, .. } if keys.contains(key)))
+}
+
+/// Whether someone typed or clicked, and not only moved the pointer.
+fn is_input(event: &Event) -> bool {
+    match event {
+        Event::Key { pressed, .. } | Event::PointerButton { pressed, .. } => *pressed,
+        Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Ime(_) => true,
+        _ => false,
+    }
+}
+
 /// Whether putting the window out of sight minimizes it. Wayland cannot hide
 /// a window, and the macOS Dock brings back a minimized one with a click.
 fn minimizes() -> bool {
@@ -1122,6 +1235,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             HIDDEN.store(false, Ordering::Release);
             self.dialog = None;
+            self.held_back = None;
             self.query = Query::default();
             self.switch_mode(ctx, true);
         }
@@ -1209,7 +1323,7 @@ impl eframe::App for App {
                     };
                     let mut label = match &self.results.problem {
                         Some(problem) => problem.clone(),
-                        None => format!("{} {kind}", self.results.total),
+                        None => quick::counted(self.results.total, kind),
                     };
                     if self.results.found_inside() > 0 {
                         let inside = self.results.found_inside();
@@ -1230,6 +1344,7 @@ impl eframe::App for App {
                 });
                 // A filter chosen below the search box.
                 self.ask();
+                self.catch_up(ctx);
 
                 if let Some((msg, start)) = &self.toast
                     && start.elapsed() < Duration::from_secs(4)
@@ -1253,6 +1368,7 @@ impl eframe::App for App {
             });
         self.dialogs(ctx);
         self.clicks.settle(ctx);
+        self.settle_rename(ctx);
         if let Some(disk) = &mut self.disk {
             disk.settle(ctx);
         }
