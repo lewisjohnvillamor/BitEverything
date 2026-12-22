@@ -452,6 +452,12 @@ struct Fits<'a> {
 }
 
 impl Fits<'_> {
+    // The terms a name has, and where the required one was found.
+    fn terms(&self, at: Option<usize>) -> impl Iterator<Item = (&Finder<'static>, Option<usize>)> {
+        let first = self.required.iter().map(move |f| (*f, at));
+        first.chain(self.others.iter().map(|f| (*f, None)))
+    }
+
     fn recall(&mut self, all: &crate::opened::Opened) {
         let Some(f) = self.required.or(self.others.first().copied()) else {
             return;
@@ -520,11 +526,11 @@ impl<'a> Fitted<'a> {
             return page.offer(self.hit(ei, INSIDE));
         }
         let e = &self.block.entries[ei];
-        let first = fits.required.iter().map(|f| (*f, at));
-        let terms = first.chain(fits.others.iter().map(|f| (*f, None)));
         let names = self.block.names.as_bytes();
-        if let Some(known) = self.opened.iter().find(|o| o.1 == ei as u32) {
-            let place = match (fit(names, e, terms), known.2) {
+        if !self.opened.is_empty()
+            && let Some(known) = self.opened.iter().find(|o| o.1 == ei as u32)
+        {
+            let place = match (fit(names, e, fits.terms(at)), known.2) {
                 (WHOLE, Some(late)) => u64::from(KNOWN) << 32 | u64::from(late),
                 (rank, Some(late)) if rank < INSIDE => u64::from(OPENED) << 32 | u64::from(late),
                 // Something opened long ago, or found by a piece of a word,
@@ -540,20 +546,32 @@ impl<'a> Fitted<'a> {
         // around rules nothing out.
         let behind =
             |page: &Page<'_>, rank: u8| !fits.order.descending && !page.wants(best(rank, e));
+        // The best it can be, from as little as can be told at once.
         let least = match (fits.required, at) {
-            (None, _) if fits.others.is_empty() => INSIDE,
-            (Some(f), Some(at)) if at > 0 && fits.others.is_empty() => {
-                if f.needle().len() < 3 && behind(page, INSIDE) && !starts_word(names, e, at) {
-                    return;
+            _ if !fits.others.is_empty() => WHOLE,
+            (Some(f), Some(at)) => {
+                let len = f.needle().len();
+                match names.get(e.start as usize + len) {
+                    _ if at > 0 => WORDS,
+                    _ if len == e.len() => WHOLE,
+                    Some(b'.') => BASE,
+                    _ => WORDS,
                 }
-                WORDS
             }
-            _ => WHOLE,
+            _ => INSIDE,
         };
         if behind(page, least) {
             return;
         }
-        let mut rank = fit(names, e, terms);
+        // So few letters are in too many names to look at each closely.
+        if let (Some(f), Some(at)) = (fits.required, at)
+            && f.needle().len() < 3
+            && behind(page, INSIDE)
+            && !starts_word(names, e, at)
+        {
+            return;
+        }
+        let mut rank = fit(names, e, fits.terms(at));
         // The folder is asked about last: that is the only part not at hand.
         if behind(page, rank) {
             return;
@@ -1358,11 +1376,16 @@ impl Query {
                 for span in &spans {
                     if let Some(f) = &required {
                         let len = f.needle().len();
+                        let find = |text: &[u8]| match f.needle() {
+                            // A letter is in nearly every name.
+                            [one] => memchr::memchr(*one, text),
+                            _ => f.find(text),
+                        };
                         let end = start_of(span.end);
                         let mut ei = span.start;
                         let mut from = start_of(ei);
                         while ei < span.end
-                            && let Some(offset) = f.find(&names[from..end])
+                            && let Some(offset) = find(&names[from..end])
                         {
                             let pos = from + offset;
                             // The entry it is in: the last to start at or
