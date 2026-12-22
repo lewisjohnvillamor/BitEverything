@@ -26,7 +26,7 @@ pub fn give_way() {
     #[cfg(target_os = "linux")]
     {
         unsafe extern "C" {
-            fn setpriority(which: u32, who: u32, nice: std::ffi::c_int) -> std::ffi::c_int;
+            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
         }
         // Of the calling thread alone, on Linux.
         unsafe { setpriority(0, 0, 10) };

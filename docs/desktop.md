@@ -46,7 +46,7 @@ It does not find:
 
 - Words in scanned pages or photos. They are pictures, with no text in them.
 - Anything in a document that needs a password to open, or that is made to take more work than any real one.
-- Files over 64 MiB, links, and on a Mac files that are only in the cloud.
+- Files over 64 MiB, links, and files that are only in the cloud on Windows and Mac.
 - Text more than 256 KiB into a picture, video or sound. Captions and titles are near the start. To have such files read whole, name their type, as in `ext:jpg`, or choose Images, Videos or Audio at the side.
 - Text in a zip or other archive, apart from what lies in it as it is, such as the names of its files.
 - Words in a few files that keep them in a way of their own: some PDF fonts without a table of letters, letters set far apart in a PDF, `.xlsb` sheets, and some RTF files and mail in Chinese, Japanese or Korean.
