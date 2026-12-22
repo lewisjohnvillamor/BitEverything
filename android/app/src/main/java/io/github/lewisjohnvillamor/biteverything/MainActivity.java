@@ -173,6 +173,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         clear.setOnClickListener(v -> query.setText(""));
         findViewById(R.id.more).setOnClickListener(this::options);
         findViewById(R.id.allow).setOnClickListener(v -> askForAccess());
+        findViewById(R.id.privacy).setOnClickListener(v -> startActivity(new Intent(this, PrivacyActivity.class)));
         empty.setOnClickListener(v -> {
             if (page != null && page.note != null && !page.wrong) {
                 query.setText(page.note);
@@ -453,12 +454,14 @@ public final class MainActivity extends Activity implements Engine.Listener {
         menu.getMenu().add(3, 101, Menu.NONE, R.string.export).setEnabled(page != null && page.total > 0);
         menu.getMenu().add(3, 102, Menu.NONE, R.string.storage);
         menu.getMenu().add(3, 103, Menu.NONE, R.string.trash);
+        menu.getMenu().add(3, 104, Menu.NONE, R.string.privacy);
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 100 -> engine.setHidden(!engine.hidden());
                 case 101 -> export();
                 case 102 -> startActivity(new Intent(this, StorageActivity.class));
                 case 103 -> startActivity(new Intent(this, TrashActivity.class));
+                case 104 -> startActivity(new Intent(this, PrivacyActivity.class));
                 default -> {
                     sort = item.getItemId();
                     search();

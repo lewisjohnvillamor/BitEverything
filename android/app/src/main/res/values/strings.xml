@@ -49,7 +49,8 @@
     <string name="gone">That file is not there any more</string>
     <string name="no_app">No app on this phone opens that file</string>
     <string name="grant_title">Let BitEverything see your files</string>
-    <string name="grant_why">Android asks for “All files access” before an app can search every folder. The list of names stays on this phone: the app has no internet permission.</string>
+    <string name="grant_why">Android asks for “All files access” before an app can search every folder. It reads their names, and their text when you search inside files. All of it stays on this phone: the app has no internet permission.</string>
+    <string name="privacy">Privacy policy</string>
     <string name="allow">Open settings</string>
     <string name="close_choice">Stop selecting</string>
     <string name="select_all">Select all</string>

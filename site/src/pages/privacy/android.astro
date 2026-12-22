@@ -1,0 +1,18 @@
+---
+import Base from "@/layouts/Base.astro";
+// Single source of truth: the policy in the repository's docs folder.
+import { Content } from "../../../../docs/privacy-android.md";
+import { ANDROID_PRIVACY_SOURCE_URL } from "@/config";
+---
+<Base
+  title="Privacy policy for Android"
+  description="BitEverything for Android collects and sends nothing. What it reads on your phone, what it keeps there, and how to delete it."
+  path="/privacy/android/"
+  crumbs={[{ name: "Privacy", path: "/privacy/" }, { name: "Android", path: "/privacy/android/" }]}
+  ogType="article"
+>
+  <article class="prose-doc wrap pt-8 pb-4 sm:pt-10 break-words [&_a]:[overflow-wrap:anywhere] [&>*]:max-w-[42rem] [&_h1]:mb-6">
+    <Content />
+    <p class="mt-12 border-t pt-5 text-sm text-muted-foreground">This page is published from <a href={ANDROID_PRIVACY_SOURCE_URL}>docs/privacy-android.md</a> in the BitEverything repository, where every change is recorded.</p>
+  </article>
+</Base>

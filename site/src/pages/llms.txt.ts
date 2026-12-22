@@ -29,6 +29,7 @@ Key facts: on a GitHub-hosted Windows runner (4 vCPUs) with 2.46 million files a
 ## Policies
 
 - [Privacy policy](${u("/privacy/")}): The app collects and sends nothing; what Pro activation sends
+- [Privacy policy for Android](${u("/privacy/android/")}): What the Android app reads and keeps on the phone
 - [Terms and license](${u("/terms/")}): MIT license for the app, Pro license terms
 
 ## Optional

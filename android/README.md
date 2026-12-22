@@ -1,6 +1,6 @@
 # BitEverything for Android
 
-Early version (0.5.0). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
+Early version (0.5.1). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
 
 - `core/` is the engine as a library. `session.rs` runs the index and the searches, `documents.rs` reads PDF and Office files, `texts.rs` keeps the text of documents and images, `files.rs` renames, moves, copies and deletes, `bridge.rs` is the JNI side. `rename.rs` and `export.rs` are the desktop app's own.
 - `app/` is the app, in plain Java. Its one library is Google's ML Kit text recognition, used only for text in images.
@@ -30,6 +30,10 @@ A long press on a result starts choosing; more taps add to it. What is chosen ca
 - A copy is made out of sight and put in place once it is whole. A move to another storage is such a copy, after which the first one goes to the trash.
 - `Android`, `Android/data`, `Android/obb` and `Android/media` cannot be moved, renamed or deleted.
 - Up to Android 10 the app asks for leave to change files at the first such action, and Android lets it change nothing on a memory card.
+
+## Privacy
+
+The [policy](../docs/privacy-android.md) is one file, packed into the app and shown on the website. The app opens it from the menu and from the screen that asks for access. Keep it true: change it together with what the app reads, keeps or sends.
 
 ## Build
 

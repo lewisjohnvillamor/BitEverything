@@ -51,6 +51,10 @@
             android:name=".StorageActivity"
             android:exported="false"
             android:label="@string/storage" />
+        <activity
+            android:name=".PrivacyActivity"
+            android:exported="false"
+            android:label="@string/privacy" />
 
         <service
             android:name=".PictureJob"

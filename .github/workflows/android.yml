@@ -2,10 +2,10 @@ name: Android build
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['android/**', 'src/**', 'Cargo.*', '.github/workflows/android.yml']
+    paths: ['android/**', 'docs/privacy-android.md', 'src/**', 'Cargo.*', '.github/workflows/android.yml']
   push:
     branches: [main]
-    paths: ['android/**', 'src/**', 'Cargo.*', '.github/workflows/android.yml']
+    paths: ['android/**', 'docs/privacy-android.md', 'src/**', 'Cargo.*', '.github/workflows/android.yml']
 permissions:
   contents: read
 jobs:

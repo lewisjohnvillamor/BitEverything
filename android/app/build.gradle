@@ -21,8 +21,8 @@ android {
         applicationId = name
         minSdk = oldest
         targetSdk = 36
-        versionCode = 5
-        versionName = '0.5.0'
+        versionCode = 6
+        versionName = '0.5.1'
         // The text library comes for x86 as well, where there is no engine and
         // the app would not start.
         if (bundle) ndk.abiFilters.addAll(abis.keySet())
@@ -82,3 +82,11 @@ abis.each { abi, target ->
     tasks.named('preBuild') { dependsOn task }
 }
 android.sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('jniLibs')
+
+// The privacy policy, the same one that the website shows.
+def policy = tasks.register('policy', Copy) {
+    from rootProject.file('../docs/privacy-android.md')
+    into layout.buildDirectory.dir('policy')
+}
+tasks.named('preBuild') { dependsOn policy }
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('policy')
