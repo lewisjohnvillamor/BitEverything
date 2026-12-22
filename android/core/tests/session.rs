@@ -1,7 +1,7 @@
 //! The session without Java: search, follow the disk, pause and start again.
 use bite::{
     session::{Page, Session, Sink},
-    texts::Next,
+    texts::{Found, Next},
 };
 use biteverything::{index::Settings, search::Query};
 use std::{
@@ -243,7 +243,7 @@ fn read_all(session: &Session, text: impl Fn(&Path) -> String) -> usize {
         assert!(Instant::now() < end);
         match session.next_picture() {
             Next::Read(p) => {
-                session.pictured(&p.path, &text(&p.path));
+                session.pictured(&p, &text(&p.path), 0);
                 count += 1;
             }
             Next::Wait => sleep(Duration::from_millis(5)),
@@ -427,4 +427,119 @@ fn exports_everything_and_says_what_takes_room() {
     let big = session.usage(Some(&p.0.join("files/big"))).unwrap();
     assert_eq!(big.items.len(), 1);
     assert!(session.usage(Some(&p.0.join("files/no"))).is_none());
+}
+
+fn scanned(place: &Place, name: &str) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/documents/scan.pdf");
+    let path = place.files().join(name);
+    fs::copy(from, &path).unwrap();
+    path
+}
+
+// The next page to read, once documents are.
+fn page(session: &Session) -> Option<Found> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end);
+        match session.next_picture() {
+            Next::Read(p) => return Some(p),
+            Next::Wait => sleep(Duration::from_millis(5)),
+            Next::Done => return None,
+        }
+    }
+}
+
+#[test]
+fn scanned_pages_are_read_one_by_one_and_go_on_where_they_stopped() {
+    let place = Place::new("scans");
+    let deed = scanned(&place, "deed.pdf");
+    {
+        let seen = Arc::new(Seen::default());
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(53);
+        let first = page(&session).unwrap();
+        assert_eq!((&first.path, first.page), (&deed, 2));
+        assert_eq!(session.progress(), (0, 3));
+        session.pictured(&first, "Marisol  Quizon\n480,O00 pesos", 5);
+        // Under way when the app is closed.
+        assert_eq!(page(&session).unwrap().page, 3);
+        session.leave_picture();
+    }
+    let seen = Arc::new(Seen::default());
+    let session = place.session(&seen);
+    session.start();
+    seen.settled(53);
+    let id = session.search_inside(query("480,000 quizon"));
+    seen.total(id, 1);
+    let next = page(&session).unwrap();
+    assert_eq!(next.page, 3);
+    session.pictured(&next, "mango orchard", 5);
+    let next = page(&session).unwrap();
+    assert_eq!(next.page, 5);
+    session.pictured(&next, "taxes, typed on a", 5);
+    assert_eq!(page(&session), None);
+    assert_eq!(session.progress(), (3, 3));
+    // Words of two pages are not found as if on one.
+    let id = session.search_inside(query("quizon mango"));
+    seen.total(id, 0);
+    // Found by its text and by a scan in it, it is there once.
+    let id = session.search_inside(query("typed on a"));
+    seen.total(id, 1);
+    let id = session.search_inside(query("orchard ext:docx"));
+    seen.total(id, 0);
+    let id = session.search_inside(query("orchard ext:pdf"));
+    seen.total(id, 1);
+    // Another file of that name is read afresh, and what is left of the one
+    // before does not get in its way.
+    let mut data = fs::read(&deed).unwrap();
+    data.extend(b"\n");
+    fs::write(&deed, data).unwrap();
+    seen.total(id, 0);
+    let next = page(&session).unwrap();
+    assert_eq!(next.page, 2);
+    session.pictured(&next, "an orchard", 5);
+    seen.total(id, 1);
+    session.forget_pictures();
+    seen.total(id, 0);
+}
+
+#[test]
+fn a_pdf_this_cannot_open_is_counted_first() {
+    let place = Place::new("counted");
+    let book = place.files().join("book.pdf");
+    fs::write(&book, "%PDF-1.7 with nothing this library reads").unwrap();
+    let seen = Arc::new(Seen::default());
+    let session = place.session(&seen);
+    session.start();
+    seen.settled(53);
+    for n in 1..=30 {
+        let next = page(&session).unwrap();
+        assert_eq!((&next.path, next.page), (&book, n));
+        session.pictured(&next, "words", 30);
+    }
+    assert_eq!(page(&session), None);
+}
+
+#[test]
+fn a_scan_that_ends_the_app_is_given_up_whole() {
+    let place = Place::new("scan-strikes");
+    scanned(&place, "bad.pdf");
+    for launch in 0..4 {
+        let seen = Arc::new(Seen::default());
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(53);
+        match page(&session) {
+            Some(p) => assert!(launch < 3 && p.page == 2),
+            None => assert_eq!(launch, 3),
+        }
+        // As if the app had ended there and then.
+        let tried = fs::read(place.0.join("own/scans.trying"));
+        drop(session);
+        sleep(Duration::from_millis(50));
+        if let Ok(tried) = tried {
+            fs::write(place.0.join("own/scans.trying"), tried).unwrap();
+        }
+    }
 }

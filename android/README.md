@@ -1,6 +1,6 @@
 # BitEverything for Android
 
-Early version (0.4.0). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
+Early version (0.5.0). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
 
 - `core/` is the engine as a library. `session.rs` runs the index and the searches, `documents.rs` reads PDF and Office files, `texts.rs` keeps the text of documents and images, `files.rs` renames, moves, copies and deletes, `bridge.rs` is the JNI side. `rename.rs` and `export.rs` are the desktop app's own.
 - `app/` is the app, in plain Java. Its one library is Google's ML Kit text recognition, used only for text in images.
@@ -14,9 +14,10 @@ The app needs "All files access" (`MANAGE_EXTERNAL_STORAGE`), which Google Play 
 **Names / Inside files** under the search box switches what is searched. Inside files:
 
 - Text files up to 64 MB are read while you search, for the exact phrase, from two letters on. Media and archives are skipped by their extension.
-- **Documents** up to 64 MB are read once, and again when they change: PDF, Word (`docx`, `docm`, `dotx`, `doc`), Excel (`xlsx`, `xlsm`, `xls`), PowerPoint (`pptx`, `pptm`, `ppsx`, `ppt`), OpenDocument (`odt`, `ods`, `odp`), EPUB and RTF. Reading starts with the first search inside files and goes on while the app is open, so early results can be incomplete; the app says how far it is. Up to 4 MB of text is kept of each. Not read: documents behind a password, scanned PDFs (they are pictures), and formulas and dates in sheets, which are kept as numbers. In the older `doc`, `xls` and `ppt`, text is picked out of the raw file, so some of it may be missed.
+- **Documents** up to 64 MB are read once, and again when they change: PDF, Word (`docx`, `docm`, `dotx`, `doc`), Excel (`xlsx`, `xlsm`, `xls`), PowerPoint (`pptx`, `pptm`, `ppsx`, `ppt`), OpenDocument (`odt`, `ods`, `odp`), EPUB and RTF. Reading starts with the first search inside files and goes on while the app is open, so early results can be incomplete; the app says how far it is. Up to 4 MB of text is kept of each. Not read: documents behind a password, scanned pages unless text in images is on, and formulas and dates in sheets, which are kept as numbers. In the older `doc`, `xls` and `ppt`, text is picked out of the raw file, so some of it may be missed.
 - Filters work beside the words, as on the desktop: `rent ext:pdf date:thisyear`, `!ext:txt`, `size:`, `path:`, `regex:` on the name.
 - **Text in images** is off until turned on. Then each JPEG, PNG, WebP, HEIC, AVIF, BMP or GIF of 4 KB or more is read once, and again when it changes. "Read now" works while the app is open; otherwise a job looks for new images about once an hour, only while charging. A search finds images with every word in them, in any order.
+- **Scanned PDFs** come with it. Pages with next to no text of their own are drawn by Android's `PdfRenderer` and read like images: the first 20 of each PDF, newest first, then the rest, up to 1,000 of one. Each page is kept by itself, so a long scan goes on where it stopped, and a search needs every word on the same page. PDFs over 64 MB are read this way too, whether scanned or not. A page that takes the app down three times has its PDF left alone.
 
 ML Kit runs on the phone with its Latin-script model inside the APK. It is free but not open source. It also asks for network access to send Google usage reports; the manifest takes out those permissions and the services that would send them. The text found is saved unencrypted in the app's private storage, out of backups, and deleted when the feature is turned off. The text of documents is saved the same way, and goes with the app's storage. The library adds roughly 14 MB to an APK.
 

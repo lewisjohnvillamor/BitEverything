@@ -19,17 +19,36 @@ pub const LARGEST: u64 = 64 << 20;
 /// As much text is kept of one file: some two thousand pages.
 pub const MOST: usize = 4 << 20;
 
-/// The text in the file at `path`, words parted by white space. Empty where
-/// there is none, as in a scanned PDF, or none to be had, as behind a
-/// password. Nothing when `stop` said to stop.
-pub fn text(path: &Path, stop: &dyn Fn() -> bool) -> Option<String> {
-    let mut out = String::new();
+/// Fewer letters than this on a page with a picture are a stamp or a page
+/// number on a scan, not its text.
+const FEW: usize = 50;
+
+/// Pages from and to, both in, counted from 1.
+pub type Pages = (u32, u32);
+/// Every page of a PDF, however many those are.
+pub const ALL: Pages = (1, u32::MAX);
+
+/// What was read of a file.
+#[derive(Debug, Default, PartialEq)]
+pub struct Text {
+    /// Words parted by white space.
+    pub text: String,
+    /// Pages of a PDF that seem to be pictures of text.
+    pub scanned: Vec<Pages>,
+}
+
+/// The text in the file at `path`. Empty where there is none, as in a
+/// scanned PDF, or none to be had, as behind a password. Nothing when `stop`
+/// said to stop.
+pub fn text(path: &Path, stop: &dyn Fn() -> bool) -> Option<Text> {
+    let mut out = Text::default();
     // What the libraries make of a damaged file can be a panic.
     let _ = catch_unwind(AssertUnwindSafe(|| read(path, &mut out, stop)));
     (!stop()).then_some(out)
 }
 
-fn read(path: &Path, out: &mut String, stop: &dyn Fn() -> bool) -> Option<()> {
+fn read(path: &Path, all: &mut Text, stop: &dyn Fn() -> bool) -> Option<()> {
+    let out = &mut all.text;
     let about = std::fs::symlink_metadata(path).ok()?;
     if !about.is_file() || about.len() > LARGEST {
         return None;
@@ -48,7 +67,7 @@ fn read(path: &Path, out: &mut String, stop: &dyn Fn() -> bool) -> Option<()> {
         b"{\\rt" => rtf(&data, out),
         b"\xd0\xcf\x11\xe0" => old(&data, out),
         _ if memchr::memmem::find(&data[..data.len().min(1024)], b"%PDF-").is_some() => {
-            pdf(&data, out, stop);
+            pdf(&data, all, stop);
         }
         _ => {
             let text = decoded(&data);
@@ -86,17 +105,24 @@ fn decoded(data: &[u8]) -> String {
     }
 }
 
-fn pdf(data: &[u8], out: &mut String, stop: &dyn Fn() -> bool) {
+fn pdf(data: &[u8], all: &mut Text, stop: &dyn Fn() -> bool) {
+    // Until it is known better: what this library cannot open, Android may.
+    all.scanned = vec![ALL];
     let Ok(mut doc) = pdf_extract::Document::load_mem(data) else {
         return;
     };
     // Many can be opened by anyone and are only kept from being changed.
     if doc.is_encrypted() && doc.decrypt("").is_err() {
+        all.scanned.clear();
         return;
     }
-    let mut pages: Vec<u32> = doc.get_pages().into_keys().collect();
-    pages.sort_unstable();
-    for page in pages {
+    let pages = doc.get_pages();
+    if pages.is_empty() {
+        return;
+    }
+    all.scanned.clear();
+    let out = &mut all.text;
+    for (page, id) in pages {
         if stop() || out.len() >= MOST {
             return;
         }
@@ -105,9 +131,31 @@ fn pdf(data: &[u8], out: &mut String, stop: &dyn Fn() -> bool) {
             let mut plain = pdf_extract::PlainTextOutput::new(&mut text);
             let _ = pdf_extract::output_doc_page(&doc, &mut plain, page);
         }));
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        let letters = letters.take(FEW).count();
+        // With no letter at all, they may also be drawn as lines.
+        if letters == 0 || letters < FEW && pictured(&doc, id) {
+            match all.scanned.last_mut() {
+                Some(last) if last.1 + 1 == page => last.1 = page,
+                _ => all.scanned.push((page, page)),
+            }
+        }
         push(out, &joined(&text));
         push(out, "\n");
     }
+}
+
+// Whether a page has a picture, or something else that is drawn as one.
+fn pictured(doc: &pdf_extract::Document, page: pdf_extract::ObjectId) -> bool {
+    let Ok((own, others)) = doc.get_page_resources(page) else {
+        return true;
+    };
+    let others = others.iter().filter_map(|&id| doc.get_dictionary(id).ok());
+    own.into_iter().chain(others).any(|r| {
+        let drawn = r.get(b"XObject").and_then(|x| doc.dereference(x));
+        let drawn = drawn.as_ref().map(|(_, x)| x.as_dict());
+        drawn.is_ok_and(|x| x.is_ok_and(|x| !x.is_empty()))
+    })
 }
 
 // Words cut in two at the end of a line, put together again.

@@ -3,7 +3,7 @@
 use crate::{
     files,
     session::{Page, Session, Sink},
-    texts::Next,
+    texts::{Found, Next},
 };
 use biteverything::{
     index::{Kind, Settings},
@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::{
-        Arc, Once,
+        Arc, Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -239,11 +239,12 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_row(
         (p.path.clone(), told)
     } else if row - page.texts.len() < page.files.hits.len() {
         let (folder, entry) = page.files.row(row - page.texts.len());
-        let told = [
-            entry.size() as jlong,
-            entry.modified(),
-            entry.kind() as jlong,
-        ];
+        // A folder's own size says nothing of what is in it.
+        let size = match entry.kind() {
+            Kind::Folder => 0,
+            _ => entry.size(),
+        };
+        let told = [size as jlong, entry.modified(), entry.kind() as jlong];
         (folder.path().join(&*folder.name(entry)), told)
     } else {
         return null_mut();
@@ -263,8 +264,12 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_free(
     drop(unsafe { Box::from_raw(page as *mut Page) });
 }
 
-/// The path of the next picture to read, nothing at all when every one is
-/// read, or an empty path while the index is not ready to say.
+// What `nextPicture` gave last. Java hands back no more than its text.
+static UNDER: Mutex<Option<Found>> = Mutex::new(None);
+
+/// The next picture to read, nothing at all when every one is read, or an
+/// empty text while the index is not ready to say. It is the number of the
+/// page if it is one of a PDF, and 0 otherwise, a space, and the path.
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_nextPicture(
     env: JNIEnv,
@@ -272,7 +277,11 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_nextPic
     at: jlong,
 ) -> jstring {
     let path = match session(at).next_picture() {
-        Next::Read(picture) => picture.path.to_string_lossy().into_owned(),
+        Next::Read(file) => {
+            let text = format!("{} {}", file.page, file.path.to_string_lossy());
+            *UNDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+            text
+        }
         Next::Wait => String::new(),
         Next::Done => return null_mut(),
     };
@@ -284,11 +293,14 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_picture
     mut env: JNIEnv,
     _: JClass,
     at: jlong,
-    path: JString,
     words: JString,
+    pages: jint,
 ) {
-    let (path, words) = (text(&mut env, &path), text(&mut env, &words));
-    session(at).pictured(Path::new(&path), &words);
+    let words = text(&mut env, &words);
+    let under = UNDER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(file) = under {
+        session(at).pictured(&file, &words, pages.max(0) as u32);
+    }
 }
 
 /// How many pictures are read, in the upper half, of how many.

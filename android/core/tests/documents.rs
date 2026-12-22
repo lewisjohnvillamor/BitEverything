@@ -13,7 +13,7 @@ fn file(name: &str) -> PathBuf {
 }
 
 fn text(path: &std::path::Path) -> String {
-    let text = documents::text(path, &|| false).unwrap();
+    let text = documents::text(path, &|| false).unwrap().text;
     let words: Vec<_> = text.split_whitespace().collect();
     words.join(" ").replace('\u{2019}', "'")
 }
@@ -119,10 +119,23 @@ fn nonsense_does_no_harm() {
             }
             let path = folder.join(of.file_name().unwrap());
             fs::write(&path, data).unwrap();
-            assert!(documents::text(&path, &|| false).unwrap().len() <= documents::MOST);
+            assert!(documents::text(&path, &|| false).unwrap().text.len() <= documents::MOST);
         }
     }
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn pages_that_are_scans_are_told() {
+    let pages = |name: &str| documents::text(&file(name), &|| false).unwrap().scanned;
+    // A typed page, a scan, one with a stamp on it, typed, and one sideways.
+    assert_eq!(pages("scan.pdf"), [(2, 3), (5, 5)]);
+    assert!(text(&file("scan.pdf")).contains("Typed cover page."));
+    for typed in ["letter.pdf", "plain.pdf", "locked.pdf", "letter.docx"] {
+        assert_eq!(pages(typed), [], "{typed}");
+    }
+    // Nobody gets behind a password.
+    assert_eq!(pages("secret.pdf"), []);
 }
 
 #[test]
@@ -140,8 +153,8 @@ fn a_store_from_an_earlier_version_starts_afresh() {
     )
     .unwrap();
     let mut texts = Texts::load(&folder, Of::Pictures);
-    assert_eq!(texts.progress(None), (0, 0));
-    assert_eq!(texts.next(None), Next::Wait);
+    assert_eq!(texts.progress(None, None), (0, 0));
+    assert_eq!(texts.next(None, None), Next::Wait);
     let list = fs::read_to_string(folder.join("pictures.jsonl")).unwrap();
     assert_eq!(list, "1\n");
     fs::remove_dir_all(folder).unwrap();

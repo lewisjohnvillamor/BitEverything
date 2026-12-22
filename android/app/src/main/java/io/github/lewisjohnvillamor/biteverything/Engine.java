@@ -170,13 +170,17 @@ final class Engine {
         }
     }
 
-    /** The next picture to read, null when none is left, empty to wait. */
+    /**
+     * The next picture to read, null when none is left, empty to wait. It
+     * is the number of the page of a PDF, or 0, a space, and the path.
+     */
     String nextPicture() {
         return nextPicture(at);
     }
 
-    void pictured(String path, String text) {
-        pictured(at, path, text);
+    /** The text in it. Of a page, also how many its PDF has, or 0. */
+    void pictured(String text, int pages) {
+        pictured(at, text, pages);
     }
 
     /** The picture under way is left for another time. */
@@ -347,7 +351,7 @@ final class Engine {
 
     private static native String nextPicture(long at);
 
-    private static native void pictured(long at, String path, String text);
+    private static native void pictured(long at, String text, int pages);
 
     private static native void leavePicture(long at);
 

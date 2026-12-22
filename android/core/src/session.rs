@@ -16,6 +16,7 @@ use biteverything::{
     search::{Query, Results},
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -150,6 +151,7 @@ pub struct Session {
     keeper: Keeper,
     held: Held,
     pictures: Arc<Mutex<Texts>>,
+    scans: Arc<Mutex<Texts>>,
     documents: Arc<Mutex<Texts>>,
     reading: Mutex<Reading>,
     // What was asked for last, for `export`.
@@ -178,8 +180,10 @@ impl Session {
         let held = Held::default();
         let _ = std::fs::create_dir_all(folder);
         let pictures = Arc::new(Mutex::new(Texts::load(folder, Of::Pictures)));
+        let scans = Arc::new(Mutex::new(Texts::load(folder, Of::Scans)));
         let documents = Arc::new(Mutex::new(Texts::load(folder, Of::Documents)));
-        let (index, texts) = (held.clone(), [pictures.clone(), documents.clone()]);
+        let texts = [pictures.clone(), scans.clone(), documents.clone()];
+        let index = held.clone();
         thread::spawn(move || answer(requests, current, sink, index, texts));
         let history = folder.join("opened.json");
         Self {
@@ -195,6 +199,7 @@ impl Session {
             keeper: Keeper::new(history),
             held,
             pictures,
+            scans,
             documents,
             reading: Mutex::default(),
             asked: Mutex::default(),
@@ -324,11 +329,11 @@ impl Session {
             let ended = || stop.load(Ordering::Acquire);
             while !ended() {
                 let snapshot = lock(&held).as_ref().map(|h| h.1.clone());
-                let next = lock(&texts).next(snapshot.as_ref());
+                let next = lock(&texts).next(snapshot.as_ref(), None);
                 match next {
                     Next::Read(file) => {
                         if let Some(text) = documents::text(&file.path, &ended) {
-                            lock(&texts).put(&file.path, &text);
+                            lock(&texts).put(&file, &text.text, text.scanned);
                             let _ = tx.send(Request::Known);
                         }
                     }
@@ -343,7 +348,7 @@ impl Session {
     /// How many documents are read, of how many.
     pub fn documents(&self) -> (usize, usize) {
         let snapshot = self.snapshot();
-        lock(&self.documents).progress(snapshot.as_ref())
+        lock(&self.documents).progress(snapshot.as_ref(), None)
     }
 
     fn ask(&self, query: Ask) -> u64 {
@@ -371,7 +376,12 @@ impl Session {
             return Err("The index is not ready yet.".into());
         };
         ask.query.limit = usize::MAX;
-        let texts = seen(&ask, &snapshot, [&self.pictures, &self.documents], || false);
+        let texts = seen(
+            &ask,
+            &snapshot,
+            [&self.pictures, &self.scans, &self.documents],
+            || false,
+        );
         let files = match &ask.inside {
             Some(text) if !readable(&ask.query, text) => no_files(&snapshot, Duration::ZERO, false),
             _ if loose => ask.query.loosely(snapshot, || false).unwrap_or_default(),
@@ -402,30 +412,60 @@ impl Session {
         report::usage(&snapshot, &totals, folder, &all, LARGEST)
     }
 
-    /// The next picture whose text is to be recognised.
+    /// The next picture whose text is to be recognised, or the next page of
+    /// a scanned PDF. Those come first, being the fewer.
     pub fn next_picture(&self) -> Next {
-        lock(&self.pictures).next(self.snapshot().as_ref())
+        let snapshot = self.snapshot();
+        {
+            // Which PDFs are scans shows once they are read.
+            let mut reading = lock(&self.reading);
+            reading.wanted = true;
+            self.read_documents(&mut reading);
+        }
+        let mut documents = lock(&self.documents);
+        let (read, all) = documents.progress(snapshot.as_ref(), None);
+        let scan = lock(&self.scans).next(snapshot.as_ref(), Some(&documents));
+        drop(documents);
+        let next = match scan {
+            Next::Read(_) => return scan,
+            _ => lock(&self.pictures).next(snapshot.as_ref(), None),
+        };
+        match next {
+            Next::Done if read < all || scan == Next::Wait => Next::Wait,
+            next => next,
+        }
     }
 
-    /// The text in the picture `next_picture` gave.
-    pub fn pictured(&self, path: &Path, text: &str) {
-        lock(&self.pictures).put(path, text);
+    /// The text in what `next_picture` gave. Of a page, also how many pages
+    /// the PDF has, or 0 if it does not open.
+    pub fn pictured(&self, file: &Found, text: &str, pages: u32) {
+        match file.page {
+            0 => lock(&self.pictures).put(file, text, vec![]),
+            n => lock(&self.scans).put(file, text, vec![(n, pages)]),
+        }
         let _ = self.tx.send(Request::Known);
     }
 
     /// The picture `next_picture` gave is left for another time.
     pub fn leave_picture(&self) {
         lock(&self.pictures).leave();
+        lock(&self.scans).leave();
     }
 
-    /// How many pictures are read, of how many.
+    /// How many pictures and scanned pages are read, of how many.
     pub fn progress(&self) -> (usize, usize) {
-        lock(&self.pictures).progress(self.snapshot().as_ref())
+        let snapshot = self.snapshot();
+        let documents = lock(&self.documents);
+        let scans = lock(&self.scans).progress(snapshot.as_ref(), Some(&documents));
+        drop(documents);
+        let pictures = lock(&self.pictures).progress(snapshot.as_ref(), None);
+        (scans.0 + pictures.0, scans.1 + pictures.1)
     }
 
-    /// Forget the text of every picture.
+    /// Forget the text of every picture and scan.
     pub fn forget_pictures(&self) {
         lock(&self.pictures).clear();
+        lock(&self.scans).clear();
         let _ = self.tx.send(Request::Known);
     }
 
@@ -473,7 +513,7 @@ fn readable(query: &Query, text: &str) -> bool {
 fn seen(
     ask: &Ask,
     snapshot: &Arc<Snapshot>,
-    texts: [&Mutex<Texts>; 2],
+    texts: [&Mutex<Texts>; 3],
     stale: impl Fn() -> bool + Sync,
 ) -> Vec<Found> {
     let mut found = vec![];
@@ -484,11 +524,15 @@ fn seen(
         return found;
     }
     let query = &ask.query;
-    for (texts, of) in texts.iter().zip([Kind::Image, Kind::Document]) {
+    let kinds = [Kind::Image, Kind::Document, Kind::Document];
+    for (texts, of) in texts.iter().zip(kinds) {
         if query.kind.is_none_or(|k| k == of) {
             found.extend(lock(texts).search(text, snapshot));
         }
     }
+    // A PDF can have both, text and scans.
+    let mut twice = HashSet::new();
+    found.retain(|f: &Found| twice.insert(f.path.clone()));
     let among = (!ask.filters.is_empty() && !found.is_empty()).then(|| {
         // The filters alone, over files that can be among these.
         let kinds = documents::KINDS.join(",");
@@ -511,7 +555,7 @@ fn answer(
     latest: Arc<AtomicU64>,
     sink: Arc<dyn Sink>,
     index: Held,
-    texts: [Arc<Mutex<Texts>>; 2],
+    texts: [Arc<Mutex<Texts>>; 3],
 ) {
     let mut held: Option<(u64, Arc<Snapshot>)> = None;
     let mut wanted: Option<(u64, Ask)> = None;
@@ -563,7 +607,7 @@ fn answer(
             continue;
         };
         let stale = || latest.load(Ordering::Relaxed) != *id;
-        let seen = || seen(ask, snapshot, [&texts[0], &texts[1]], stale);
+        let seen = || seen(ask, snapshot, [&texts[0], &texts[1], &texts[2]], stale);
         let Ask { query, inside, .. } = ask;
         if !asked && !(changed && Instant::now() >= next) {
             // One more text is no reason to read every file again.
