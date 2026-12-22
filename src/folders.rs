@@ -675,6 +675,31 @@ fn combine<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
     })
 }
 
+/// Write the kept map file at `path` as version 2 had it, which knew no
+/// trigrams: seven arrays a block, and a check over those.
+#[cfg(test)]
+pub(crate) fn as_version_2(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let word = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let tail = bytes.len() - 48;
+    let mut end: Vec<u64> = (0..6).map(|i| word(&bytes, tail + i * 8)).collect();
+    assert_eq!(end[..2], [KEPT, KEPT_VERSION]);
+    let table = end[4] as usize;
+    let mut rows = vec![];
+    for b in 0..end[3] as usize {
+        let row = table + b * (ARRAYS * 2 + 1) * 8;
+        let arrays: Vec<u64> = (0..14).map(|i| word(&bytes, row + i * 8)).collect();
+        let parts = arrays.chunks_exact(2).zip(SIZES);
+        let sum = combine(parts.map(|(a, size)| &bytes[a[0] as usize..][..a[1] as usize * size]));
+        rows.extend(arrays);
+        rows.push(sum);
+    }
+    end[1] = 2;
+    bytes.truncate(table);
+    bytes.extend(rows.iter().chain(&end).flat_map(|w| w.to_le_bytes()));
+    std::fs::write(path, bytes).unwrap();
+}
+
 // Blocks a run holds in memory before it goes to a file. Small runs, such
 // as the latest changes, stay in memory.
 const SPILL_AFTER: usize = 32;

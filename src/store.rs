@@ -1588,6 +1588,40 @@ mod tests {
         assert_eq!(run.find_path(Path::new("/r")), None);
     }
 
+    // After an update of the app, the map file 1.0 kept is not trusted to be
+    // laid out as now: the first load reads the copy and writes a new one,
+    // which the next load maps.
+    #[test]
+    fn a_map_kept_by_an_earlier_version_is_written_again() {
+        let _turn = crate::folders::TURNS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dirs = folders();
+        let place = std::env::temp_dir().join(format!("bit-upgrade-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let file = place.join("index.bin");
+        let map = file.with_extension("map");
+        let stop = AtomicBool::new(false);
+        save(&file, &settings(), dirs.iter(), &[], &stop).unwrap();
+        crate::folders::spill_to(Some(place.clone()));
+        let mut saved = load(&file, false).unwrap();
+        let generation = saved.ledger.generation;
+        saved.run = Run::default();
+        let now = fs::read(&map).unwrap();
+        crate::folders::as_version_2(&map);
+        let old = fs::read(&map).unwrap();
+        assert_ne!(old, now);
+        assert!(crate::folders::open_map(&map, generation).is_none());
+        for _ in 0..2 {
+            let loaded = load(&file, false).unwrap();
+            same(&loaded, &dirs);
+            assert!(fs::read(&map).unwrap() == now);
+        }
+        assert!(crate::folders::open_map(&map, generation).is_some());
+        crate::folders::spill_to(None);
+        let _ = fs::remove_dir_all(&place);
+    }
+
     // In the low-memory mode the copy is kept as a map file: the next load
     // maps it instead of reading, one that is damaged is written again, and
     // changes logged since sit on top either way.
