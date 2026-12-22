@@ -47,6 +47,24 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
     )
 }
 
+/// Whom the keyboard is for once a dialog has closed.
+#[derive(Debug, PartialEq)]
+enum Keys {
+    Search,
+    Rows,
+    Usage,
+}
+
+/// Rows picked keep it after a dialog about them. Disk usage has keys of its
+/// own and no search to type into. After anything else it is the search box.
+fn keys_after(dialog: &Dialog, picked: bool, usage: bool) -> Keys {
+    match dialog {
+        _ if usage => Keys::Usage,
+        Dialog::Preview(..) | Dialog::Open(_) | Dialog::Trash(..) if picked => Keys::Rows,
+        _ => Keys::Search,
+    }
+}
+
 impl App {
     pub(super) fn settings(&mut self, ctx: &Context) {
         self.draft = self.config.clone();
@@ -216,7 +234,19 @@ impl App {
             });
         if !close && !modal.should_close() {
             self.dialog = Some(dialog);
+            return;
         }
+        let keys = keys_after(&dialog, !self.selection.is_empty(), self.disk.is_some());
+        self.row_focus = keys == Keys::Rows;
+        ctx.memory_mut(|m| match keys {
+            // Its text and the place in it stay as they were.
+            Keys::Search => m.request_focus(Id::new(if self.quick { "quick" } else { "search" })),
+            _ => {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            }
+        });
     }
 
     fn help(ui: &mut Ui) {
@@ -827,5 +857,24 @@ impl App {
             self.restart(false);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn the_keyboard_goes_where_it_is_of_use_after_a_dialog() {
+    let paths = || vec![PathBuf::from("/a")];
+    let of_rows = [
+        Dialog::Preview("/a".into(), String::new()),
+        Dialog::Open(paths()),
+        Dialog::Trash(paths(), false),
+    ];
+    for dialog in &of_rows {
+        assert_eq!(keys_after(dialog, true, false), Keys::Rows);
+        assert_eq!(keys_after(dialog, false, false), Keys::Search);
+        assert_eq!(keys_after(dialog, true, true), Keys::Usage);
+    }
+    for dialog in [Dialog::Settings, Dialog::Help] {
+        assert_eq!(keys_after(&dialog, true, false), Keys::Search);
+        assert_eq!(keys_after(&dialog, false, false), Keys::Search);
     }
 }
