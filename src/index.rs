@@ -735,6 +735,8 @@ pub struct Snapshot {
     // Folders are listed that have not been read yet, scan or not.
     pub(crate) unread: bool,
     pub skipped: usize,
+    /// A whole location is not there or cannot be read.
+    pub missing: bool,
     pub watch_failed: bool,
     /// Folders checked about once a minute instead of watched live, because
     /// the system allows too few watches. Only Linux counts them.
@@ -1224,6 +1226,7 @@ struct Part {
     scanning: bool,
     unread: bool,
     skipped: usize,
+    missing: bool,
     watch_failed: bool,
     unwatched: usize,
     restored: bool,
@@ -1253,6 +1256,7 @@ fn together(parts: &[Part], sizes: &Arc<Sizes>) -> Arc<Snapshot> {
         all.scanning |= part.scanning;
         all.unread |= part.unread;
         all.skipped += part.skipped;
+        all.missing |= part.missing;
         all.watch_failed |= part.watch_failed;
         all.unwatched += part.unwatched;
         all.restored |= part.restored;
@@ -1356,6 +1360,7 @@ impl Shard<'_> {
             scanning,
             unread: !self.pending.waiting.is_empty() || !self.found.waiting.is_empty(),
             skipped: self.skipped,
+            missing: self.roots.iter().any(|r| !self.tree.dirs.contains(r)),
             watch_failed: self.tree.watch_failed,
             unwatched: self.unwatched,
             restored: self.restored,
@@ -2527,6 +2532,7 @@ pub fn run(
             scanning: true,
             unread: false,
             skipped: 0,
+            missing: false,
             watch_failed: false,
             unwatched: 0,
             restored: false,

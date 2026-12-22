@@ -410,6 +410,7 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     fs::rename(&away, &parked).unwrap();
     let (_, without) = launch(&config, false);
     assert!(has(&without, "stays.txt") && !has(&without, "travels.txt"));
+    assert!(without.missing && !full.missing);
     assert!(!litter.exists());
     assert!(kept(&cache).contains(&"travels.txt".to_owned()));
     let (_, still) = launch(&config, false);
@@ -418,16 +419,17 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     fs::rename(&parked, &away).unwrap();
     let (first, back) = launch(&config, false);
     assert!(first.restored && has(&first, "travels.txt") && has(&back, "travels.txt"));
+    assert!(!back.missing);
 
     // The same while the app runs: gone within moments of being unplugged,
     // and back, with what changed meanwhile, without a restart.
     let engine = Engine::start(&config, &cache);
     engine.until(|s| !s.scanning && has(s, "travels.txt"));
     fs::rename(&away, &parked).unwrap();
-    engine.until(|s| has(s, "stays.txt") && !has(s, "travels.txt"));
+    engine.until(|s| has(s, "stays.txt") && !has(s, "travels.txt") && s.missing);
     fs::write(parked.join("inner/arrived.txt"), b"3").unwrap();
     fs::rename(&parked, &away).unwrap();
-    engine.until(|s| has(s, "travels.txt") && has(s, "arrived.txt"));
+    engine.until(|s| has(s, "travels.txt") && has(s, "arrived.txt") && !s.missing);
     engine.finish();
     fs::remove_file(away.join("inner/arrived.txt")).unwrap();
 

@@ -1,5 +1,12 @@
 use super::*;
 
+// A few files the system keeps to itself are normal, not a fault. A whole
+// location left out, or more than one name in a thousand, is worth a look.
+fn passed_over(s: &biteverything::index::Snapshot) -> Color32 {
+    let few = !s.missing && s.skipped <= s.count / 1000;
+    rgb(if few { 0x21b371 } else { 0xc77512 })
+}
+
 impl App {
     pub(super) fn footer(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let p = ui.painter().clone();
@@ -53,7 +60,7 @@ impl App {
             )
         } else if s.skipped > 0 {
             (
-                rgb(0xc77512),
+                passed_over(s),
                 format!(
                     "{} indexed  ·  {} skipped",
                     number(s.count),
@@ -259,4 +266,18 @@ fn the_footer_gives_way_in_order() {
     // The way out of Disk usage stays longest.
     assert_eq!(fit(all - 1., true), (3, true));
     assert_eq!(fit(600., true), (1, true));
+}
+
+#[test]
+fn a_few_names_passed_over_leave_the_light_green() {
+    let light = |count, skipped, missing| {
+        let mut s = biteverything::index::Snapshot::default();
+        (s.count, s.skipped, s.missing) = (count, skipped, missing);
+        passed_over(&s)
+    };
+    let (green, yellow) = (rgb(0x21b371), rgb(0xc77512));
+    assert_eq!(light(1_229_563, 12, false), green);
+    assert_eq!(light(1_229_563, 12, true), yellow);
+    assert_eq!(light(1_229_563, 5_000, false), yellow);
+    assert_eq!(light(40, 1, false), yellow);
 }
