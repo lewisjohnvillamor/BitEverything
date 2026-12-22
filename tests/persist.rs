@@ -695,9 +695,9 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     );
     let first = store::claim(&file).expect("the first claim");
     assert!(!litter.exists());
-    assert!(store::claim(&file).is_none());
+    assert!(store::claim(&file).is_err());
     drop(first);
-    assert!(store::claim(&file).is_some());
+    assert!(store::claim(&file).is_ok());
     // A log left from an older copy is ignored.
     fs::write(&log, &whole).unwrap();
     let back = store::load(&file, false).unwrap();

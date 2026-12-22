@@ -430,7 +430,8 @@ fn read_run(run: &[u8], version: u32) -> Option<Vec<(Directory, u64)>> {
 pub(crate) fn replace<T>(
     path: &Path,
     stop: &AtomicBool,
-    fill: impl FnOnce(&mut fs::File) -> io::Result<T>,
+    // Given the new file and where it is until it takes the place of the old.
+    fill: impl FnOnce(&mut fs::File, &Path) -> io::Result<T>,
 ) -> io::Result<T> {
     // The names of someone's files are for their eyes only.
     let (mut folder, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
@@ -450,7 +451,7 @@ pub(crate) fn replace<T>(
     let tmp = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
     let written = file.open(&tmp).and_then(|mut file| {
         file.write_all(&[0; HEADER])?;
-        let done = fill(&mut file)?;
+        let done = fill(&mut file, &tmp)?;
         file.sync_data()?;
         Ok(done)
     });
@@ -634,7 +635,7 @@ impl Ledger {
         }
         cursors_and_unread(&mut prefix, cursors, &unread);
         let runs: Vec<Run> = parts.iter().flat_map(|v| v.runs.iter().cloned()).collect();
-        let total = replace(path, stop, |file| {
+        let total = replace(path, stop, |file, _| {
             let mut out = Encoder::new(file, &prefix)?;
             merged_all(&runs, |f, p| {
                 // A path that is not Unicode cannot round-trip through this
@@ -758,7 +759,7 @@ pub fn write_sorted(
         }
     }
     cursors_and_unread(&mut prefix, &[], &[]);
-    replace(path, &AtomicBool::new(false), |file| {
+    replace(path, &AtomicBool::new(false), |file, _| {
         let mut out = Encoder::new(file, &prefix)?;
         fill(&mut |dir: &Directory| {
             if let Some(text) = dir.path.to_str() {
@@ -1121,8 +1122,9 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
 
 /// The right to write the index at `path`, held until the file returned is
 /// dropped. Two writers would each cut off the other's changes, so a
-/// second program, or a second copy of the app, only reads.
-pub fn claim(path: &Path) -> Option<fs::File> {
+/// second program, or a second copy of the app, only reads. The error is
+/// `WouldBlock` only where another program has it.
+pub fn claim(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1130,13 +1132,12 @@ pub fn claim(path: &Path) -> Option<fs::File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_extension("lock"))
-        .ok()?;
-    lock.try_lock().ok()?;
+        .open(path.with_extension("lock"))?;
+    lock.try_lock()?;
     // Only the writer may clear what an interrupted save left: another
     // program's file in progress is not litter.
     clear(path, false);
-    Some(lock)
+    Ok(lock)
 }
 
 /// Remove what an interrupted save left beside the index and, with `all`,

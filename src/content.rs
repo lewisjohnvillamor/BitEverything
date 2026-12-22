@@ -88,11 +88,7 @@ impl Reader {
         #[cfg(unix)]
         {
             // Not through a link swapped in since, and never waiting on a pipe.
-            const NOFOLLOW: i32 = if cfg!(target_os = "macos") {
-                0x100
-            } else {
-                0o400000
-            };
+            const NOFOLLOW: i32 = crate::system::NO_FOLLOW;
             const NONBLOCK: i32 = if cfg!(target_os = "macos") {
                 0x4
             } else {

@@ -172,6 +172,7 @@ fn words(code: i32) -> String {
 #[cfg(target_os = "linux")]
 mod system {
     use crate::rename::{move_new, reason};
+    use biteverything::NO_FOLLOW;
     use std::{
         fs, io,
         os::unix::{
@@ -383,22 +384,17 @@ mod system {
     /// It takes an open file, and only one this app may write to.
     fn portal(path: &Path) -> Result<(), String> {
         const O_PATH: i32 = 0o10_000_000;
-        const O_NOFOLLOW: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
-            0o100_000
-        } else {
-            0o400_000
-        };
         let meta = path.symlink_metadata().map_err(|e| reason(&e))?;
         let file = if meta.is_file() {
             fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .custom_flags(O_NOFOLLOW)
+                .custom_flags(NO_FOLLOW)
                 .open(path)
         } else {
             fs::OpenOptions::new()
                 .read(true)
-                .custom_flags(O_PATH | O_NOFOLLOW)
+                .custom_flags(O_PATH | NO_FOLLOW)
                 .open(path)
         };
         let file = file.map_err(|e| reason(&e))?;

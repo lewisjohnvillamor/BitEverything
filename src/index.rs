@@ -2121,7 +2121,7 @@ pub fn run(
     // Only the program holding the index file writes it. Others start from
     // it and keep their changes to themselves. The claim comes first, so
     // nobody else can write between reading the file and adding to it.
-    let _lock = cache.as_deref().and_then(store::claim);
+    let _lock = cache.as_deref().and_then(|path| store::claim(path).ok());
     let mut saved = cache
         .as_deref()
         .and_then(|path| store::load(path, settings.hidden))

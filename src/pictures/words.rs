@@ -36,6 +36,10 @@ const HEAD: usize = 12;
 const FIXED: usize = 21;
 const MOST_PAYLOAD: usize = 128 << 10;
 
+// The most earlier frames blanked one by one when opening. A crash leaves one
+// or two. Of a file with more it is quicker to write a new one.
+const MOST_LEFT: usize = 1000;
+
 // What a payload starts with.
 const WORDS: u8 = 0;
 const NOTHING: u8 = 1;
@@ -158,11 +162,13 @@ fn header() -> [u8; HEADER] {
     out
 }
 
+#[derive(Default)]
 struct Held {
-    // None once closed.
+    // None once closed, and while there is no file to be had.
     file: Option<File>,
     // The right to write, which only one program has at a time.
     claim: Option<File>,
+    closed: bool,
     // In the order of their keys.
     rows: Vec<Row>,
     // Where the last frame ends, and how much before that is of no use.
@@ -173,9 +179,18 @@ struct Held {
     loose: u64,
     // To be written anew whatever the waste.
     due: bool,
-    // How much was waste or loose when writing anew last failed. It is not
-    // tried again for as little: on a full disk it would fail every time.
+    // Frames of pictures that are gone, but which could not be blanked, and
+    // whether words that should be gone may be in other places too. Tried
+    // again until they are gone.
+    left: Vec<Row>,
+    unclean: bool,
+    // How much was waste or loose when writing anew last failed. Only to be
+    // tidy, it is not tried again for as little: on a full disk it would
+    // fail every time.
     failed: u64,
+    // As a disk that takes no blank frames.
+    #[cfg(test)]
+    stuck: bool,
 }
 
 impl Held {
@@ -183,14 +198,9 @@ impl Held {
     // leaves it, is cut off.
     fn load(file: File, claim: File) -> io::Result<Self> {
         let mut held = Self {
-            file: None,
             claim: Some(claim),
-            rows: vec![],
             end: HEADER as u64,
-            waste: 0,
-            loose: 0,
-            due: false,
-            failed: 0,
+            ..Self::default()
         };
         let total = file.metadata()?.len();
         let mut from = BufReader::with_capacity(1 << 18, &file);
@@ -225,7 +235,7 @@ impl Held {
                 // in it.
                 if at > held.end {
                     held.waste += at - held.end;
-                    held.due = true;
+                    held.unclean = true;
                 }
                 match frame {
                     Some(frame) => {
@@ -249,18 +259,22 @@ impl Held {
         held.file = Some(file);
         // Of two frames for one picture the later counts.
         held.rows.sort_unstable_by_key(|r| (r.key, r.place));
-        let mut old = vec![];
-        held.rows.dedup_by(|later, earlier| {
+        let (rows, left, waste) = (&mut held.rows, &mut held.left, &mut held.waste);
+        rows.dedup_by(|later, earlier| {
             let same = later.key == earlier.key;
             if same {
-                old.push(std::mem::replace(earlier, *later));
+                let old = std::mem::replace(earlier, *later);
+                *waste += old.size();
+                if left.len() <= MOST_LEFT {
+                    left.push(old);
+                }
             }
             same
         });
-        held.rows.shrink_to_fit();
-        for row in &old {
-            held.waste += row.size();
-            held.due |= held.blank(row).is_err();
+        rows.shrink_to_fit();
+        if left.len() > MOST_LEFT {
+            held.left = vec![];
+            held.unclean = true;
         }
         Ok(held)
     }
@@ -272,7 +286,7 @@ impl Held {
     fn file(&self) -> io::Result<&File> {
         self.file
             .as_ref()
-            .ok_or_else(|| io::Error::other("The saved words are closed."))
+            .ok_or_else(|| io::Error::other("The saved words are not open."))
     }
 
     // The whole frame of `row` into `buffer`, if it is still as written.
@@ -286,6 +300,10 @@ impl Held {
         let mut frame = vec![0; HEAD + row.len()];
         frame[HEAD] = BLANK;
         seal(&mut frame);
+        #[cfg(test)]
+        if self.stuck {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         write_at(self.file()?, &frame, row.at())
     }
 }
@@ -307,18 +325,30 @@ impl Words {
     /// program has them open. Reads the whole file, so not for the window's
     /// own thread.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let claim = store::claim(path).ok_or(io::ErrorKind::WouldBlock)?;
         let words = Self {
             path: path.to_owned(),
             writing: Mutex::new(()),
-            held: RwLock::new(Held::load(open(path)?, claim)?),
+            held: RwLock::default(),
             stop: AtomicBool::new(false),
         };
-        if words.read().due {
-            // Tried again by `sync`.
-            let _ = words.rewrite();
-        }
+        words.begin()?;
         Ok(words)
+    }
+
+    // Take what is at `path`, or begin with none. Until that is done nothing
+    // is found or taken.
+    fn begin(&self) -> io::Result<()> {
+        // The claim goes first: it may be on a lock file that was deleted,
+        // which keeps nobody out.
+        *self.change() = Held::default();
+        let claim = store::claim(&self.path)?;
+        let held = Held::load(open(&self.path)?, claim)?;
+        *self.change() = held;
+        // Both are tried again by `sync`.
+        if self.clean().is_err() || self.read().unclean {
+            let _ = self.rewrite();
+        }
+        Ok(())
     }
 
     /// Whether `within` finds what it looks for in the words of a picture, by
@@ -443,7 +473,7 @@ impl Words {
             held.end
         };
         let row = Row::new(frame, end, bytes.len() - HEAD);
-        let old = {
+        {
             let mut held = self.change();
             held.end += bytes.len() as u64;
             held.loose += bytes.len() as u64;
@@ -451,7 +481,7 @@ impl Words {
                 Ok(at) => {
                     let old = std::mem::replace(&mut held.rows[at], row);
                     held.waste += old.size();
-                    Some(old)
+                    held.left.push(old);
                 }
                 Err(at) => {
                     // Not twice the room, as a list otherwise takes.
@@ -459,13 +489,11 @@ impl Words {
                         held.rows.reserve_exact(4096);
                     }
                     held.rows.insert(at, row);
-                    None
                 }
             }
-        };
-        if let Some(old) = old {
-            self.read().blank(&old)?;
         }
+        // The new words are kept. The old ones are tried again by `sync`.
+        let _ = self.clean();
         Ok(true)
     }
 
@@ -487,13 +515,15 @@ impl Words {
         }
     }
 
-    /// Delete the words of these pictures.
+    /// Delete the words of these pictures. On an error they are no longer
+    /// found, but may still be in the file until a `sync` succeeds.
     pub fn remove(&self, keys: &[Key]) -> io::Result<()> {
         let _writing = self.write_to_file();
         self.take_out(keys)
     }
 
-    /// Delete the words of all pictures in `folder` and below it.
+    /// Delete the words of all pictures in `folder` and below it. On an error
+    /// it is as with `remove`.
     pub fn remove_folder(&self, folder: &Path) -> io::Result<()> {
         let _writing = self.write_to_file();
         let mut keys = vec![];
@@ -505,11 +535,10 @@ impl Words {
                 }
             },
         );
-        if keys.is_empty() {
-            return Ok(());
+        if !keys.is_empty() {
+            self.change().due = true;
         }
         self.take_out(&keys)?;
-        self.change().due = true;
         self.read().file()?.sync_data()
     }
 
@@ -518,6 +547,7 @@ impl Words {
         let mut out = vec![];
         {
             let mut held = self.change();
+            held.file()?;
             held.rows.retain(|row| {
                 let stays = !keys.contains(&row.key);
                 if !stays {
@@ -526,39 +556,64 @@ impl Words {
                 stays
             });
             held.waste += out.iter().map(Row::size).sum::<u64>();
+            out.sort_unstable_by_key(|r| r.place);
+            held.left.append(&mut out);
         }
-        out.sort_unstable_by_key(|r| r.place);
+        self.clean()
+    }
+
+    // Blank what is left of pictures that are gone. What cannot be blanked
+    // stays on the list. The rest are blanked all the same.
+    fn clean(&self) -> io::Result<()> {
+        if self.read().left.is_empty() {
+            return Ok(());
+        }
+        let mut left = std::mem::take(&mut self.change().left);
         let mut done = Ok(());
-        for row in &out {
-            // The rest are blanked even where one could not be.
-            done = done.and(self.read().blank(row));
-        }
+        left.retain(|row| {
+            let blanked = self.read().blank(row);
+            let stays = blanked.is_err();
+            if done.is_ok() {
+                done = blanked;
+            }
+            stays
+        });
+        self.change().left = left;
         done
     }
 
     /// Make sure of what was added, for the thread that reads pictures to
     /// call about once a minute and when it pauses. Also writes the file anew
-    /// when a quarter of it is of no use or out of order, which can take a
-    /// second or two.
+    /// when a quarter of it is of no use or out of order, or words that should
+    /// be gone could not be blanked, which can take a second or two. An error
+    /// is no reason to stop: the next call tries again.
     pub fn sync(&self) -> io::Result<()> {
         let _writing = self.write_to_file();
-        let due = {
+        if self.stop.load(Relaxed) {
+            return Err(io::Error::other("The saved words are closed."));
+        }
+        let ours = {
             let held = self.read();
-            held.file()?.sync_data()?;
-            let wrong = held.waste + held.loose;
-            let much = wrong >= 1 << 20 && wrong * 4 >= held.end;
-            (held.due || much) && wrong >= held.failed * 2
+            let there = |file: &Option<File>, path: &Path| {
+                file.as_ref().is_some_and(|file| still_at(file, path))
+            };
+            there(&held.file, &self.path) && there(&held.claim, &self.path.with_extension("lock"))
         };
         // Deleted under the app, by a cleaning tool or by hand: then those
-        // words are not wanted, and what comes after needs a file.
-        if !self.path.try_exists().unwrap_or(true) {
-            let mut held = self.change();
-            held.file = None;
-            let claim = held.claim.take().ok_or(io::ErrorKind::WouldBlock)?;
-            *held = Held::load(open(&self.path)?, claim)?;
-            return Ok(());
+        // words are not wanted, and what comes after needs a file. Without
+        // the lock another program may have begun one by now.
+        if !ours {
+            return self.begin();
         }
-        if due { self.rewrite() } else { Ok(()) }
+        let cleaned = self.clean().is_ok();
+        let (due, synced) = {
+            let held = self.read();
+            let wrong = held.waste + held.loose;
+            let much = wrong >= 1 << 20 && wrong * 4 >= held.end;
+            let tidy = (held.due || much) && wrong >= held.failed * 2;
+            (!cleaned || held.unclean || tidy, held.file()?.sync_data())
+        };
+        if due { self.rewrite() } else { synced }
     }
 
     // Write the file anew without what is of no use, in the order of the
@@ -574,10 +629,9 @@ impl Words {
         let mut rows = Vec::with_capacity(live.len());
         let mut at = HEADER as u64;
         let mut swapping = None;
-        let done = store::replace(&self.path, &self.stop, |new| {
-            new.rewind()?;
+        let done = store::replace(&self.path, &self.stop, |new, at_first| {
+            start(new, at_first)?;
             let mut out = BufWriter::with_capacity(1 << 20, &mut *new);
-            out.write_all(&header())?;
             let mut buffer = vec![];
             for (_, key) in &live {
                 if self.stop.load(Relaxed) {
@@ -613,11 +667,13 @@ impl Words {
                 held.rows = rows;
                 held.end = at;
                 (held.waste, held.loose, held.failed) = (0, 0, 0);
-                held.due = false;
+                (held.due, held.unclean) = (false, false);
+                held.left = vec![];
             }
             Err(_) => held.failed = held.waste + held.loose,
         }
         if held.file.is_none() {
+            // Where this fails, `sync` begins from the file again.
             held.file = Some(open(&self.path)?);
         }
         drop(held);
@@ -630,23 +686,36 @@ impl Words {
     /// or taken after that.
     pub fn close(&self) -> io::Result<()> {
         let (_writing, mut held) = self.end();
-        let done = held.file.take().map_or(Ok(()), |f| f.sync_data());
+        // The last try at words that should be gone.
+        let mut cleaned = Ok(());
+        for row in &held.left {
+            cleaned = cleaned.and(held.blank(row));
+        }
+        held.left = vec![];
+        let synced = held.file.take().map_or(Ok(()), |f| f.sync_data());
         held.claim = None;
-        done
+        held.closed = true;
+        cleaned.and(synced)
     }
 
     /// Delete all words and the file. Nothing is found or taken after that:
-    /// a picture just being read does not bring the file back.
+    /// a picture just being read does not bring the file back. On an error it
+    /// may be called again.
     pub fn forget(&self) -> io::Result<()> {
         let (_writing, mut held) = self.end();
         // Not after `close`: another program may have the file by now.
-        if held.claim.is_none() {
+        if held.closed {
             return Ok(());
         }
         held.file = None;
-        let done = delete(&self.path);
+        if held.claim.is_some() {
+            delete(&self.path)?;
+        } else {
+            forget(&self.path)?;
+        }
         held.claim = None;
-        done
+        held.closed = true;
+        Ok(())
     }
 
     fn end(&self) -> (MutexGuard<'_, ()>, RwLockWriteGuard<'_, Held>) {
@@ -677,8 +746,14 @@ pub fn forget(path: &Path) -> io::Result<()> {
     if !path.exists() && !path.with_extension("lock").exists() {
         return Ok(());
     }
-    // This also clears what an interrupted write left.
-    let _claim = store::claim(path).ok_or(io::ErrorKind::WouldBlock)?;
+    // Where no lock can be had, on a drive without them, nobody holds one, and
+    // the words must not stay for that.
+    let _claim = match store::claim(path) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+        claim => claim,
+    };
+    // What an interrupted write left.
+    store::clear(path, false);
     delete(path)
 }
 
@@ -701,6 +776,26 @@ fn delete(path: &Path) -> io::Result<()> {
 /// What stays the same when a picture is renamed or moved on its drive, and
 /// changes with its contents. None where the system cannot tell.
 pub fn identity(file: &File) -> Option<u64> {
+    let all: Vec<u8> = facts(file)?.iter().flat_map(|n| n.to_le_bytes()).collect();
+    // 0 stands for not known.
+    Some(sum(&all).max(1))
+}
+
+// Whether `file` is what is at `path` now. Yes where the system cannot tell.
+fn still_at(file: &File, path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+        // A pipe put there would be waited on for ever.
+        Ok(now) if !now.is_file() => false,
+        Ok(_) => {
+            let now = File::open(path).ok().and_then(|now| facts(&now));
+            now.zip(facts(file)).is_none_or(|(a, b)| a[..2] == b[..2])
+        }
+    }
+}
+
+// The drive's number and the file's own, then its size and time.
+fn facts(file: &File) -> Option<[u64; 5]> {
     #[cfg(unix)]
     let of = {
         use std::os::unix::fs::MetadataExt;
@@ -727,9 +822,8 @@ pub fn identity(file: &File) -> Option<u64> {
             0,
         ]
     };
-    // Some network drives number no files. 0 stands for not known.
-    let all: Vec<u8> = of.iter().flat_map(|n| n.to_le_bytes()).collect();
-    (of[1] != 0).then(|| sum(&all).max(1))
+    // Some network drives number no files.
+    (of[1] != 0).then_some(of)
 }
 
 fn open(path: &Path) -> io::Result<File> {
@@ -746,6 +840,13 @@ fn open(path: &Path) -> io::Result<File> {
     // rights, which is no reason to do without the words.
     let _ = private(path, &file);
     Ok(file)
+}
+
+// Begin a new file, which only the user may read before there are words in it.
+fn start(file: &mut File, path: &Path) -> io::Result<()> {
+    let _ = private(path, file);
+    file.rewind()?;
+    file.write_all(&header())
 }
 
 #[cfg(unix)]
@@ -1161,6 +1262,173 @@ mod tests {
         assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
     }
 
+    // Every write to the file fails after this, as on a drive that has turned
+    // read-only, until it is opened again.
+    fn no_writes(words: &Words) {
+        words.change().file = Some(File::open(&words.path).unwrap());
+    }
+
+    #[test]
+    fn words_that_could_not_be_blanked_go_later() {
+        let temp = Temp::new("words-stuck");
+        let words = Words::open(&temp.file()).unwrap();
+        for n in 0..9 {
+            add(&words, &format!("/one/{n}.png"), &format!("secret{n}."));
+        }
+        add(&words, "/two/a.png", "first");
+        no_writes(&words);
+        // Not Ok either when asked again, with no such picture known by now.
+        assert!(words.remove_folder("/one".as_ref()).is_err());
+        assert!(words.remove_folder("/one".as_ref()).is_err());
+        assert_eq!(words.len(), 1);
+        assert!(has(&temp.file(), "secret7."));
+        // The new file cannot be written yet either, twice over.
+        for _ in 0..2 {
+            words.stop.store(true, Relaxed);
+            assert!(words.rewrite().is_err());
+            words.stop.store(false, Relaxed);
+        }
+        words.sync().unwrap();
+        assert!(!has(&temp.file(), "secret") && !has(&temp.file(), "/one/"));
+        // Writing works again before the file is closed.
+        no_writes(&words);
+        assert!(
+            words
+                .remove(&[Key::new("/two/a.png".as_ref(), 10, 20)])
+                .is_err()
+        );
+        words.change().file = Some(open(&temp.file()).unwrap());
+        words.close().unwrap();
+        assert!(!has(&temp.file(), "first"));
+        assert!(Words::open(&temp.file()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn words_read_again_count_where_the_old_stay_for_now() {
+        let temp = Temp::new("words-again");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "before");
+        words.change().stuck = true;
+        add(&words, "/p/a.png", "after");
+        assert_eq!(text(&words, "/p/a.png").unwrap(), "after");
+        assert!(has(&temp.file(), "before"));
+        words.sync().unwrap();
+        assert!(!has(&temp.file(), "before"));
+        assert_eq!(text(&words, "/p/a.png").unwrap(), "after");
+    }
+
+    #[test]
+    fn damaged_words_go_however_often_that_fails() {
+        let temp = Temp::new("words-unclean");
+        let words = Words::open(&temp.file()).unwrap();
+        for n in 0..30 {
+            add(&words, &format!("/p/{n:02}.png"), &format!("secret{n:02}."));
+        }
+        words.close().unwrap();
+        let mut bytes = fs::read(temp.file()).unwrap();
+        let at = memchr::memmem::find(&bytes, b"secret07.").unwrap();
+        bytes[at + 8] = b'!';
+        fs::write(temp.file(), &bytes).unwrap();
+        // The new file cannot be written when opening.
+        words.stop.store(true, Relaxed);
+        words.begin().unwrap();
+        assert!(words.rewrite().is_err());
+        assert!(words.len() == 29 && has(&temp.file(), "secret07"));
+        words.stop.store(false, Relaxed);
+        words.sync().unwrap();
+        assert!(!has(&temp.file(), "secret07") && has(&temp.file(), "secret08"));
+        assert_eq!(words.len(), 29);
+    }
+
+    #[test]
+    fn many_frames_for_one_picture_are_not_blanked_one_by_one() {
+        let temp = Temp::new("words-same");
+        let words = Words::open(&temp.file()).unwrap();
+        add(&words, "/p/a.png", "first");
+        words.close().unwrap();
+        let mut bytes = fs::read(temp.file()).unwrap();
+        let (one, frame) = (bytes.len(), bytes[HEADER..].to_vec());
+        for _ in 0..MOST_LEFT + 1 {
+            bytes.extend_from_slice(&frame);
+        }
+        fs::write(temp.file(), &bytes).unwrap();
+        let words = Words::open(&temp.file()).unwrap();
+        assert_eq!(text(&words, "/p/a.png").unwrap(), "first");
+        assert_eq!(fs::read(temp.file()).unwrap().len(), one);
+    }
+
+    #[test]
+    fn a_folder_deleted_under_the_app_begins_again() {
+        let temp = Temp::new("words-folder");
+        let path = temp.0.join("cache").join("pictures.bin");
+        let words = Words::open(&path).unwrap();
+        add(&words, "/p/a.png", "first");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        // There can be no file at first. Then nothing counts as read.
+        fs::create_dir_all(&path).unwrap();
+        for _ in 0..2 {
+            assert!(words.sync().is_err());
+            assert_eq!(words.known(Key::new("/p/a.png".as_ref(), 10, 20)), None);
+            assert!(words.is_empty());
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        words.sync().unwrap();
+        add(&words, "/p/a.png", "again");
+        // As where the new file could not be opened after writing it.
+        words.change().file = None;
+        words.sync().unwrap();
+        assert_eq!(text(&words, "/p/a.png").unwrap(), "again");
+        // Forgotten with no file open, it is deleted all the same.
+        words.change().file = None;
+        words.change().claim = None;
+        words.forget().unwrap();
+        assert!(!path.exists());
+        assert!(words.sync().is_err() && !path.exists());
+    }
+
+    #[test]
+    fn one_writer_also_after_the_lock_was_deleted() {
+        let temp = Temp::new("words-lock");
+        let lock = temp.0.join("pictures.lock");
+        let first = Words::open(&temp.file()).unwrap();
+        add(&first, "/p/a.png", "first");
+        fs::remove_file(temp.file()).unwrap();
+        fs::remove_file(&lock).unwrap();
+        first.sync().unwrap();
+        let refused = Words::open(&temp.file()).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        // The lock alone: the words stay.
+        add(&first, "/p/a.png", "again");
+        fs::remove_file(&lock).unwrap();
+        first.sync().unwrap();
+        assert!(Words::open(&temp.file()).is_err());
+        assert_eq!(text(&first, "/p/a.png").unwrap(), "again");
+        // Another was quicker: it has the file, and the first lets it be.
+        fs::remove_file(temp.file()).unwrap();
+        fs::remove_file(&lock).unwrap();
+        let second = Words::open(&temp.file()).unwrap();
+        add(&second, "/p/b.png", "second");
+        let refused = first.sync().unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        assert!(first.is_empty() && first.forget().is_err());
+        assert_eq!(text(&second, "/p/b.png").unwrap(), "second");
+        second.close().unwrap();
+        assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn without_a_lock_the_reason_is_told_and_words_can_go() {
+        let temp = Temp::new("words-unlocked");
+        fs::write(temp.file(), "secret").unwrap();
+        // It cannot be opened, as on a drive without locks.
+        fs::create_dir(temp.0.join("pictures.lock")).unwrap();
+        let refused = Words::open(&temp.file()).err().unwrap();
+        assert_ne!(refused.kind(), io::ErrorKind::WouldBlock);
+        fs::write(temp.0.join("pictures.77-0.tmp"), "secret").unwrap();
+        forget(&temp.file()).unwrap();
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
     #[test]
     fn the_file_is_put_in_order() {
         let temp = Temp::new("words-order");
@@ -1265,12 +1533,20 @@ mod tests {
         words.close().unwrap();
         // One line a right: this user and the system, and none passed on by
         // the folder.
-        let told = std::process::Command::new("icacls")
-            .arg(temp.file())
-            .output();
-        let told = String::from_utf8_lossy(&told.unwrap().stdout).into_owned();
-        assert_eq!(told.matches(":(F)").count(), 2, "{told}");
-        assert!(!told.contains("(I)"), "{told}");
+        let narrow = |path: &Path| {
+            let told = std::process::Command::new("icacls").arg(path).output();
+            let told = String::from_utf8_lossy(&told.unwrap().stdout).into_owned();
+            assert_eq!(told.matches(":(F)").count(), 2, "{told}");
+            assert!(!told.contains("(I)"), "{told}");
+        };
+        narrow(&temp.file());
         assert_eq!(Words::open(&temp.file()).unwrap().len(), 1);
+        // A new file has them before there are words in it.
+        store::replace(&temp.file(), &AtomicBool::new(false), |new, at_first| {
+            start(new, at_first)?;
+            narrow(at_first);
+            Ok(())
+        })
+        .unwrap();
     }
 }

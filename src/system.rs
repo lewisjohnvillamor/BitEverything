@@ -10,6 +10,16 @@ pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
+/// The flag that opens no link, as each system and processor numbers it.
+#[cfg(unix)]
+pub const NO_FOLLOW: i32 = if cfg!(target_os = "macos") {
+    0x100
+} else if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+    0o100_000
+} else {
+    0o400_000
+};
+
 /// Map over a slice on several threads, keeping its order.
 pub fn spread<T: Sync, R: Send>(
     items: &[T],
@@ -614,5 +624,25 @@ mod usage {
         std::hint::black_box(&held);
         assert!(after.0 >= 32 << 20, "{} bytes", after.0);
         assert!(after.1 > before.1, "{:?} then {:?}", before.1, after.1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod links {
+    // On ARM too, where the flag has another number.
+    #[test]
+    fn a_picture_behind_a_link_is_not_opened() {
+        use std::{fs, os::unix::fs::OpenOptionsExt};
+        let folder = std::env::temp_dir().join(format!("bit-no-follow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let (file, link) = (folder.join("a.png"), folder.join("b.png"));
+        fs::write(&file, "picture").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut open = fs::OpenOptions::new();
+        open.read(true).custom_flags(super::NO_FOLLOW);
+        let (file, link) = (open.open(&file).is_ok(), open.open(&link).is_ok());
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(file && !link);
     }
 }

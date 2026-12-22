@@ -141,12 +141,13 @@ fn open(path: &Path) -> Result<File, Refused> {
     #[cfg(unix)]
     {
         // Not through a link swapped in since, and never waiting on a pipe.
-        const FLAGS: i32 = if cfg!(target_os = "macos") {
-            0x100 | 0x4
+        const NONBLOCK: i32 = if cfg!(target_os = "macos") {
+            0x4
         } else {
-            0o400000 | 0o4000
+            0o4000
         };
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, FLAGS);
+        let flags = crate::system::NO_FOLLOW | NONBLOCK;
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, flags);
     }
     let file = open.open(path).map_err(|_| UNREADABLE)?;
     let now = file.metadata().map_err(|_| UNREADABLE)?;
