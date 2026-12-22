@@ -1,6 +1,15 @@
 name: Desktop builds
 on:
   workflow_dispatch:
+    inputs:
+      pictures:
+        description: Only measure reading the words in pictures on Windows and macOS
+        type: boolean
+        default: false
+      busy:
+        description: Only run the tests of busy folders on Windows, again and again
+        type: boolean
+        default: false
   # The release workflow calls this one, so a release ships the builds that
   # passed these tests. It passes the tag to build.
   workflow_call:
@@ -17,7 +26,155 @@ on:
 permissions:
   contents: read
 jobs:
+  # Run by hand. Makes its own pictures with known words and has each system's
+  # own text recognition read them.
+  pictures:
+    if: inputs.pictures
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-15-intel, macos-15]
+    name: Words in pictures / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Say what Windows has to read with
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-WindowsCapability -Online -Name 'Language.OCR~~~en*' | Format-Table Name, State
+        continue-on-error: true
+      - name: Test
+        run: cargo test --locked --no-default-features --lib --test ocr --no-fail-fast -- --nocapture ocr words picture
+        env:
+          BIT_EXPECT_OCR: 1
+      # Helpers that crash, hang and answer nonsense, and then the real one in
+      # the test's own program. Last a real folder: indexed, read by the
+      # system's own reader, renamed, deleted, started again and forgotten.
+      - name: Test the helper that reads pictures and what is kept of them
+        if: always()
+        run: cargo test --locked --no-default-features --test pictures
+        env:
+          BIT_EXPECT_OCR: 1
+      # The same with the app as people get it: with no console on Windows, in
+      # its bundle on a Mac and as closed in as notarized apps are. With a
+      # damaged picture in the middle, the helper killed once, and the same
+      # real folder.
+      - name: Test the helper of the app itself
+        if: always()
+        run: |
+          cargo build --locked --release
+          if [ "$RUNNER_OS" = macOS ]; then
+            bash packaging/mac.sh
+            codesign --force --options runtime --sign - target/BitEverything.app
+            app=target/BitEverything.app/Contents/MacOS/BitEverything
+          else
+            app=target/release/biteverything.exe
+          fi
+          BIT_HELPER="$PWD/$app" cargo test --locked --no-default-features --test pictures -- real
+        env:
+          BIT_EXPECT_OCR: 1
+      - name: Test the helper from inside the Store package
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          Copy-Item target/release/biteverything.exe target/BitEverything.exe
+          Copy-Item target/release/bite.exe target/bite.exe
+          $built = cargo test --locked --no-default-features --test pictures --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'pictures' }
+          ./packaging/msix.ps1 -Test -Pictures $built.executable
+      - name: Read made-up screenshots and receipts
+        if: always()
+        run: |
+          python -m pip install --quiet pillow==12.0.0
+          python bench/ocr.py make pictures 100
+          cargo run --locked --release --no-default-features --example ocr -- pictures/*.* > read.jsonl
+          python bench/ocr.py score pictures/truth/words.json read.jsonl
+      - name: Say where the reader crashed
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 20
+          sysctl -n machdep.cpu.brand_string machdep.cpu.leaf7_features || true
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*ocr* | head -2); do
+            python - "$f" <<'EOF'
+          import json, sys
+          _, body = open(sys.argv[1]).read().split('\n', 1)
+          d = json.loads(body)
+          print(d['exception'], d.get('termination'), d.get('asi'))
+          images = d['usedImages']
+          for t in d['threads']:
+              if t.get('triggered'):
+                  for x in t['frames'][:40]:
+                      print(images[x['imageIndex']].get('name'), x.get('symbol'), x.get('symbolLocation'))
+          EOF
+          done
+      # What the Mac finds by itself in the same pictures, for comparison.
+      - name: Ask Spotlight for the same words
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          sudo mdutil -i on / || true
+          mkdir -p ~/Pictures/made && cp pictures/*.* ~/Pictures/made/
+          mdimport ~/Pictures/made || true
+          sleep 240
+          mdutil -s /
+          python - <<'EOF'
+          import json, pathlib, re, subprocess
+          home = pathlib.Path.home() / 'Pictures/made'
+          tries = found = 0
+          for line in open('read.jsonl'):
+              one = json.loads(line)
+              name = pathlib.Path(one['file']).name
+              words = [w for w in re.findall('[A-Za-z]{6,}', one.get('text') or '')][:3]
+              for word in words:
+                  out = subprocess.run(['mdfind', '-onlyin', str(home), word], capture_output=True, text=True).stdout
+                  tries += 1
+                  found += name in out
+          named = subprocess.run(['mdfind', '-onlyin', str(home), '-name', 'receipt'], capture_output=True, text=True).stdout
+          print('Spotlight: words', tries, 'found', found, '; receipts known by name', len(named.splitlines()))
+          EOF
+  # Run by hand, for what goes wrong only now and then.
+  busy:
+    if: inputs.busy
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3, 4]
+    name: Busy folders / ${{ matrix.turn }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure how far a listing lags behind the journal
+        run: cargo test --locked --no-default-features --test busy -- --ignored --nocapture
+      - name: Test busy folders ten times
+        env:
+          BIT_TRACE: 1
+        run: |
+          failed=0
+          for turn in 1 2 3 4 5 6 7 8 9 10; do
+            echo "turn $turn"
+            cargo test --locked --no-default-features --test busy -- --nocapture constant || failed=$((failed + 1))
+          done
+          echo "$failed of 10 failed"
+          [ "$failed" = 0 ]
   package:
+    if: ${{ !inputs.pictures && !inputs.busy }}
     strategy:
       fail-fast: false
       matrix:

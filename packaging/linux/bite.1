@@ -9,7 +9,8 @@ bite \- find files by name from the command line
 searches file and folder names with the same index and filters as
 .BR biteverything (1).
 While the app is running it asks the app's live index. Otherwise it
-searches the saved index, and builds one first when there is none.
+searches the saved index, and builds one first when there is none. It
+saves none when the app is set not to keep its index.
 .PP
 Every word must appear in the name, in any case. Filters work as in the
 app: ext:pdf, size:>10mb, date:7d, path:projects, regex:^img_\(rsd+,
@@ -37,7 +38,8 @@ show the help
 .B \-\-
 treat the words that follow as words, even when they start with \-
 .SH EXIT STATUS
-0 when something matched, 1 when nothing did.
+0 when something matched, 1 when nothing did, 2 when the search could not
+be run.
 .SH EXAMPLES
 .TP
 .B bite invoice ext:pdf

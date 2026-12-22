@@ -3,8 +3,16 @@ name: Store certification check
 # the Windows App Certification Kit on it, as Partner Center recommends before
 # every submission. The job fails when the kit's overall result is FAIL, or
 # when the report has no readable overall result.
+# Store update (store-update.yml) calls this for a release's tag and sends the
+# package it makes, so the actions here are pinned to exact versions.
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build, such as refs/tags/v1.0.2. Empty builds the triggering commit.
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -12,10 +20,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - name: Build the app
         run: ./packaging/windows.ps1
       # Makes dist/*.msix and dist/*.msixupload, and with -Test also a copy
@@ -78,7 +89,7 @@ jobs:
           }
           $esc = { param($s) [System.Net.WebUtility]::HtmlEncode($s) }
           $md = @("## Windows App Certification Kit: $(Word $overall)", '',
-                  "Package: ``$(Split-Path -Leaf (Get-Item dist/*.msixupload).FullName)``, commit ``$env:GITHUB_SHA``", '',
+                  "Package: ``$(Split-Path -Leaf (Get-Item dist/*.msixupload).FullName)``, commit ``$(git rev-parse HEAD)``", '',
                   '| Requirement | Test | Result | Messages |', '| --- | --- | --- | --- |')
           $md += $rows | ForEach-Object { "| $($_.Group) | $($_.Test) | **$($_.Result)** | $($_.Details) |" }
           $md += '', "Passed $(@($rows | ? Result -eq 'PASSED').Count), warnings $(@($rows | ? Result -eq 'WARNING').Count), failed $(@($rows | ? Result -eq 'FAILED').Count), of $(@($rows).Count) tests."
@@ -94,13 +105,13 @@ jobs:
           $html -join "`n" | Set-Content -Encoding utf8 appcert/appcert-summary.html
           "overall=$(Word $overall)" >> $env:GITHUB_OUTPUT
           Write-Host "Overall result: $(Word $overall)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: appcert-report
           path: appcert/*
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: BitEverything-Store-upload

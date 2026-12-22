@@ -26,6 +26,7 @@ Requires:       libxkbcommon.so.0()(64bit)
 Requires:       libxkbcommon-x11.so.0()(64bit)
 Requires:       xdg-utils
 Recommends:     xdg-desktop-portal
+Suggests:       tesseract
 
 %description
 BitEverything searches the names of files and folders in the locations

@@ -1,4 +1,46 @@
 use super::*;
+
+/// A number of these, which are named in the plural.
+pub fn counted(n: usize, what: &str) -> String {
+    let one = |what: &str| {
+        let one = what.replacen("results", "result", 1);
+        one.replacen("matches", "match", 1)
+    };
+    format!(
+        "{} {}",
+        number(n),
+        if n == 1 { one(what) } else { what.into() }
+    )
+}
+
+#[test]
+fn one_result_is_not_several() {
+    assert_eq!(counted(1, "results"), "1 result");
+    assert_eq!(counted(1, "close matches"), "1 close match");
+    assert_eq!(counted(1, "results so far"), "1 result so far");
+    assert_eq!(counted(0, "results"), "0 results");
+    assert_eq!(counted(2, "results so far"), "2 results so far");
+}
+
+/// How many of these, from the end, fit in `room` with `gap` before each.
+fn fitting(widths: &[f32], gap: f32, room: f32) -> usize {
+    let mut left = room;
+    let fits = |w: &&f32| {
+        left -= *w + gap;
+        left >= 0.
+    };
+    widths.iter().rev().take_while(fits).count()
+}
+
+#[test]
+fn key_hints_give_way_from_the_first_on() {
+    let widths = [60., 140., 70.];
+    assert_eq!(fitting(&widths, 20., 330.), 3);
+    assert_eq!(fitting(&widths, 20., 329.), 2);
+    assert_eq!(fitting(&widths, 20., 100.), 1);
+    assert_eq!(fitting(&widths, 20., 50.), 0);
+}
+
 impl App {
     pub fn switch_mode(&mut self, ctx: &Context, quick: bool) {
         if !self.quick && quick {
@@ -85,6 +127,7 @@ impl App {
                     Rect::from_min_size(r.left_top() + vec2(39., 3.), vec2(r.width() - 60., 24.));
                 let renaming = self.rename_box(ui, &item, place);
                 let (d, e) = self.results.row(i);
+                let mark = self.found_in(i);
                 let p = ui.painter();
                 symbol(
                     p,
@@ -98,10 +141,12 @@ impl App {
                     },
                 );
                 if !renaming {
+                    let at = pos2(r.right() - 16., r.top() + 15.);
+                    let taken = mark.map_or(0., |m| tag(p, at, m) + 8.);
                     clipped(
                         p,
                         r.left_top() + vec2(47., 15.),
-                        r.width() - 68.,
+                        r.width() - 68. - taken,
                         &d.name(e),
                         bold(14.),
                         ink(),
@@ -116,6 +161,11 @@ impl App {
                     muted(),
                 );
                 accessible(ui, &resp, &d.name(e), Some(selected));
+                if let Some(mark) = mark {
+                    ui.ctx().accesskit_node_builder(resp.id, |n| {
+                        n.set_description(format!("Found {mark}"))
+                    });
+                }
                 resp.context_menu(|ui| {
                     if let Some(chosen) = self.menu(ui) {
                         action = Some(chosen);
@@ -153,6 +203,10 @@ impl App {
                     Align2::CENTER_CENTER,
                     if self.loading {
                         "Indexing…"
+                    } else if self.results.partial {
+                        "Reading files…"
+                    } else if self.unread() > 0 || self.pictures_left().is_some() {
+                        "No matches so far"
                     } else {
                         "No matches"
                     },
@@ -166,28 +220,33 @@ impl App {
             "Updating"
         } else if self.results.partial {
             "results so far"
+        } else if self.unread() > 0 {
+            "results so far, files still to read"
+        } else if self.results.cut_short() {
+            "results, stopped before every file was read"
         } else if self.results.loose {
             "close matches"
         } else {
             "results"
         };
-        label(
-            &p,
-            pos2(20., h - 19.),
-            if self.selection.len() > 1 {
-                self.picked_text()
-            } else {
-                format!("{} {status}", number(self.results.total))
-            },
-            FontId::proportional(12.),
-            muted(),
-        );
-        p.text(
-            pos2(w - 20., h - 19.),
-            Align2::RIGHT_CENTER,
-            format!("{OPEN_KEY}   Open      {REVEAL_KEY}   {REVEAL}      Esc   Dismiss"),
-            FontId::proportional(12.),
-            muted(),
-        );
+        let text = if self.selection.len() > 1 {
+            self.picked_text()
+        } else {
+            counted(self.results.total, status)
+        };
+        let font = || FontId::proportional(12.);
+        let whole = p.layout_no_wrap(text.clone(), font(), muted()).size().x;
+        clipped(&p, pos2(20., h - 19.), w - 40., &text, font(), muted());
+        // The keys, those there is no room for left out.
+        let keys = [(OPEN_KEY, "Open"), (REVEAL_KEY, REVEAL), ("Esc", "Dismiss")]
+            .map(|(key, does)| p.layout_no_wrap(format!("{key}   {does}"), font(), muted()));
+        let widths = [0, 1, 2].map(|i: usize| keys[i].size().x);
+        let shown = fitting(&widths, 20., w - 40. - whole);
+        let mut right = w - 20.;
+        for galley in keys.into_iter().rev().take(shown) {
+            let at = pos2(right - galley.size().x, h - 19. - galley.size().y / 2.);
+            right = at.x - 20.;
+            p.galley(at, galley, muted());
+        }
     }
 }

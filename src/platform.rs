@@ -32,6 +32,43 @@ pub fn packaged() -> bool {
     false
 }
 
+/// Show where a newer version would be: the Store's page for a copy from the
+/// Store, else the download page in the browser. The app itself connects to
+/// nothing, so it cannot tell whether there is one.
+pub fn updates(ctx: &eframe::egui::Context) -> io::Result<()> {
+    #[cfg(windows)]
+    if packaged() {
+        let page = "ms-windows-store://pdp/?ProductId=9PL00NB221S7";
+        return shown(page.encode_utf16().chain([0]).collect());
+    }
+    let page = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
+    ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
+    Ok(())
+}
+
+// Have Windows open `what`, which ends with a NUL and is never shell text.
+#[cfg(windows)]
+fn shown(what: Vec<u16>) -> io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // The text ends with a NUL and outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            what.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other("Windows could not open this item."))
+    }
+}
+
 /// Where the index is kept between launches.
 pub fn cache() -> Option<PathBuf> {
     ProjectDirs::from("com", "BitEverything", "BitEverything")
@@ -357,11 +394,64 @@ pub fn load() -> (Settings, Option<String>) {
 }
 
 pub fn save(settings: &Settings) -> io::Result<()> {
-    let path = config()?;
-    fs::create_dir_all(path.parent().unwrap())?;
+    put(&config()?, &serde_json::to_vec_pretty(settings)?)
+}
+
+/// Write a file whole or not at all, for the person's own account alone to
+/// read.
+pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+    // One that a crash left could be open to others.
+    let _ = fs::remove_file(&tmp);
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    io::Write::write_all(&mut open.open(&tmp)?, bytes)?;
     fs::rename(tmp, path)
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_kept_is_for_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("bit-owner-{}", std::process::id()));
+    let file = folder.join("some.json");
+    for text in ["{}", "{\"a\": 1}"] {
+        put(&file, text.as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // As versions before 1.1 left it.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What tells Explorer to show the item at `path`. No Windows path has a quote
+/// in it, and none but a drive such as `C:\` ends in what could escape one.
+#[cfg(any(windows, test))]
+fn select(path: &Path) -> std::ffi::OsString {
+    let quote = if path.to_string_lossy().ends_with('\\') {
+        ""
+    } else {
+        "\""
+    };
+    let mut all = std::ffi::OsString::from("/select,");
+    all.push(quote);
+    all.push(path);
+    all.push(quote);
+    all
+}
+
+#[test]
+fn explorer_gets_a_path_with_a_comma_whole() {
+    assert_eq!(select(Path::new(r"C:\a,b.txt")), r#"/select,"C:\a,b.txt""#);
+    assert_eq!(select(Path::new(r"C:\")), r"/select,C:\");
 }
 
 /// Open `path`, or with `reveal` show it in the file manager. A problem
@@ -381,32 +471,14 @@ pub fn launch(
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
         let _ = failed;
         if !reveal {
-            let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-            // file is a NUL-terminated absolute filesystem path, never shell text.
-            let result = unsafe {
-                ShellExecuteW(
-                    null_mut(),
-                    null(),
-                    file.as_ptr(),
-                    null(),
-                    null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            return if result as usize > 32 {
-                Ok(())
-            } else {
-                Err(io::Error::other("Windows could not open this item."))
-            };
+            return shown(path.as_os_str().encode_wide().chain([0]).collect());
         }
         let mut cmd = Command::new("explorer.exe");
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
-        cmd.arg(arg);
+        // Taken as it is: quotes around all of it, or none, and Explorer
+        // reads a comma in the path as the end of it.
+        std::os::windows::process::CommandExt::raw_arg(&mut cmd, select(path));
         // Explorer ends with code 1 even when it shows the item, so only a
         // failure to start it counts.
         let mut child = cmd.spawn()?;

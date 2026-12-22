@@ -6,7 +6,8 @@ How to search:
 • Type any words of a name, in any order. Use "quotes" for an exact phrase and -word to leave a word out.
 • Filter by extension, size, date and path: ext:pdf, size:>10mb, date:7d, path:projects.
 • Match name patterns with regex:, for example regex:^img_\d{4}\.jpg$.
-• Find the text inside files with content:. Files are read only when a search asks for it, and nothing that is read is kept.
+• Find the text inside files with content:, or turn on Inside files at the foot of the window to have every search look inside documents, text and code too. Nothing that is read there is kept.
+• Find screenshots, scans and photos by the words in them. Pick the folders in Settings, and Windows' own text recognition reads the pictures on your PC. The words are saved on your PC until you choose Forget.
 
 Made for Windows:
 • Light and dark themes in the Windows 11 style, with Segoe UI and your accent colour.
@@ -17,6 +18,6 @@ Made for Windows:
 • The app shows its own memory and processor use as it runs.
 • Includes bite, a command-line tool that searches the same index from any terminal.
 
-BitEverything has no account, telemetry or advertising, and it makes no internet connections. File names, sizes and dates stay on your computer.
+BitEverything has no account, telemetry or advertising, and it makes no internet connections. File names, sizes, dates and the words read in pictures stay on your computer.
 
 BitEverything is free and open source under the MIT license. There are no purchases inside the app.

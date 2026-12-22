@@ -410,6 +410,7 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     fs::rename(&away, &parked).unwrap();
     let (_, without) = launch(&config, false);
     assert!(has(&without, "stays.txt") && !has(&without, "travels.txt"));
+    assert!(without.missing && !full.missing);
     assert!(!litter.exists());
     assert!(kept(&cache).contains(&"travels.txt".to_owned()));
     let (_, still) = launch(&config, false);
@@ -418,16 +419,17 @@ fn the_file_follows_the_locations_and_outlasts_an_unplugged_one() {
     fs::rename(&parked, &away).unwrap();
     let (first, back) = launch(&config, false);
     assert!(first.restored && has(&first, "travels.txt") && has(&back, "travels.txt"));
+    assert!(!back.missing);
 
     // The same while the app runs: gone within moments of being unplugged,
     // and back, with what changed meanwhile, without a restart.
     let engine = Engine::start(&config, &cache);
     engine.until(|s| !s.scanning && has(s, "travels.txt"));
     fs::rename(&away, &parked).unwrap();
-    engine.until(|s| has(s, "stays.txt") && !has(s, "travels.txt"));
+    engine.until(|s| has(s, "stays.txt") && !has(s, "travels.txt") && s.missing);
     fs::write(parked.join("inner/arrived.txt"), b"3").unwrap();
     fs::rename(&parked, &away).unwrap();
-    engine.until(|s| has(s, "travels.txt") && has(s, "arrived.txt"));
+    engine.until(|s| has(s, "travels.txt") && has(s, "arrived.txt") && !s.missing);
     engine.finish();
     fs::remove_file(away.join("inner/arrived.txt")).unwrap();
 
@@ -695,9 +697,9 @@ fn a_save_writes_only_what_changed_and_a_damaged_log_loses_only_its_tail() {
     );
     let first = store::claim(&file).expect("the first claim");
     assert!(!litter.exists());
-    assert!(store::claim(&file).is_none());
+    assert!(store::claim(&file).is_err());
     drop(first);
-    assert!(store::claim(&file).is_some());
+    assert!(store::claim(&file).is_ok());
     // A log left from an older copy is ignored.
     fs::write(&log, &whole).unwrap();
     let back = store::load(&file, false).unwrap();
@@ -961,4 +963,113 @@ fn a_location_logged_since_the_copy_is_kept_when_unplugged() {
     e.finish();
     assert!(!shown, "a folder of the unplugged location is searchable");
     assert!(dormant > 0, "what was saved of the location was lost");
+}
+
+// Stopped before any location was looked at, as when the app is closed right
+// after Settings was saved.
+fn cut_short(config: &Settings, cache: &Path) {
+    let stop = Arc::new(AtomicBool::new(true));
+    index::run(config.clone(), Some(cache.to_owned()), stop, |_| {});
+}
+
+#[test]
+fn an_early_stop_keeps_what_was_saved() {
+    let tmp = Temp::new("early");
+    let (here, away) = (tmp.0.join("here"), tmp.0.join("away"));
+    let cache = tmp.0.join("cache").join("index.bin");
+    for root in [&here, &away, &tmp.0.join("new")] {
+        fs::create_dir_all(root.join("inner")).unwrap();
+    }
+    fs::write(here.join("inner/stays.txt"), b"1").unwrap();
+    fs::write(away.join("inner/travels.txt"), b"2").unwrap();
+    settle();
+    let mut config = settings(&here);
+    config.roots.push(away.clone());
+    let engine = Engine::start(&config, &cache);
+    engine.until(|s| !s.scanning);
+    engine.finish();
+    let before = kept(&cache);
+    assert!(before.contains(&"stays.txt".to_owned()) && before.contains(&"travels.txt".into()));
+
+    fs::rename(&away, tmp.0.join("unplugged")).unwrap();
+    config.roots.push(tmp.0.join("new"));
+    cut_short(&config, &cache);
+    assert_eq!(kept(&cache), before);
+    // It was written for the new settings, not left as it was.
+    let saved = store::load(&cache, false).unwrap();
+    assert_eq!(saved.roots.len(), 3);
+}
+
+#[test]
+fn a_folder_let_in_again_is_found_after_an_early_stop() {
+    let tmp = Temp::new("allowed");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("cache").join("index.bin");
+    fs::create_dir_all(root.join("sub/work")).unwrap();
+    fs::write(root.join("sub/work/plan.txt"), b"1").unwrap();
+    settle();
+    let mut config = settings(&root);
+    config.excluded = vec![root.join("sub/work")];
+    let engine = Engine::start(&config, &cache);
+    let s = engine.until(|s| !s.scanning);
+    assert!(!has(&s, "plan.txt"));
+    engine.finish();
+    config.excluded.clear();
+    cut_short(&config, &cache);
+    let engine = Engine::start(&config, &cache);
+    // By the end of the scan, not some time after it.
+    let s = engine.until(|s| !s.scanning);
+    assert!(has(&s, "plan.txt"));
+    engine.finish();
+}
+
+#[test]
+fn names_an_older_version_only_wrote_down_are_left_out() {
+    let tmp = Temp::new("patterns");
+    let root = tmp.0.join("root");
+    let cache = tmp.0.join("cache").join("index.bin");
+    fs::create_dir_all(&root).unwrap();
+    let mut dir = Directory::new(Arc::from(root.as_path()));
+    for name in ["a.tmp", "b.txt"] {
+        fs::write(root.join(name), b"1").unwrap();
+        dir.push(name, false, 1, 1);
+    }
+    let mut config = settings(&root);
+    config.excluded = vec!["*.tmp".into(), root.join("gone")];
+    store::write_sorted(&cache, &config, |each| each(&dir)).unwrap();
+    let mut bytes = fs::read(&cache).unwrap();
+    bytes[8..12].copy_from_slice(&7_u32.to_le_bytes());
+    fs::write(&cache, bytes).unwrap();
+    let saved = store::load(&cache, false).unwrap();
+    assert_eq!(saved.excluded, [root.join("gone")]);
+    let engine = Engine::start(&config, &cache);
+    let first = engine.next();
+    assert!(first.restored && has(&first, "b.txt") && !has(&first, "a.tmp"));
+    engine.finish();
+}
+
+// Names that are not Unicode cannot be shown. A Mac does not allow them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_passed_over_is_counted_once_and_while_it_is_there() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = Temp::new("passed");
+    let root = tmp.0.join("root");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let odd = root
+        .join("sub")
+        .join(std::ffi::OsStr::from_bytes(b"odd\xff.txt"));
+    fs::write(&odd, b"1").unwrap();
+    let engine = Engine::start(&settings(&root), &tmp.0.join("cache/index.bin"));
+    assert_eq!(engine.until(|s| !s.scanning).skipped, 1);
+    // Each new folder has its parent listed anew.
+    for n in 0..3 {
+        fs::create_dir(root.join(format!("sub/{n}"))).unwrap();
+        let s = engine.until(|s| has(s, &n.to_string()));
+        assert_eq!(s.skipped, 1);
+    }
+    fs::remove_file(&odd).unwrap();
+    fs::create_dir(root.join("sub/last")).unwrap();
+    assert!(within(&engine, 20, |s| s.skipped == 0));
+    engine.finish();
 }

@@ -1,11 +1,12 @@
 use biteverything::{
     index::{self, Settings, Snapshot},
+    pictures::{News, Pictures},
     search::{Query, Results},
 };
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
@@ -18,6 +19,8 @@ enum Request {
     Index(Arc<Snapshot>),
     // The window is on screen again.
     Look,
+    // More words were read in pictures, or some are gone.
+    Words,
 }
 
 /// How often changes to the index are searched and painted while they keep
@@ -37,40 +40,110 @@ struct Pace {
     changed: bool,
     // When the last search began, and how long it took.
     last: Option<(Instant, Duration)>,
+    // Files or pictures are still to be looked into for the changes so far.
+    owed: bool,
+    // As `last`, of the last time any were, in the time the processor took.
+    read: Option<(Instant, Duration)>,
+    // They are being looked into now, away from the names.
+    reading: bool,
+    // How many files are owed, and while many more come each time, when that
+    // began and when they last did.
+    files: usize,
+    coming: Option<(Instant, Instant)>,
 }
 
 impl Pace {
     /// How long until the next search, or None while there is no need of one.
     fn due(&self, seen: bool) -> Option<Duration> {
-        match self.last {
-            _ if self.asked => Some(Duration::ZERO),
-            _ if !self.changed => None,
-            None => Some(Duration::ZERO),
+        // What takes long is not done more than a tenth of the time: a large
+        // index, or files read for what is inside them, which would keep the
+        // disk busy for as long as the query stands.
+        let after = |last: Option<(Instant, Duration)>, least: Duration| match last {
+            None => Duration::ZERO,
             Some((began, took)) => {
-                // What takes long is not done more than a tenth of the time:
-                // a large index, or files read for what is inside them, which
-                // would keep the disk busy for as long as the query stands.
-                let pace = (took * 10).min(REST).max(if seen { PACE } else { UNSEEN });
-                Some(pace.saturating_sub(began.elapsed()))
+                let pace = (took * 10).min(REST).max(if seen { least } else { UNSEEN });
+                pace.saturating_sub(began.elapsed())
             }
+        };
+        if self.asked {
+            return Some(Duration::ZERO);
         }
+        let names = self.changed.then(|| after(self.last, PACE));
+        let owed = self.owed && !self.reading;
+        let files = owed.then(|| {
+            // Those of one copy or build are read together, not a first few
+            // of them and the others only after a long rest.
+            let all = self.coming.map_or(Duration::ZERO, |(first, last)| {
+                let quiet = PACE.saturating_sub(last.elapsed());
+                quiet.min(LONGEST.saturating_sub(first.elapsed()))
+            });
+            after(self.read, READING).max(all)
+        });
+        names.into_iter().chain(files).min()
     }
 
-    /// A search that began then is done.
-    fn done(&mut self, began: Instant) {
+    /// So many files are owed after a search that began then.
+    fn owes(&mut self, began: Instant, files: usize) {
+        if files > self.files + MANY {
+            let first = self.coming.map_or(began, |c| c.0);
+            self.coming = Some((first, Instant::now()));
+        }
+        self.files = files;
+    }
+
+    /// What is owed is being looked into from now on.
+    fn reads(&mut self) {
+        (self.owed, self.reading) = (false, true);
+        (self.files, self.coming) = (0, None);
+    }
+
+    /// That is over. It began then and took the processor so long.
+    fn has_read(&mut self, began: Instant, cost: Duration) {
+        (self.reading, self.read) = (false, Some((began, cost)));
+    }
+
+    /// A search that began then is done, and `owes` says whether files are
+    /// left to look into. `read` is the time the processor took where it
+    /// looked into some, and `names` how long the names alone take, where
+    /// the next change can be searched without that.
+    fn done(
+        &mut self,
+        began: Instant,
+        names: Option<Duration>,
+        read: Option<Duration>,
+        owes: bool,
+    ) {
+        let took = names.unwrap_or_else(|| began.elapsed().max(read.unwrap_or_default()));
         *self = Self {
-            last: Some((began, began.elapsed())),
+            last: Some((began, took)),
+            owed: owes,
+            read: read.map(|cost| (began, cost)).or(self.read),
+            reading: self.reading,
+            files: self.files,
+            coming: self.coming,
             ..Self::default()
         };
     }
 }
 
+/// How often files that came or changed are looked into at most, and pictures
+/// for the words read in them since.
+const READING: Duration = Duration::from_secs(2);
+/// So many more files at once are not all of them yet: the others are waited
+/// for, though not longer than this.
+const MANY: usize = 20;
+const LONGEST: Duration = Duration::from_secs(10);
+/// How often it is seen whether files are read by now.
+const TICK: Duration = Duration::from_millis(20);
 /// The longest a search inside files rests before a change to the index has
 /// them read again.
 const REST: Duration = Duration::from_secs(60);
 /// How many matches inside files are kept for scrolling. A longer page would
 /// mean reading every file again.
 const KEPT: usize = 100_000;
+/// How many names are there to scroll while files are still being read, when
+/// a longer page cannot be asked for.
+const NAMES: usize = 10_000;
 
 /// What a query that finds nothing may have meant.
 enum Near {
@@ -203,6 +276,57 @@ impl Sums {
     }
 }
 
+/// What reads the words in pictures, where that is turned on, and the newest
+/// index for it to find them in. It outlives the indexers that fill it. While
+/// it is off all it does is to note where the index is.
+#[derive(Default)]
+pub struct Album(Mutex<(Option<Pictures>, Weak<Snapshot>)>, Arc<Mutex<Told>>);
+
+/// Who hears of words read in pictures.
+type Told = Option<(Sender<Request>, Arc<OnceLock<Context>>)>;
+
+impl Album {
+    fn tell(&self, requests: Sender<Request>, window: Arc<OnceLock<Context>>) {
+        *self.1.lock().unwrap() = Some((requests, window));
+    }
+
+    fn give(&self, snapshot: &Arc<Snapshot>) {
+        let mut held = self.0.lock().unwrap();
+        held.1 = Arc::downgrade(snapshot);
+        if let Some(pictures) = &held.0 {
+            pictures.give(snapshot);
+        }
+    }
+
+    /// Reads with this from now on, or no more. Returns what it was before.
+    pub fn set(&self, pictures: Option<Pictures>) -> Option<Pictures> {
+        if let Some(pictures) = &pictures {
+            let told = self.1.clone();
+            pictures.watch(move |news| {
+                let Some((requests, window)) = &*told.lock().unwrap() else {
+                    return;
+                };
+                match news {
+                    News::Words => {
+                        let _ = requests.send(Request::Words);
+                    }
+                    News::Progress => repaint(window),
+                }
+            });
+        }
+        let mut held = self.0.lock().unwrap();
+        if let (Some(pictures), Some(snapshot)) = (&pictures, held.1.upgrade()) {
+            pictures.give(&snapshot);
+        }
+        std::mem::replace(&mut held.0, pictures)
+    }
+
+    /// Asks what reads them, or None while that is off.
+    pub fn ask<R>(&self, what: impl FnOnce(&Pictures) -> R) -> Option<R> {
+        self.0.lock().unwrap().0.as_ref().map(what)
+    }
+}
+
 /// Answers what is asked of the index, on a thread of its own.
 struct Searches {
     requests: Receiver<Request>,
@@ -212,11 +336,36 @@ struct Searches {
     current: Arc<AtomicU64>,
     quit: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    #[cfg(test)]
+    slow: Arc<Slow>,
+}
+
+/// Files as slow to read as a test needs them, however fast the machine is.
+#[cfg(test)]
+#[derive(Default)]
+struct Slow {
+    // While set, reading the files that changed does not come to its end.
+    on: AtomicBool,
+    // Such a reading has begun.
+    begun: AtomicBool,
+}
+
+#[cfg(test)]
+impl Slow {
+    fn end(&self, quit: &AtomicBool) {
+        while self.on.load(Ordering::Acquire) && !quit.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl Searches {
     /// Until `quit` is set or nobody can ask any more.
-    fn keep(self, mut query: Query) {
+    fn keep(self, query: Query) {
+        thread::scope(|scope| self.keep_in(scope, query));
+    }
+
+    fn keep_in<'s>(&'s self, scope: &'s thread::Scope<'s, '_>, mut query: Query) {
         let Self {
             requests,
             window,
@@ -224,6 +373,8 @@ impl Searches {
             current,
             quit,
             seen,
+            #[cfg(test)]
+            slow,
         } = self;
         let mut data: Option<Arc<Snapshot>> = None;
         let mut id = 0;
@@ -234,6 +385,9 @@ impl Searches {
         let mut tried: Option<Near> = None;
         // Whether close matches were the last thing handed over.
         let mut loose = false;
+        // Files that came or changed are looked into on a thread of its own,
+        // so that the names go on following the index, however slow a file is.
+        let mut reader: Option<thread::ScopedJoinHandle<'s, Read>> = None;
         // The query given at the start is as good as typed.
         let mut pace = Pace {
             asked: true,
@@ -242,7 +396,12 @@ impl Searches {
         loop {
             let due = |pace: &Pace| pace.due(seen.load(Ordering::Relaxed));
             // Before there is an index there is nothing to search.
-            let first = match due(&pace).filter(|_| data.is_some()) {
+            let wait = due(&pace).filter(|_| data.is_some());
+            let wait = match reader {
+                Some(_) => Some(wait.map_or(TICK, |w| w.min(TICK))),
+                None => wait,
+            };
+            let first = match wait {
                 Some(wait) => requests.recv_timeout(wait),
                 None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -261,8 +420,14 @@ impl Searches {
                         id = n;
                         query = q;
                         pace.asked = true;
+                        // It ends by itself, as another search is wanted.
+                        (reader, pace.reading) = (None, false);
                     }
-                    Request::Look => pace.last = None,
+                    Request::Look => (pace.last, pace.read) = (None, None),
+                    // Nothing is due for them while no search asks for them.
+                    Request::Words => {
+                        pace.owed |= last.as_ref().is_some_and(|(q, r)| r.owes(q));
+                    }
                 }
             }
             if quit.load(Ordering::Acquire) {
@@ -271,7 +436,14 @@ impl Searches {
             let Some(snapshot) = data.clone() else {
                 continue;
             };
-            if due(&pace) != Some(Duration::ZERO) {
+            // With what was read, brought up to the index of now.
+            let mut read = None;
+            if let Some(done) = reader.take_if(|r| r.is_finished()) {
+                let (results, began, cost) = done.join().unwrap();
+                pace.has_read(began, cost);
+                read = results;
+            }
+            if read.is_none() && due(&pace) != Some(Duration::ZERO) {
                 continue;
             }
             let began = Instant::now();
@@ -280,21 +452,68 @@ impl Searches {
             let mut query = query.clone();
             if query.reads_contents() {
                 query.limit = query.limit.max(KEPT);
+            } else if query.inside || query.pictures {
+                query.limit = query.limit.max(NAMES);
             }
             // Made again for a change, it leaves the whole page there
             // until it is done.
+            // Nor do close matches make room for nothing found yet.
             let mut show = |page: Results| {
-                if pace.asked && output.put(id, page, cancel) {
-                    repaint(&window);
+                if pace.asked && !(loose && page.total == 0) && output.put(id, page, cancel) {
+                    repaint(window);
                 }
             };
             let before = last.as_ref().map(|(q, r)| (q, r));
-            let found = query.search_live(before, snapshot, cancel, &mut show);
+            // For a change the names come first, and files only once those
+            // are shown and it is their turn.
+            let standing = before.filter(|(q, r)| !pace.asked && query.keeps_up(q, r));
+            if let Some((_, r)) = standing.filter(|_| read.is_none() && !pace.changed) {
+                pace.reads();
+                let (query, r) = (query.clone(), r.basis());
+                let cancel =
+                    move || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
+                reader = Some(scope.spawn(move || {
+                    #[cfg(test)]
+                    slow.begun.store(true, Ordering::Release);
+                    let read = look_into(&query, &r, snapshot, cancel);
+                    #[cfg(test)]
+                    slow.end(quit);
+                    read
+                }));
+                continue;
+            }
+            let busy = biteverything::usage();
+            let busy = busy.filter(|_| standing.is_none() && query.looks_inside());
+            // The names took no time where nothing else changed meanwhile.
+            let same = |r: &Results| Arc::ptr_eq(&r.snapshot, &snapshot);
+            let ready = read.as_ref().is_some_and(same);
+            let found = match (read, standing) {
+                (Some(r), _) if ready => Some(r),
+                (Some(r), _) => query.keep_up(&query, &r.basis(), snapshot, false, cancel),
+                (None, Some((q, r))) => query.keep_up(q, r, snapshot, false, cancel),
+                (None, None) => query.search_live(before, snapshot, cancel, &mut show),
+            };
             // Given up for a newer one, which is on its way here.
             let Some(mut results) = found else {
                 continue;
             };
-            pace.done(began);
+            let cost = || {
+                let now = biteverything::usage()?;
+                Some(began.elapsed().max(now.1.saturating_sub(busy?.1)))
+            };
+            let names = match standing {
+                // Of the search before this one, whose names took as long.
+                Some(_) if ready => pace.last.map(|l| l.1),
+                Some(_) => Some(began.elapsed()),
+                None => query.keeps_up(&query, &results).then_some(results.elapsed),
+            };
+            let owes = results.owes(&query);
+            // All of them are read once for what is typed, and from then on
+            // only those that change, so the first of these need not wait.
+            let first = standing.is_none() && names.is_some();
+            pace.done(began, names, cost().filter(|_| !first), owes);
+            let unread = results.unread;
+            pace.owes(began, unread);
             index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
             let nothing =
                 results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
@@ -311,6 +530,7 @@ impl Searches {
             let page = nothing.then(|| {
                 let mut page = results.basis();
                 page.elapsed = results.elapsed;
+                page.unread = unread;
                 page
             });
             // Nothing found shows at once, and what may have been meant
@@ -319,13 +539,16 @@ impl Searches {
             if !(nothing && loose) {
                 loose = false;
                 if output.put(id, results, || false) {
-                    repaint(&window);
+                    repaint(window);
                 }
             }
             let Some(mut page) = page else {
                 continue;
             };
-            let found = query.loosely(page.snapshot.clone(), cancel);
+            let mut found = query.loosely(page.snapshot.clone(), cancel);
+            if let Some(found) = &mut found {
+                found.unread = unread;
+            }
             // Shown above already, if there was one.
             let known = matches!(tried, Some(Near::Hint(_)));
             let hint = match (&found, &tried) {
@@ -337,7 +560,7 @@ impl Searches {
             if cancel() {
                 continue;
             }
-            pace.done(began);
+            pace.last = Some((began, began.elapsed()));
             tried = Some(match &found {
                 Some(_) => Near::Loose,
                 None => Near::Hint(hint.clone()),
@@ -346,11 +569,29 @@ impl Searches {
                 loose = found.is_some();
                 page.suggestion = hint;
                 if output.put(id, found.unwrap_or(page), cancel) {
-                    repaint(&window);
+                    repaint(window);
                 }
             }
         }
     }
+}
+
+/// What looking into files gave, unless it was given up, when it began and
+/// the time the processor took.
+type Read = (Option<Results>, Instant, Duration);
+
+fn look_into(
+    query: &Query,
+    before: &Results,
+    snapshot: Arc<Snapshot>,
+    cancel: impl Fn() -> bool + Sync,
+) -> Read {
+    let (began, busy) = (Instant::now(), biteverything::usage());
+    index::trace(|| format!("search: reads for {:?}", query.text));
+    let found = query.keep_up(query, before, snapshot, true, cancel);
+    let spent = || Some(biteverything::usage()?.1.saturating_sub(busy?.1));
+    let cost = began.elapsed().max(spent().unwrap_or_default());
+    (found, began, cost)
 }
 
 pub struct Worker {
@@ -367,9 +608,11 @@ impl Worker {
     /// `keep` saves the index between launches. `fresh` discards the saved
     /// copy first. `before` is the indexer this one takes over from.
     /// `window` is filled in once there is one: the index is read while the
-    /// system is still opening it.
+    /// system is still opening it. `album` is given each index there is.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         window: Arc<OnceLock<Context>>,
+        album: Arc<Album>,
         mut settings: Settings,
         query: Query,
         keep: bool,
@@ -383,6 +626,7 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let revision = Arc::new(AtomicU64::new(0));
         let updates = tx.clone();
+        album.tell(tx.clone(), window.clone());
         let done = stop.clone();
         let sums = Arc::new(Sums::default());
         let added = sums.clone();
@@ -444,6 +688,7 @@ impl Worker {
             index::run(settings, cache, done, move |s| {
                 *shared.lock().unwrap() = Some(s.clone());
                 added.put(s.clone());
+                album.give(&s);
                 let _ = updates.send(Request::Index(s));
             });
             if let Some(serving) = serving {
@@ -469,6 +714,8 @@ impl Worker {
             current: revision.clone(),
             quit: stop.clone(),
             seen: seen.clone(),
+            #[cfg(test)]
+            slow: Arc::default(),
         };
         thread::spawn(move || searches.keep(query));
         Self {
@@ -525,6 +772,40 @@ impl Worker {
     }
 }
 
+#[cfg(test)]
+impl Worker {
+    /// One without an indexer, over what the test hands it with `index`.
+    pub fn bare(window: Arc<OnceLock<Context>>) -> Self {
+        let (tx, requests) = channel();
+        let (latest, stop) = (Arc::<Tray>::default(), Arc::<AtomicBool>::default());
+        let (revision, seen) = (Arc::<AtomicU64>::default(), Arc::new(AtomicBool::new(true)));
+        let searches = Searches {
+            requests,
+            window,
+            output: latest.clone(),
+            current: revision.clone(),
+            quit: stop.clone(),
+            seen: seen.clone(),
+            #[cfg(test)]
+            slow: Arc::default(),
+        };
+        thread::spawn(move || searches.keep(Query::default()));
+        Self {
+            tx,
+            latest,
+            revision,
+            stop,
+            seen,
+            sums: Arc::default(),
+            indexer: None,
+        }
+    }
+
+    pub fn index(&self, snapshot: Arc<Snapshot>) {
+        let _ = self.tx.send(Request::Index(snapshot));
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -546,7 +827,7 @@ mod tests {
         assert_eq!(pace.due(true), None);
         pace.changed = true;
         assert_eq!((pace.due(true), pace.due(false)), (now, now));
-        pace.done(Instant::now());
+        pace.done(Instant::now(), None, None, false);
         assert_eq!((pace.due(true), pace.due(false)), (None, None));
         pace.changed = true;
         assert!(soon(pace.due(true), PACE));
@@ -556,6 +837,258 @@ mod tests {
         assert!(soon(pace.due(true), Duration::from_secs(10)));
         pace.asked = true;
         assert_eq!((pace.due(true), pace.due(false)), (now, now));
+        // Files that took long to read rest, and hold back no names.
+        let (some, long) = (Duration::from_millis(5), Duration::from_secs(4));
+        pace.done(Instant::now(), Some(some), Some(long), true);
+        assert!(soon(pace.due(true), Duration::from_secs(40)));
+        pace.changed = true;
+        assert!(soon(pace.due(true), PACE));
+        pace.done(Instant::now(), Some(some), None, true);
+        assert!(soon(pace.due(true), Duration::from_secs(40)));
+        // Nothing left to read, nothing to wake up for.
+        pace.done(Instant::now(), Some(some), Some(some), false);
+        assert_eq!(pace.due(true), None);
+        // While files are read the names go on, and no others are begun with.
+        let mut pace = Pace::default();
+        pace.reads();
+        pace.done(Instant::now(), Some(some), None, true);
+        assert_eq!(pace.due(true), None);
+        pace.changed = true;
+        assert!(soon(pace.due(true), PACE));
+        pace.changed = false;
+        pace.has_read(Instant::now(), long);
+        assert!(soon(pace.due(true), Duration::from_secs(40)));
+    }
+
+    #[test]
+    fn many_files_that_come_together_are_read_together() {
+        let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms));
+        let mut pace = Pace {
+            owed: true,
+            ..Pace::default()
+        };
+        // A few are read at once.
+        pace.owes(Instant::now(), MANY);
+        assert_eq!(pace.due(true), Some(Duration::ZERO));
+        pace.owes(Instant::now(), MANY * 3);
+        assert!(pace.due(true) > Some(Duration::ZERO));
+        // No more came for a while, or they never end.
+        let now = Instant::now();
+        for (first, last) in [(ago(600), ago(500)), (ago(10_000), Some(now))] {
+            let Some(coming) = first.zip(last) else {
+                continue;
+            };
+            pace.coming = Some(coming);
+            assert_eq!(pace.due(true), Some(Duration::ZERO));
+        }
+    }
+
+    // A search in the window, with an index and pictures of its own.
+    struct Desk {
+        folder: std::path::PathBuf,
+        tx: Sender<Request>,
+        output: Arc<Tray>,
+        quit: Arc<AtomicBool>,
+        slow: Arc<Slow>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+    impl Desk {
+        fn new(tag: &str, query: impl FnOnce(&std::path::Path) -> Query) -> Self {
+            let place = match cfg!(any(windows, target_os = "macos")) {
+                true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+                false => std::env::temp_dir(),
+            };
+            let folder = place.join(format!("bit-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let (tx, requests) = channel();
+            let output = Arc::new(Tray::default());
+            let quit = Arc::new(AtomicBool::new(false));
+            let slow = Arc::new(Slow::default());
+            let searches = Searches {
+                requests,
+                window: Arc::default(),
+                output: output.clone(),
+                current: Arc::default(),
+                quit: quit.clone(),
+                seen: Arc::new(AtomicBool::new(true)),
+                slow: slow.clone(),
+            };
+            let query = query(&folder);
+            Self {
+                folder,
+                tx,
+                output,
+                quit,
+                slow,
+                thread: Some(thread::spawn(move || searches.keep(query))),
+            }
+        }
+        fn index(&self, names: &[&str]) {
+            let mut dir = biteverything::index::Directory::new(Arc::from(&*self.folder));
+            for name in names {
+                dir.push(name, false, 10, 1);
+            }
+            let snapshot = Arc::new(Snapshot::from_dirs(vec![dir]));
+            self.tx.send(Request::Index(snapshot)).unwrap();
+        }
+        // How long it is until the results are such.
+        fn until(&self, test: impl Fn(&Results) -> bool) -> Duration {
+            let begun = Instant::now();
+            loop {
+                let found = self.output.page.lock().unwrap().found.take();
+                if found.is_some_and(|f| test(&f.1)) {
+                    return begun.elapsed();
+                }
+                assert!(begun.elapsed() < Duration::from_secs(20), "it never came");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            self.quit.store(true, Ordering::Release);
+            let _ = self.tx.send(Request::Look);
+            let ended = self.thread.take().map(|t| t.join());
+            let _ = std::fs::remove_dir_all(&self.folder);
+            assert!(thread::panicking() || matches!(ended, Some(Ok(()))));
+        }
+    }
+
+    #[test]
+    fn a_change_waits_for_none_of_the_files_that_stayed() {
+        let desk = Desk::new("calm", |folder| {
+            // So much to read that it rests for long after that.
+            let line = "déjà vu, naïveté\n".repeat(1 << 18);
+            for i in 0..24 {
+                std::fs::write(folder.join(format!("{i}.txt")), &line).unwrap();
+            }
+            std::fs::write(folder.join("a.txt"), "the budgét").unwrap();
+            Query {
+                text: "budgét".into(),
+                inside: true,
+                ..Query::default()
+            }
+        });
+        let mut names: Vec<_> = (0..24).map(|i| format!("{i}.txt")).collect();
+        names.push("a.txt".into());
+        let index = |more: &[&str]| {
+            let names = names.iter().map(String::as_str);
+            desk.index(&names.chain(more.iter().copied()).collect::<Vec<_>>());
+        };
+        index(&[]);
+        let read = desk.until(|r| !r.partial && r.total == 1);
+        thread::sleep(PACE);
+        std::fs::write(desk.folder.join("b.txt"), "a budgét").unwrap();
+        index(&["b.txt", "budgét.txt"]);
+        let took = desk.until(|r| !r.partial && r.total == 3 && r.found_inside() == 2);
+        assert!(took < read * 4, "{took:?}, and {read:?} to read");
+    }
+
+    fn long_text(repeat: usize) -> String {
+        "déjà vu, naïveté\n".repeat(repeat)
+    }
+
+    #[test]
+    fn many_files_that_come_at_once_are_read_in_one_go() {
+        const FILES: usize = 24;
+        let name = |i: usize| format!("{i}.txt");
+        let desk = Desk::new("burst", |folder| {
+            // More than is read in a second.
+            let text = long_text(1 << 17) + "budgét";
+            for i in 0..FILES {
+                std::fs::write(folder.join(name(i)), &text).unwrap();
+            }
+            Query {
+                text: "budgét".into(),
+                inside: true,
+                ..Query::default()
+            }
+        });
+        let names: Vec<_> = (0..FILES).map(name).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        desk.index(&names[..1]);
+        desk.until(|r| !r.partial && r.total == 1);
+        desk.index(&names);
+        desk.until(|r| r.unread == FILES - 1);
+        // All together, or a rest of ten times the work would come between.
+        desk.until(|r| {
+            r.unread < FILES - 1 && {
+                assert_eq!((r.unread, r.total), (0, FILES));
+                true
+            }
+        });
+    }
+
+    #[test]
+    fn names_are_followed_while_a_slow_file_is_read() {
+        let desk = Desk::new("slow", |folder| {
+            std::fs::write(folder.join("a.txt"), "the budgét").unwrap();
+            // Little, as reading gives way to all else on a busy machine. What
+            // is slow about it is said below.
+            let text = long_text(20_000) + "budgét";
+            for i in 0..4 {
+                std::fs::write(folder.join(format!("slow {i}.txt")), &text).unwrap();
+            }
+            Query {
+                text: "budgét".into(),
+                inside: true,
+                ..Query::default()
+            }
+        });
+        let mut names = vec!["a.txt"];
+        desk.index(&names);
+        desk.until(|r| !r.partial && r.total == 1);
+        names.extend(["slow 0.txt", "slow 1.txt", "slow 2.txt", "slow 3.txt"]);
+        // A fast machine would be done with them before the name comes.
+        desk.slow.on.store(true, Ordering::Release);
+        desk.index(&names);
+        desk.until(|r| r.unread == 4);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !desk.slow.begun.load(Ordering::Acquire) {
+            assert!(Instant::now() < end, "the files are never read");
+            thread::sleep(Duration::from_millis(1));
+        }
+        names.push("budgét.txt");
+        desk.index(&names);
+        desk.until(|r| {
+            r.total - r.found_inside() == 1 && {
+                assert_eq!((r.unread, r.found_inside()), (4, 1));
+                true
+            }
+        });
+        desk.slow.on.store(false, Ordering::Release);
+        // What was read of the index before is there with what came since.
+        desk.until(|r| r.unread == 0 && r.total == 6 && r.found_inside() == 5);
+    }
+
+    #[test]
+    fn a_search_follows_the_words_read_in_pictures() {
+        use biteverything::pictures::words::{Found, Words};
+        let mut words = None;
+        let desk = Desk::new("follow", |folder| {
+            let open = Words::open(&folder.join("words.bin")).unwrap();
+            words = Some(Arc::new(open));
+            Query {
+                text: "budget".into(),
+                pictures: true,
+                words: words.clone(),
+                ..Query::default()
+            }
+        });
+        let words = words.unwrap();
+        let tx = desk.tx.clone();
+        words.watch(move || {
+            let _ = tx.send(Request::Words);
+        });
+        desk.index(&["a.png", "b.png"]);
+        desk.until(|r| !r.partial && r.total == 0);
+        let path = desk.folder.join("a.png");
+        let shown = Found::Words("the budget");
+        words.add(&path, 10, 1, None, shown).unwrap();
+        desk.until(|r| !r.partial && r.total == 1);
+        words.remove_outside(&[]).unwrap();
+        desk.until(|r| !r.partial && r.total == 0);
     }
 
     #[test]
@@ -570,6 +1103,7 @@ mod tests {
             current: Arc::default(),
             quit: Arc::default(),
             seen: Arc::new(AtomicBool::new(true)),
+            slow: Arc::default(),
         };
         let query = Query {
             text: "qr26".into(),
@@ -606,6 +1140,79 @@ mod tests {
         until(&|r| r.total == 0 && !r.loose);
         drop(tx);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn names_are_shown_while_files_are_looked_into() {
+        use biteverything::index::Directory;
+        let place = match cfg!(any(windows, target_os = "macos")) {
+            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            false => std::env::temp_dir(),
+        };
+        let folder = place.join(format!("bit-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "the budget").unwrap();
+        let mut dir = Directory::new(Arc::from(&*folder));
+        dir.push("a.txt", false, 10, 1);
+        dir.push("budget.txt", false, 10, 1);
+        let (tx, requests) = channel();
+        let output = Arc::new(Tray::default());
+        let searches = Searches {
+            requests,
+            window: Arc::default(),
+            output: output.clone(),
+            current: Arc::default(),
+            quit: Arc::default(),
+            seen: Arc::new(AtomicBool::new(true)),
+            slow: Arc::default(),
+        };
+        let query = Query {
+            text: "budget".into(),
+            inside: true,
+            ..Query::default()
+        };
+        let thread = thread::spawn(move || searches.keep(query));
+        tx.send(Request::Index(Arc::new(Snapshot::from_dirs(vec![dir]))))
+            .unwrap();
+        let mut pages = vec![];
+        let end = Instant::now() + Duration::from_secs(20);
+        while pages.last().is_none_or(|p: &(bool, usize)| p.0) {
+            assert!(Instant::now() < end, "it never came: {pages:?}");
+            let found = output.page.lock().unwrap().found.take();
+            pages.extend(found.map(|(_, r)| (r.partial, r.total)));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!((pages[0], *pages.last().unwrap()), ((true, 1), (false, 2)));
+        drop(tx);
+        thread.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn pictures_get_the_index_that_is_there_already() {
+        use biteverything::index::Directory;
+        let folder = std::env::temp_dir().join(format!("bit-album-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut dir = Directory::new(Arc::from(&*folder));
+        dir.push("a.png", false, 10_000, 1);
+        let snapshot = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let album = Album::default();
+        album.give(&snapshot);
+        assert!(album.ask(|_| ()).is_none());
+        let every = Duration::from_millis(50);
+        let begin = |_| Err(std::io::ErrorKind::Unsupported.into());
+        let file = folder.join("pictures.bin");
+        let pictures = Pictures::start_with(&file, vec![folder.clone()], every, begin).unwrap();
+        // Turned on later, with no change to the index to follow.
+        assert!(album.set(Some(pictures)).is_none());
+        let end = Instant::now() + Duration::from_secs(20);
+        while album.ask(|p| p.progress().all) != Some(1) {
+            assert!(Instant::now() < end, "it never got the index");
+            thread::sleep(Duration::from_millis(2));
+        }
+        album.set(None).unwrap().forget().unwrap();
+        assert!(!file.exists() && album.ask(|_| ()).is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

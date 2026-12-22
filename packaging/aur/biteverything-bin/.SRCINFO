@@ -23,6 +23,7 @@ pkgbase = biteverything-bin
 	optdepends = wayland: run natively in a Wayland session
 	optdepends = fontconfig: fallback fonts for scripts and emoji
 	optdepends = glib2: select the file in the file manager with Show in folder
+	optdepends = tesseract: read words in pictures, with a tesseract-data package for each language
 	optdepends = dragon-drop: drag results out of the window (AUR)
 	provides = biteverything=1.0.2
 	conflicts = biteverything

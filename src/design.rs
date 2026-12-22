@@ -912,6 +912,10 @@ fn screen_reader_controls() {
         CentralPanel::default().show(ctx, |ui| {
             let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
             let _ = super::sidebar::nav_button(ui, 85., 34., "Documents", Icon::Doc, true, false);
+            for (on, name) in [(true, "Inside files"), (false, "Pictures")] {
+                let one = (name, on, "What it does", "Ctrl I");
+                let _ = foot_switches(ui, 300., 200., [one]);
+            }
         });
     });
     let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
@@ -926,6 +930,15 @@ fn screen_reader_controls() {
             .iter()
             .any(|(_, node)| node.label() == Some("Documents") && node.is_selected() == Some(true))
     );
+    for (name, state) in [
+        ("Inside files", accesskit::Toggled::True),
+        ("Pictures", accesskit::Toggled::False),
+    ] {
+        let switch = nodes.iter().find(|(_, node)| node.label() == Some(name));
+        let switch = &switch.unwrap().1;
+        assert_eq!(switch.toggled(), Some(state));
+        assert_eq!(switch.description(), Some("What it does"));
+    }
 }
 
 // Controls of one size each, drawn the same way everywhere, in the shapes
@@ -987,6 +1000,10 @@ fn rgb_raw(c: u32) -> Color32 {
 }
 
 fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
+    // Come to with Tab, it may be further down a list that scrolls.
+    if resp.gained_focus() {
+        ui.scroll_to_rect(resp.rect.expand(24.), None);
+    }
     if resp.has_focus() {
         ui.painter().rect_stroke(
             r.expand(2.),
@@ -1166,6 +1183,9 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response
             .hint_text(hint)
             .font(FontId::proportional(14.)),
     );
+    if resp.gained_focus() {
+        ui.scroll_to_rect(resp.rect.expand(24.), None);
+    }
     if resp.has_focus() {
         let radius = f32::from(round());
         p.hline(
@@ -1251,6 +1271,99 @@ pub fn setting(ui: &mut Ui, title: &str, about: &str, width: f32, control: impl 
     control(&mut child);
 }
 
+/// A few words in a thin frame, ending at `right`. Returns the width.
+pub fn tag(p: &Painter, right: Pos2, text: &str) -> f32 {
+    let text = p.layout_no_wrap(text.to_owned(), FontId::proportional(11.), muted());
+    let size = text.size() + vec2(12., 4.);
+    let r = Rect::from_min_size(right - vec2(size.x, size.y / 2.), size);
+    p.rect_stroke(r, 5, Stroke::new(1_f32, rgb(0xcfd6e0)), StrokeKind::Inside);
+    p.galley(r.center() - text.size() / 2., text, muted());
+    size.x
+}
+
+/// The same as a small drawing, of a file or a `picture`, where there is no
+/// room for words. They are told when it is pointed at, and to screen readers.
+pub fn found_mark(ui: &Ui, right: Pos2, text: &str, picture: bool) -> Response {
+    let r = Rect::from_min_size(right - vec2(18., 13.), vec2(18., 26.));
+    let resp = ui.interact(r, ui.next_auto_id().with(text), Sense::hover());
+    let icon = if picture { Icon::Image } else { Icon::Doc };
+    symbol(ui.painter(), r.center(), 16., muted(), icon);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, text));
+    resp.on_hover_text(text)
+}
+
+/// Small switches for the footer, ending at `right`, each with its name,
+/// whether it is on, its tip and its keys. A knob is on the right while its
+/// switch is on, beside a tick. Returns where they begin.
+pub fn foot_switches<const N: usize>(
+    ui: &mut Ui,
+    right: f32,
+    y: f32,
+    all: [(&str, bool, &str, &str); N],
+) -> (f32, [Response; N]) {
+    let texts = all.map(|(name, on, ..)| {
+        let color = if on { ink() } else { muted() };
+        let font = FontId::proportional(12.);
+        ui.painter().layout_no_wrap(name.to_owned(), font, color)
+    });
+    let width = |text: &std::sync::Arc<Galley>| 8. + 26. + 6. + text.size().x + 8.;
+    let left = right - texts.iter().map(width).sum::<f32>();
+    // The first on screen is added first, as the Tab key goes by that.
+    let mut x = left;
+    let mut texts = texts.into_iter();
+    let switches = all.map(|switch| {
+        let text = texts.next().unwrap();
+        let r = rect(x, y - 13., width(&text), 26.);
+        x = r.right();
+        foot_switch(ui, r, text, switch)
+    });
+    (left, switches)
+}
+
+fn foot_switch(
+    ui: &mut Ui,
+    r: Rect,
+    text: std::sync::Arc<Galley>,
+    (name, on, tip, keys): (&str, bool, &str, &str),
+) -> Response {
+    let color = if on { ink() } else { muted() };
+    let y = r.center().y;
+    let resp = ui
+        .interact(r, Id::new(("foot", name)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, 7, hover());
+    }
+    let track = rect(r.left() + 8., y - 7., 26., 14.);
+    if on {
+        p.rect_filled(track, 7, blue());
+        p.circle_filled(track.right_center() - vec2(7., 0.), 4.5, on_accent());
+        let tick = [(6., 7.2), (8., 9.2), (11.6, 5.)];
+        let tick = tick.map(|(x, y)| track.min + vec2(x, y));
+        p.add(Shape::line(
+            tick.to_vec(),
+            Stroke::new(1.4_f32, on_accent()),
+        ));
+    } else {
+        let edge = Stroke::new(1_f32, muted());
+        p.rect_stroke(track, 7, edge, StrokeKind::Inside);
+        p.circle_filled(track.left_center() + vec2(7., 0.), 3.5, muted());
+    }
+    let at = pos2(track.right() + 6., y - text.size().y / 2.);
+    p.galley(at, text, color);
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, name));
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_description(tip);
+        n.set_keyboard_shortcut(keys);
+    });
+    if resp.has_focus() {
+        let ring = Stroke::new(2_f32, blue());
+        p.rect_stroke(r, 7, ring, StrokeKind::Inside);
+    }
+    resp.on_hover_text(format!("{tip}\n\n{keys}"))
+}
+
 /// A key as printed on a keyboard, then what it does; returns the width.
 pub fn keycap(p: &Painter, right: f32, y: f32, key: &str, does: &str) -> f32 {
     let does = p.layout_no_wrap(does.to_owned(), FontId::proportional(12.), muted());
@@ -1272,6 +1385,106 @@ pub fn keycap(p: &Painter, right: f32, y: f32, key: &str, does: &str) -> f32 {
         x -= w + 3.;
     }
     right - x - 3.
+}
+
+#[cfg(test)]
+mod order {
+    use super::*;
+
+    #[test]
+    fn the_tab_key_goes_through_the_footer_from_the_left() {
+        let ctx = Context::default();
+        let mut on = vec![];
+        for _ in 0..3 {
+            let tab = Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let input = RawInput {
+                screen_rect: Some(rect(0., 0., 800., 600.)),
+                focused: true,
+                events: vec![tab],
+                ..RawInput::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let all = ["Inside files", "Pictures"].map(|name| (name, true, "", ""));
+                    let (left, all) = foot_switches(ui, 700., 500., all);
+                    assert_eq!(all[0].rect.left(), left);
+                    assert_eq!(all[0].rect.right(), all[1].rect.left());
+                    assert!((all[1].rect.right() - 700.).abs() < 0.1);
+                    on.push(all.map(|r| r.has_focus()));
+                });
+            });
+        }
+        on.retain(|on| on.contains(&true));
+        assert_eq!(on[..2], [[true, false], [false, true]]);
+    }
+}
+
+#[cfg(test)]
+mod mark {
+    use super::*;
+
+    #[test]
+    fn a_mark_without_room_for_words_is_a_small_drawing_that_tells_them() {
+        let ctx = Context::default();
+        // The same letters everywhere. On Windows egui brings none of its
+        // own, and words without letters have no width.
+        let inter = include_bytes!("../assets/Inter-420.ttf").as_slice();
+        let mut fonts = FontDefinitions::empty();
+        let named = FontData::from_static(inter).into();
+        fonts.font_data.insert("Inter".into(), named);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.insert(family, vec!["Inter".into()]);
+        }
+        ctx.set_fonts(fonts);
+        ctx.enable_accesskit();
+        let mut all = vec![];
+        // The pointer rests on the first until its tip shows.
+        for i in 0..4 {
+            let input = RawInput {
+                screen_rect: Some(rect(0., 0., 800., 600.)),
+                time: Some(f64::from(i)),
+                events: match i {
+                    0 => vec![Event::PointerMoved(pos2(191., 100.))],
+                    _ => vec![],
+                },
+                ..RawInput::default()
+            };
+            all.clear();
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    for (text, picture, y) in [("in file", false, 100.), ("in picture", true, 140.)]
+                    {
+                        ui.allocate_space(vec2(1., 1.));
+                        let words = tag(ui.painter(), pos2(500., y), text);
+                        let mark = found_mark(ui, pos2(200., y), text, picture);
+                        assert_eq!(mark.rect.right(), 200.);
+                        assert!(mark.rect.width() + 20. < words, "{words}");
+                        all.push((mark.id, text));
+                    }
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            for (id, text) in &all {
+                let node = nodes.iter().find(|n| n.0.0 == id.value()).unwrap();
+                assert_eq!(node.1.role(), accesskit::Role::Image);
+                assert_eq!(node.1.label(), Some(*text));
+            }
+            // The tip is the one text the mark itself writes.
+            let written = |text: &str| {
+                let is = |s: &epaint::ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text);
+                out.shapes.iter().filter(|s| is(s)).count()
+            };
+            if i == 3 {
+                assert_eq!((written("in file"), written("in picture")), (2, 1));
+            }
+        }
+    }
 }
 
 #[cfg(all(test, not(windows)))]

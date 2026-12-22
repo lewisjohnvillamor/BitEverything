@@ -321,8 +321,14 @@ fn a_picture_that_ends_the_app_is_given_up() {
         let session = place.session(&seen);
         session.start();
         seen.settled(53);
-        // Taken, and never given back.
-        let next = session.next_picture();
+        // Taken, and never given back. A second look at the disk may still
+        // be on its way.
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut next = session.next_picture();
+        while matches!(next, Next::Wait) && Instant::now() < end {
+            sleep(Duration::from_millis(5));
+            next = session.next_picture();
+        }
         match next {
             Next::Read(p) if launch < 3 => assert_eq!(p.path, one),
             Next::Done if launch == 3 => {}

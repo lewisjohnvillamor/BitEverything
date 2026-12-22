@@ -1,11 +1,15 @@
 mod content;
+mod documents;
 pub mod filters;
 pub mod folders;
 pub mod index;
 pub mod map;
 pub mod mft;
 pub mod ntfs;
+pub mod ocr;
 pub mod opened;
+mod pace;
+pub mod pictures;
 pub mod regex;
 pub mod report;
 pub mod rules;
@@ -18,4 +22,6 @@ mod system;
 mod watch;
 mod wild;
 
+#[cfg(unix)]
+pub use system::NO_FOLLOW;
 pub use system::usage;

@@ -1,0 +1,314 @@
+//! The window itself, drawn to nowhere and given keys, over an index of the
+//! test's own. The files are named as programs, which a key asks about rather
+//! than open.
+use super::*;
+use biteverything::index::{Directory, Snapshot};
+use eframe::App as _;
+
+struct Desk {
+    ctx: Context,
+    app: App,
+    folder: PathBuf,
+    names: Vec<String>,
+    size: Vec2,
+    minimized: bool,
+    // No other test hides a window meanwhile.
+    #[cfg(windows)]
+    _shown: std::sync::RwLockReadGuard<'static, ()>,
+}
+
+impl Desk {
+    fn new(tag: &str, names: &[&str]) -> Self {
+        #[cfg(windows)]
+        let shown = tray::SHOWN.read().unwrap_or_else(|e| e.into_inner());
+        let folder = std::env::temp_dir().join(format!("bit-desk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let ctx = Context::default();
+        let window = Arc::new(OnceLock::new());
+        let early = Early {
+            config: Settings {
+                roots: vec![folder.clone()],
+                hidden: false,
+                excluded: vec![],
+            },
+            prefs: preferences::Preferences {
+                hotkey: String::new(),
+                ..Default::default()
+            },
+            unread: None,
+            window: window.clone(),
+            worker: Worker::bare(window),
+            album: Arc::default(),
+            #[cfg(not(windows))]
+            fonts: std::thread::spawn(Vec::new),
+        };
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut desk = Self {
+            app: App::new(&cc, &IconData::default(), None, early),
+            ctx,
+            folder,
+            names: names.iter().map(|n| n.to_string()).collect(),
+            size: vec2(1080., 720.),
+            minimized: false,
+            #[cfg(windows)]
+            _shown: shown,
+        };
+        for name in names {
+            std::fs::write(desk.folder.join(name), "1").unwrap();
+        }
+        desk.index();
+        desk.until(|app| !app.waiting && app.results.total == names.len());
+        desk
+    }
+
+    // Tell the window of the files as they are now.
+    fn index(&mut self) {
+        let mut dir = Directory::new(Arc::from(&*self.folder));
+        for name in &self.names {
+            dir.push(name, false, 1, 1);
+        }
+        self.app
+            .worker
+            .index(Arc::new(Snapshot::from_dirs(vec![dir])));
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            events,
+            ..Default::default()
+        };
+        let viewport = input.viewports.entry(input.viewport_id).or_default();
+        viewport.minimized = Some(self.minimized);
+        let app = &mut self.app;
+        let _ = self.ctx.run(input, |ctx| {
+            app.update(ctx, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn until(&mut self, done: impl Fn(&App) -> bool) {
+        let begun = Instant::now();
+        while !done(&self.app) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "it never came: {:?}, {} rows",
+                self.app.query.text,
+                self.app.results.total
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame(vec![]);
+        }
+    }
+
+    fn press(&mut self, key: Key) {
+        self.frame(vec![stroke(key)]);
+        self.frame(vec![]);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+
+    fn row(&self, i: usize) -> Pos2 {
+        let top = self.app.table_top() + (i as f32 + 0.5) * TABLE_ROW;
+        pos2(400., top - self.app.offset)
+    }
+
+    // The new name typed over the old in the box, and Enter.
+    fn call_it(&mut self, stem: &str) {
+        self.frame(vec![Event::Text(stem.into())]);
+        self.press(Key::Enter);
+    }
+
+    fn targets(&self) -> Vec<String> {
+        let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+        self.app.targets().iter().map(name).collect()
+    }
+
+    fn asked(&self) -> Option<&Path> {
+        match &self.app.dialog {
+            Some(Dialog::Open(paths)) => Some(&paths[0]),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn stroke(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn a_renamed_top_row_stays_the_one_picked_and_is_then_let_go() {
+    let mut desk = Desk::new("top", &["a old.sh", "b.sh", "c.sh", "d.sh"]);
+    desk.app.query.sort = Sort::Name;
+    desk.app.query.descending = false;
+    desk.frame(vec![]);
+    desk.until(|app| !app.waiting);
+    assert_eq!(desk.targets(), ["a old.sh"]);
+    desk.press(Key::F2);
+    desk.call_it("zz");
+    assert!(desk.folder.join("zz.sh").exists());
+    desk.names[0] = "zz.sh".into();
+    desk.index();
+    desk.until(|app| app.results.path(3).ends_with("zz.sh"));
+    // Not the row that is first now.
+    assert_eq!(desk.targets(), ["zz.sh"]);
+    // Another picked and gone does not bring the renamed one back.
+    desk.click(desk.row(1));
+    assert_eq!(desk.targets(), ["c.sh"]);
+    desk.names.retain(|n| n != "c.sh");
+    desk.index();
+    desk.until(|app| app.results.total == 3);
+    assert_eq!(desk.targets(), [""; 0]);
+}
+
+#[test]
+fn enter_right_after_the_last_letter_is_for_what_was_typed() {
+    let mut desk = Desk::new("enter", &["invoice.sh", "zebra.sh"]);
+    desk.frame(vec![Event::Text("zebra".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    let select = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    desk.frame(vec![
+        select.clone(),
+        Event::Text("invoice".into()),
+        stroke(Key::Enter),
+    ]);
+    desk.until(|app| app.dialog.is_some());
+    assert!(desk.asked().unwrap().ends_with("invoice.sh"));
+    // A later key means something else, and long after no file opens.
+    let now = Instant::now();
+    let long_ago = now.checked_sub(HOLD * 2).unwrap_or(now);
+    for (at, events) in [(now, vec![stroke(Key::Home)]), (long_ago, vec![])] {
+        desk.app.dialog = None;
+        desk.app.held_back = Some((Action::Open, at));
+        desk.frame(events);
+        assert!(desk.app.dialog.is_none());
+    }
+}
+
+#[test]
+fn enter_right_after_an_arrow_is_for_its_row() {
+    let mut desk = Desk::new("arrow", &["a.sh", "b.sh"]);
+    let second = desk.app.results.path(1);
+    desk.frame(vec![stroke(Key::ArrowDown), stroke(Key::Enter)]);
+    assert_eq!(desk.asked(), Some(&*second));
+}
+
+#[test]
+fn a_name_being_typed_goes_with_its_row() {
+    let names: Vec<_> = (0..60).map(|n| format!("hen{n:02}.sh")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut desk = Desk::new("scrolled", &names);
+    let old = desk.app.results.path(2);
+    desk.click(desk.row(2));
+    desk.press(Key::F2);
+    desk.frame(vec![Event::Text("half".into())]);
+    assert!(desk.app.renaming.is_some());
+    desk.app.scroll = Some(1200.);
+    for _ in 0..4 {
+        desk.frame(vec![]);
+    }
+    assert!(desk.app.renaming.is_none());
+    // The keys are the list's again, and nothing was renamed.
+    desk.click(desk.row(39));
+    desk.app.scroll = Some(0.);
+    desk.frame(vec![]);
+    desk.click(desk.row(5));
+    assert!(old.exists() && !desk.folder.join("half.sh").exists());
+    desk.press(Key::Delete);
+    assert!(matches!(desk.app.dialog, Some(Dialog::Trash(..))));
+}
+
+#[test]
+fn settings_fit_the_narrowest_window_with_large_text() {
+    let mut desk = Desk::new("large", &["a.sh"]);
+    desk.size = vec2(780., 520.) / 1.4;
+    let ctx = desk.ctx.clone();
+    desk.app.settings(&ctx);
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    let id = Id::new("dialog").with(std::mem::discriminant(&Dialog::Settings));
+    let place = ctx.memory(|m| m.area_rect(id)).unwrap();
+    assert!(
+        place.left() >= 0. && place.right() <= desk.size.x,
+        "{place}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_chosen_after_settings_closed_is_not_taken() {
+    let mut desk = Desk::new("late", &["a.sh"]);
+    let slot = dialogs::Picked::default();
+    let ctx = desk.ctx.clone();
+    desk.app.settings(&ctx);
+    desk.app.picking = Some((dialogs::List::Locations, slot.clone()));
+    desk.frame(vec![]);
+    desk.press(Key::Escape);
+    assert!(desk.app.dialog.is_none());
+    *slot.lock().unwrap() = Some(Ok(Some(std::env::temp_dir())));
+    desk.app.settings(&ctx);
+    desk.frame(vec![]);
+    assert_eq!(desk.app.draft.roots, [desk.folder.clone()]);
+}
+
+// On a Mac only the app itself knows.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_message_waits_until_the_window_can_be_seen() {
+    let mut desk = Desk::new("told", &["a.sh"]);
+    let since = |desk: &Desk| desk.app.toast.as_ref().unwrap().1;
+    desk.minimized = true;
+    desk.frame(vec![]);
+    desk.app.notify("Something to know");
+    desk.frame(vec![]);
+    assert!(since(&desk).is_none());
+    desk.minimized = false;
+    desk.frame(vec![]);
+    let shown = since(&desk);
+    assert!(shown.is_some());
+    desk.frame(vec![]);
+    assert_eq!(since(&desk), shown);
+}
+
+#[test]
+fn the_button_for_updates_opens_the_download_page() {
+    let desk = Desk::new("updates", &["a.sh"]);
+    let asked = desk.ctx.run(RawInput::default(), |ctx| {
+        platform::updates(ctx).unwrap();
+    });
+    let opened = asked.platform_output.commands;
+    assert!(
+        matches!(&opened[..], [OutputCommand::OpenUrl(page)]
+            if page.url == "https://github.com/lewisjohnvillamor/BitEverything/releases/latest"),
+        "{opened:?}"
+    );
+}

@@ -23,6 +23,9 @@ pub(super) struct Renaming {
     text: String,
     // Just begun, so the part before the extension is to be selected.
     fresh: bool,
+    // Whether its row was drawn in this frame, and in how many it was not.
+    drawn: bool,
+    missed: u8,
 }
 
 /// What a click on an item is.
@@ -405,6 +408,8 @@ impl App {
         } else {
             self.selection.only(&self.results, i);
         }
+        self.all = false;
+        self.renamed = None;
         self.row_focus = true;
         self.selected = i;
     }
@@ -468,20 +473,32 @@ impl App {
         } else {
             self.selection.only(&self.results, to);
         }
+        self.all = false;
+        self.renamed = None;
         self.row_focus = true;
         self.selected = to;
     }
 
-    /// Pick every match. Those not loaded yet are asked for first.
+    /// Pick every match. Those not loaded yet are asked for first, once the
+    /// files are read where that goes on.
     pub(super) fn pick_all(&mut self) {
-        let most = self.results.total.min(ALL);
-        if !self.results.partial && self.results.hits.len() < most && !self.waiting {
-            self.query.limit = most;
-            self.all = true;
-            self.worker.submit(self.asking());
-            return;
+        let lacks = match self.waiting {
+            true => Lacks::Nothing,
+            false => lacks(&self.results),
+        };
+        self.all = lacks != Lacks::Nothing;
+        match lacks {
+            Lacks::Nothing => {}
+            Lacks::Page => {
+                self.query.limit = self.results.total.min(ALL);
+                self.worker.submit(self.asking());
+                return;
+            }
+            Lacks::Files => {
+                self.notify("All are selected once the files are read.");
+                return;
+            }
         }
-        self.all = false;
         self.selection.all(&self.results, ALL);
         if self.results.total > ALL {
             self.notify(format!(
@@ -525,10 +542,10 @@ impl App {
 
     /// The keys that act on files, once the keys are the list's and not the
     /// search box's.
-    pub(super) fn file_keys(&mut self, ctx: &Context) {
+    pub(super) fn file_keys(&mut self, ctx: &Context, early: bool) {
         let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
         if key(Modifiers::NONE, Key::F2) {
-            self.action(ctx, Action::Rename);
+            self.key_action(ctx, Action::Rename, early);
         }
         // What was picked by hand, never the first row standing in for it.
         let ours = self.row_focus || ctx.memory(|m| m.focused().is_none());
@@ -615,6 +632,7 @@ impl App {
             ink(),
         );
         if clear {
+            self.all = false;
             self.selection.clear();
         }
         if let Some(does) = chosen {
@@ -715,10 +733,17 @@ impl App {
             Action::Rename if many => self.notify("Select one item to rename it"),
             Action::Rename => {
                 let path = paths[0].clone();
+                // The first row, standing in for what is picked, is picked by
+                // this, so that it stays so under its new name.
+                if !self.selection.chosen() {
+                    self.selection.only(&self.results, self.selected);
+                }
                 self.renaming = Some(Renaming {
                     text: name(&path),
                     path,
                     fresh: true,
+                    drawn: false,
+                    missed: 0,
                 });
                 self.show_row(ctx);
             }
@@ -759,6 +784,7 @@ impl App {
         let Some(mut renaming) = self.renaming.take() else {
             return false;
         };
+        renaming.drawn = true;
         let id = Id::new("rename");
         ui.painter().rect(
             place,
@@ -804,6 +830,26 @@ impl App {
         }
         self.renaming = Some(renaming);
         true
+    }
+
+    /// At the end of a frame: a name being typed goes with its row when that is
+    /// scrolled away, and the old one stays. Out of sight it would keep all
+    /// keys to itself and be saved by some later click.
+    pub(super) fn settle_rename(&mut self, ctx: &Context) {
+        let Some(renaming) = &mut self.renaming else {
+            return;
+        };
+        if std::mem::take(&mut renaming.drawn) {
+            renaming.missed = 0;
+            return;
+        }
+        // It takes a frame or two to scroll to a row.
+        renaming.missed += 1;
+        if renaming.missed > 2 {
+            self.renaming = None;
+            ctx.memory_mut(|m| m.surrender_focus(Id::new("rename")));
+        }
+        ctx.request_repaint();
     }
 
     /// Give the file the name typed. After Enter a name that will not do can
@@ -917,7 +963,8 @@ impl App {
             return;
         }
         let (query, snapshot) = (self.asking(), self.results.snapshot.clone());
-        let (loose, send, ctx) = (self.results.loose, self.failed.0.clone(), ctx.clone());
+        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
+        let shown = self.results.basis();
         let work = move |file: Result<Option<PathBuf>, String>| {
             let say = |text: String| {
                 let _ = send.send(text);
@@ -929,7 +976,7 @@ impl App {
                 Err(e) => return say(e),
             };
             say("Exporting…".into());
-            say(match export::export(&file, query, snapshot, loose) {
+            say(match export::export(&file, query, snapshot, &shown) {
                 Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
                 Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
                 Err(e) => format!("Could not export. {}", export::reason(&e)),
@@ -1084,9 +1131,49 @@ pub(super) fn question(verb: &str, paths: &[PathBuf], to: &str) -> String {
     }
 }
 
+/// What picking every match has to wait for.
+#[derive(Debug, PartialEq)]
+enum Lacks {
+    // They are all there.
+    Nothing,
+    // A longer page, which can be asked for.
+    Page,
+    // Files are being read, and asking for more would begin that again.
+    Files,
+}
+
+fn lacks(results: &Results) -> Lacks {
+    match results.hits.len() < results.total.min(ALL) {
+        false => Lacks::Nothing,
+        true if results.partial => Lacks::Files,
+        true => Lacks::Page,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_are_picked_once_all_are_there() {
+        use biteverything::index::{Directory, Snapshot};
+        let mut dir = Directory::new(Arc::from(Path::new("/a")));
+        for i in 0..5 {
+            dir.push(&format!("{i}.txt"), false, 1, 1);
+        }
+        let query = Query {
+            limit: 3,
+            ..Query::default()
+        };
+        let index = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let mut some = query.search(index, || false).unwrap();
+        assert_eq!((some.hits.len(), some.total), (3, 5));
+        assert_eq!(lacks(&some), Lacks::Page);
+        some.partial = true;
+        assert_eq!(lacks(&some), Lacks::Files);
+        some.total = 3;
+        assert_eq!(lacks(&some), Lacks::Nothing);
+    }
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
         all.iter().map(PathBuf::from).collect()

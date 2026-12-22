@@ -146,7 +146,7 @@ def social(shots):
   <div style="font-size:52px;font-weight:700;position:relative">BitEverything</div>
   <div style="font-size:24px;color:#d8e8ff;position:relative">Instant file search for Windows · offline · free</div>
   <div class="chips" style="font-size:20px;margin-top:18px;justify-content:center"><span class="chip">Every drive</span><span class="chip">Search inside files</span><span class="chip">No account</span></div>
-  <div style="font-size:22px;font-weight:700;margin-top:26px;padding:.7em 1.4em;border-radius:999px;background:#fff;color:#1456ea;position:relative">Coming to the Microsoft Store</div>
+  <div style="font-size:22px;font-weight:700;margin-top:26px;padding:.7em 1.4em;border-radius:999px;background:#fff;color:#1456ea;position:relative">Now on the Microsoft Store</div>
 </div>""", kind="deep")),
         ("social-2-search.png", page(1080, 1080, brand(26, top=48, left=60) + text(
             60, 120, 960, "Every keystroke. <em>Every drive.</em>",

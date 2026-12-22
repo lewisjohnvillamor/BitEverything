@@ -68,6 +68,57 @@ pub fn decode(buffer: &[u8]) -> Option<(i64, impl Iterator<Item = Change> + '_)>
     Some((i64::from_le_bytes(*next), records))
 }
 
+/// Follow a journal from `from` to `until`, where it stood when the turn
+/// began, with `read` as `Volume::changes`. What is written meanwhile is for
+/// the next turn, or a busy disk would never let this one end. Returns how
+/// far it came and whether nothing went wrong on the way.
+pub fn follow(
+    mut from: i64,
+    until: i64,
+    stop: &std::sync::atomic::AtomicBool,
+    mut read: impl FnMut(i64) -> std::io::Result<(i64, bool)>,
+) -> (i64, bool) {
+    while from < until && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        match read(from) {
+            Ok((next, more)) => {
+                from = from.max(next);
+                if !more {
+                    break;
+                }
+            }
+            Err(_) => return (from, false),
+        }
+    }
+    (from, true)
+}
+
+/// What to do about a journal that could not be read.
+#[derive(Debug, PartialEq)]
+pub enum Mend {
+    /// Try again from the same position.
+    Again,
+    /// Go on from this journal and position. What came before is lost.
+    Anew(u64, i64),
+    /// Do without a journal.
+    Without,
+}
+
+// Turns are half a second apart.
+const TRIES: u32 = 20;
+
+/// `was` could not be read, now for the `tries`th time in a row. `now` is the
+/// journal the volume, opened again, has and its newest position, and `holds`
+/// whether that one can still be read from `was`.
+pub fn mend(tries: u32, was: (u64, i64), now: Option<(u64, i64)>, holds: bool) -> Mend {
+    match now {
+        _ if tries >= 2 * TRIES => Mend::Without,
+        Some((id, _)) if id == was.0 && holds && tries < TRIES => Mend::Again,
+        Some((id, next)) => Mend::Anew(id, next),
+        None if tries < TRIES => Mend::Again,
+        None => Mend::Without,
+    }
+}
+
 #[cfg(windows)]
 pub use live::Volume;
 
@@ -347,5 +398,49 @@ impl Volume {
         _: usize,
     ) -> Option<(Vec<crate::index::Directory>, usize)> {
         match *self {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, io, sync::atomic::AtomicBool};
+
+    #[test]
+    fn a_turn_ends_where_the_journal_stood_when_it_began() {
+        let stop = AtomicBool::new(false);
+        // Something writes as fast as it is read.
+        let reads = Cell::new(0);
+        let read = |from: i64| {
+            reads.set(reads.get() + 1);
+            Ok((from + 10, true))
+        };
+        assert_eq!(follow(5, 100, &stop, read), (105, true));
+        assert_eq!(reads.get(), 10);
+        // Nothing new, nothing read.
+        assert_eq!(follow(105, 105, &stop, read), (105, true));
+        assert_eq!(reads.get(), 10);
+        assert_eq!(follow(5, 100, &stop, |f| Ok((f, false))), (5, true));
+        // What was read before an error counts.
+        let fails = |from: i64| match from {
+            25 => Err(io::ErrorKind::Other.into()),
+            _ => Ok((from + 10, true)),
+        };
+        assert_eq!(follow(5, 100, &stop, fails), (25, false));
+    }
+
+    #[test]
+    fn a_journal_is_given_up_only_when_it_stays_away() {
+        let was = (1, 50);
+        // An error that passes.
+        assert_eq!(mend(1, was, Some((1, 90)), true), Mend::Again);
+        assert_eq!(mend(1, was, None, false), Mend::Again);
+        // It outran us, or was made anew: nothing before now can be had.
+        assert_eq!(mend(1, was, Some((1, 90)), false), Mend::Anew(1, 90));
+        assert_eq!(mend(1, was, Some((2, 9)), false), Mend::Anew(2, 9));
+        // A stretch that cannot be read is stepped over.
+        assert_eq!(mend(TRIES, was, Some((1, 90)), true), Mend::Anew(1, 90));
+        assert_eq!(mend(TRIES, was, None, false), Mend::Without);
+        assert_eq!(mend(2 * TRIES, was, Some((1, 90)), true), Mend::Without);
     }
 }

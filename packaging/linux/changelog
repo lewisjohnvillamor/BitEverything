@@ -1,5 +1,23 @@
-biteverything (1.0.2) unstable; urgency=medium
+biteverything (1.1.0) unstable; urgency=medium
 
+  * Turn on Inside files at the foot of the window to find words inside
+    text, code, Word, Excel, PowerPoint, PDF, OpenDocument, EPUB, RTF and
+    saved mail. Matches by name come first. Nothing read is kept.
+  * Turn on Pictures to find screenshots, scans and photos by the words in
+    them. It is off until you pick the folders, the reading happens on your
+    computer, and Forget deletes the saved words.
+  * See what fills your disk, and what each folder takes in all.
+  * Whole words and your own files rank above parts of words and program
+    files.
+  * Leave names out of the index by pattern, such as node_modules or *.tmp.
+  * Rename files with F2 and move files to the trash from the window.
+  * Cloud files that are not on your computer, such as OneDrive's online-only
+    ones, are no longer downloaded by a search inside files.
+  * Pressing Enter right after typing opens what you typed, not a result of
+    the search before.
+  * Indexing no longer goes on without end where programs keep writing.
+  * Closing the app while it starts no longer loses the saved index.
+  * A new logo.
   * Linux is supported on x64 and ARM64: AppImage, RPM, Debian package,
     tarball and a Flatpak that needs no network access.
   * Name search ignores accents, so resume finds résumé, and matches
@@ -16,7 +34,7 @@ biteverything (1.0.2) unstable; urgency=medium
     stay out of the index.
   * Local tools can ask the running app for folder outlines and surveys.
 
- -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sun, 20 Dec 2026 12:00:00 +0000
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Tue, 22 Dec 2026 12:00:00 +0000
 
 biteverything (1.0.1) unstable; urgency=medium
 

@@ -15,6 +15,9 @@ use memchr::memmem::Finder;
 
 pub(crate) enum Field {
     Name(Finder<'static>),
+    // The same where text inside the file does as well. Never negated, and
+    // only `parse_inside` makes it.
+    Word(Finder<'static>, Box<Needle>),
     // `*` or `?` in it, for a whole name.
     Glob(Glob),
     // Text in the path of the folder, and for one among alternatives which
@@ -129,7 +132,7 @@ impl Field {
             Field::Glob(_) => 3,
             Field::Regex(_) => 4,
             Field::Any(_) => 5,
-            Field::Content(_) => 6,
+            Field::Word(..) | Field::Content(_) => 6,
         }
     }
 }
@@ -185,12 +188,14 @@ fn pair(now: &Term, was: &Term) -> bool {
     let (wide, narrow) = if now.negate { (now, was) } else { (was, now) };
     match (&wide.field, &narrow.field) {
         (Field::Name(a), Field::Name(b)) => holds(a, b),
+        (Field::Word(a, was), Field::Word(b, now)) => holds(a, b) && now.narrows(was),
         (Field::Name(a), Field::Glob(b)) => b.holds(a),
         (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern,
         (Field::Path(a, _), Field::Path(b, _)) => holds(a, b),
         (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
         (Field::Size(a, b, of), Field::Size(x, y, now)) => of == now && a <= x && y <= b,
         (Field::Folder, Field::Folder) => true,
+        (Field::Content(a), Field::Content(b)) => b.narrows(a),
         _ => false,
     }
 }
@@ -294,18 +299,57 @@ struct Parser {
     groups: std::collections::HashMap<usize, usize>,
     // The groups open around `at`.
     depth: usize,
+    // Whether plain words become `Word`.
+    inside: bool,
 }
 
 /// The terms of a query, all of which have to agree, or what is wrong with
 /// it in words for the person who typed it. `folders` says whether only
 /// folders are looked for.
 pub(crate) fn parse(text: &str, folders: bool) -> Result<Vec<Term>, String> {
+    read(text, folders, false)
+}
+
+/// The same with each plain word that text inside a file does for as well.
+/// None where there is no such word, or a pattern or `content:` beside it.
+pub(crate) fn parse_inside(text: &str, folders: bool) -> Option<Vec<Term>> {
+    let mut terms = read(text, folders, true).ok()?;
+    // A name can only come from `*word*` here.
+    let other = |f: &Field| {
+        matches!(
+            f,
+            Field::Name(_) | Field::Glob(_) | Field::Regex(_) | Field::Content(_)
+        )
+    };
+    if any(&terms, &other) {
+        return None;
+    }
+    settle(&mut terms, false);
+    any(&terms, &|f| matches!(f, Field::Word(..))).then_some(terms)
+}
+
+// Words left out are of names alone. So is one too short to tell a file by,
+// unless a longer one has to be there too: `long` says one does already.
+fn settle(terms: &mut [Term], long: bool) {
+    let tells = |t: &Term| matches!(&t.field, Field::Word(_, n) if !t.negate && n.tells());
+    let long = long || terms.iter().any(tells);
+    for t in terms {
+        match &mut t.field {
+            Field::Word(name, _) if t.negate || !long => t.field = Field::Name(name.clone()),
+            Field::Any(ways) => ways.iter_mut().for_each(|way| settle(way, long)),
+            _ => {}
+        }
+    }
+}
+
+fn read(text: &str, folders: bool, inside: bool) -> Result<Vec<Term>, String> {
     let text: Vec<char> = text.chars().collect();
     let mut parser = Parser {
         groups: brackets(&text),
         text,
         at: 0,
         depth: 0,
+        inside,
     };
     let mut all = Expr::All(parser.all(End::Text)?);
     all.weigh(folders);
@@ -490,7 +534,7 @@ impl Parser {
         {
             return Err("Put path: before each, as in <path:a|path:b>.".into());
         }
-        let found = term(word)?;
+        let found = term(word, self.inside)?;
         Ok(found.map(|e| match turned {
             true => Expr::Not(Box::new(e)),
             false => e,
@@ -536,7 +580,7 @@ fn is(field: Field) -> Result<Option<Expr>, String> {
     }))))
 }
 
-fn term(word: &[Letter]) -> Result<Option<Expr>, String> {
+fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
     let sign = |l: &Letter| !l.1 && matches!(l.0, '*' | '?');
     if let Some((name, value)) = filter(word) {
         let text: String = value.iter().map(|l| l.0).collect();
@@ -576,7 +620,7 @@ fn term(word: &[Letter]) -> Result<Option<Expr>, String> {
                     field: Field::Folder,
                     negate: name.starts_with("file"),
                 }));
-                return Ok(Some(match term(value)? {
+                return Ok(Some(match term(value, inside)? {
                     Some(e) => Expr::All(vec![folder, e]),
                     None => folder,
                 }));
@@ -598,11 +642,16 @@ fn term(word: &[Letter]) -> Result<Option<Expr>, String> {
     if word.iter().any(sign) {
         return is(glob(word, sign));
     }
-    let text = fold(&word.iter().map(|l| l.0).collect::<String>());
+    let typed: String = word.iter().map(|l| l.0).collect();
+    let text = fold(&typed);
     if text.is_empty() {
         return Ok(None);
     }
-    is(Field::Name(Finder::new(&text).into_owned()))
+    let name = Finder::new(&text).into_owned();
+    is(match inside {
+        true => Field::Word(name, Box::new(Needle::new(&typed))),
+        false => Field::Name(name),
+    })
 }
 
 fn extensions(text: &str) -> Result<Option<Expr>, String> {
@@ -669,6 +718,7 @@ mod tests {
                 };
                 let field = match &t.field {
                     Field::Name(f) => format!("[{}]", text(f.needle())),
+                    Field::Word(f, _) => format!("in[{}]", text(f.needle())),
                     Field::Glob(g) => format!("glob[{}]", text(&g.pattern)),
                     Field::Path(f, _) => format!("path[{}]", text(f.needle())),
                     Field::Extension(all) => format!("ext[{}]", all.join(",")),
@@ -690,7 +740,7 @@ mod tests {
         all.join(" ")
     }
 
-    fn read(text: &str) -> String {
+    fn shown(text: &str) -> String {
         parse(text, false).map_or_else(|e| format!("error: {e}"), |t| show(&t))
     }
 
@@ -800,7 +850,52 @@ mod tests {
             ("folder:a|b size:7", "<folder [a] | [b]> size[7,7]"),
             ("file: size:7", "!folder size[7,7]"),
         ] {
-            assert_eq!(read(text), want, "{text}");
+            assert_eq!(shown(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn plain_words_are_looked_for_inside_files() {
+        for (text, want) in [
+            ("budget", "in[budget]"),
+            ("budget -draft ext:pdf", "in[budget] ![draft] ext[pdf]"),
+            ("\"annual report\"", "in[annual report]"),
+            // As long as one word tells a file, a short one may be in it too.
+            ("tax 20", "in[tax] in[20]"),
+            ("tax a|b", "in[tax] <in[a] | in[b]>"),
+            ("tax|a", "<in[tax] | [a]>"),
+            ("<tax a>|b", "<in[tax] in[a] | [b]>"),
+            ("file:tax", "!folder in[tax]"),
+            ("!<tax|b> note", "![tax] ![b] in[note]"),
+            ("tax *.pdf", "in[tax] ext[pdf]"),
+            // Three characters, or two that are Chinese, Japanese or Korean.
+            ("\u{e9}t\u{e9}", "in[\u{e9}t\u{e9}]"),
+            ("\u{9810}\u{7b97}", "in[\u{9810}\u{7b97}]"),
+        ] {
+            let terms = parse_inside(text, false).expect(text);
+            assert_eq!(
+                show(&terms).replace(&fold("\u{e9}t\u{e9}"), "\u{e9}t\u{e9}"),
+                want,
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "ab",
+            "a b",
+            "\u{9810}",
+            "\u{44f}\u{437}",
+            "-budget",
+            "ext:pdf",
+            "path:budget",
+            "budget*",
+            "*budget*",
+            "budget regex:x",
+            "budget|b?",
+            "budget content:x",
+            "budget size:x",
+        ] {
+            assert!(parse_inside(text, false).is_none(), "{text}");
         }
     }
 

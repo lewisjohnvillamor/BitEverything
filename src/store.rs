@@ -16,7 +16,7 @@ use std::{
     },
 };
 
-const MAGIC: &[u8; 8] = b"BitEvIdx";
+pub(crate) const MAGIC: &[u8; 8] = b"BitEvIdx";
 // Goes up with every change to the layout, so no build misreads another's file.
 // 5 writes each run behind its own length, so a file can be written and
 // read without holding it whole. 6 keeps a name's own spelling as a case
@@ -427,10 +427,11 @@ fn read_run(run: &[u8], version: u32) -> Option<Vec<(Directory, u64)>> {
 // replaced once `stop` is set, so a superseded indexer cannot overwrite the
 // file its successor has already written. `fill` starts past a header it
 // leaves zeroed for now, and may seek back to write it.
-fn replace<T>(
+pub(crate) fn replace<T>(
     path: &Path,
     stop: &AtomicBool,
-    fill: impl FnOnce(&mut fs::File) -> io::Result<T>,
+    // Given the new file and where it is until it takes the place of the old.
+    fill: impl FnOnce(&mut fs::File, &Path) -> io::Result<T>,
 ) -> io::Result<T> {
     // The names of someone's files are for their eyes only.
     let (mut folder, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
@@ -450,7 +451,7 @@ fn replace<T>(
     let tmp = path.with_extension(format!("{}-{serial}.tmp", std::process::id()));
     let written = file.open(&tmp).and_then(|mut file| {
         file.write_all(&[0; HEADER])?;
-        let done = fill(&mut file)?;
+        let done = fill(&mut file, &tmp)?;
         file.sync_data()?;
         Ok(done)
     });
@@ -526,9 +527,10 @@ impl Ledger {
         let parts: Vec<&View> = snapshot.views.iter().chain(&snapshot.parked).collect();
         let cursors = &snapshot.cursors;
         // Naming the folders still to be read spares the next launch from
-        // following every listing to find them. Only a scan leaves any.
-        let unread = if snapshot.scanning {
-            unread(&snapshot.views)
+        // following every listing to find them. A scan leaves some, and so
+        // does a stop between finding a folder and reading it.
+        let unread = if snapshot.scanning || snapshot.unread {
+            unread(&parts)
         } else {
             vec![]
         };
@@ -634,7 +636,7 @@ impl Ledger {
         }
         cursors_and_unread(&mut prefix, cursors, &unread);
         let runs: Vec<Run> = parts.iter().flat_map(|v| v.runs.iter().cloned()).collect();
-        let total = replace(path, stop, |file| {
+        let total = replace(path, stop, |file, _| {
             let mut out = Encoder::new(file, &prefix)?;
             merged_all(&runs, |f, p| {
                 // A path that is not Unicode cannot round-trip through this
@@ -758,7 +760,7 @@ pub fn write_sorted(
         }
     }
     cursors_and_unread(&mut prefix, &[], &[]);
-    replace(path, &AtomicBool::new(false), |file| {
+    replace(path, &AtomicBool::new(false), |file, _| {
         let mut out = Encoder::new(file, &prefix)?;
         fill(&mut |dir: &Directory| {
             if let Some(text) = dir.path.to_str() {
@@ -774,7 +776,7 @@ pub fn write_sorted(
 // Folders a listing names that are not held: what a scan has still to read.
 // Walking in path order, each folder's subfolders follow it, so those not
 // seen by the time the walk leaves it were never read.
-fn unread(views: &[View]) -> Vec<PathBuf> {
+fn unread(views: &[&View]) -> Vec<PathBuf> {
     let mut out = vec![];
     for view in views {
         let mut stack: Vec<(PathBuf, std::collections::BTreeSet<String>)> = vec![];
@@ -1116,17 +1118,21 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     if saved.ledger.version < VERSION {
         saved.ledger.generation = 0;
     }
+    // Before 8 the names to leave out were written down but not left out.
+    if saved.ledger.version < 8 {
+        saved.excluded.retain(|p| !crate::rules::is_pattern(p));
+    }
     Some(saved)
 }
 
 #[cfg(not(target_os = "android"))]
-fn hold(file: &fs::File) -> bool {
-    file.try_lock().is_ok()
+fn hold(file: &fs::File) -> io::Result<()> {
+    Ok(file.try_lock()?)
 }
 
 // The standard library has no file locks for Android, though its kernel does.
 #[cfg(target_os = "android")]
-fn hold(file: &fs::File) -> bool {
+fn hold(file: &fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
         fn flock(fd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
@@ -1134,13 +1140,17 @@ fn hold(file: &fs::File) -> bool {
     const EXCLUSIVE: std::ffi::c_int = 2;
     const NO_WAIT: std::ffi::c_int = 4;
     // The descriptor is open for as long as the call takes.
-    unsafe { flock(file.as_raw_fd(), EXCLUSIVE | NO_WAIT) == 0 }
+    match unsafe { flock(file.as_raw_fd(), EXCLUSIVE | NO_WAIT) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// The right to write the index at `path`, held until the file returned is
 /// dropped. Two writers would each cut off the other's changes, so a
-/// second program, or a second copy of the app, only reads.
-pub fn claim(path: &Path) -> Option<fs::File> {
+/// second program, or a second copy of the app, only reads. The error is
+/// `WouldBlock` only where another program has it.
+pub fn claim(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1148,15 +1158,12 @@ pub fn claim(path: &Path) -> Option<fs::File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_extension("lock"))
-        .ok()?;
-    if !hold(&lock) {
-        return None;
-    }
+        .open(path.with_extension("lock"))?;
+    hold(&lock)?;
     // Only the writer may clear what an interrupted save left: another
     // program's file in progress is not litter.
     clear(path, false);
-    Some(lock)
+    Ok(lock)
 }
 
 /// Remove what an interrupted save left beside the index and, with `all`,

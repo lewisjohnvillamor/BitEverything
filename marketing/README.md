@@ -16,7 +16,7 @@ Figures on them are measured; see [docs/headtohead.md](../docs/headtohead.md).
 
 ## Social posts (`promo/social-*.png`, 1080 × 1080)
 
-1. `social-1-launch.png`: launch tile. Change "Coming to the Microsoft Store" to "Now on the Microsoft Store" once the app is live.
+1. `social-1-launch.png`: launch tile, with "Now on the Microsoft Store".
 2. `social-2-search.png`: every keystroke, every drive.
 3. `social-3-inside.png`: search inside files.
 4. `social-4-light.png`: light, private, offline.

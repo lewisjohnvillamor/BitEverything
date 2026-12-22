@@ -6,7 +6,8 @@ A release is built by [.github/workflows/release.yml](../.github/workflows/relea
 
 1. Set the new version in `Cargo.toml` (for example `version = "1.0.2"`), run `cargo build` so `Cargo.lock` matches, and add an entry for it at the top of `packaging/linux/changelog`. Its bullet points become the release notes.
 2. Commit and push to `main`.
-3. Tag that commit and push the tag:
+3. Run [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) by hand on that commit with **pictures** ticked, and wait for it to pass. The Release workflow does not test reading the words in pictures, on Windows, on macOS or from inside the Store package.
+4. Tag that commit and push the tag:
 
    ```sh
    git tag v1.0.2
@@ -15,8 +16,8 @@ A release is built by [.github/workflows/release.yml](../.github/workflows/relea
 
    Or, without a terminal: open **Actions**, choose **Release**, press **Run workflow** on `main` and enter the tag, such as `v1.0.2`. When the tag does not exist yet, the workflow makes it on the commit it runs from, and only if `Cargo.toml` there has that version.
 
-4. Wait for the **Release** workflow. It stops if the tag is not `v` plus the version in `Cargo.toml`.
-5. Open [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases), check the draft's notes and files, then press **Publish release**.
+5. Wait for the **Release** workflow. It stops if the tag is not `v` plus the version in `Cargo.toml`.
+6. Open [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases), check the draft's notes and files, then press **Publish release**.
 
 To build a draft again for a tag that already exists, run the **Release** workflow by hand and enter the tag. It replaces the files of a draft but never changes a published release. For new files after publishing, bump the version and tag again.
 
@@ -28,7 +29,7 @@ Each file is attached twice: once with the version in its name, and once under a
 
 For a stable version the release also holds `aur-biteverything-bin.tar.gz` and `aur-biteverything.tar.gz`: the AUR packages with this version and its checksums, ready to push ([distribution.md](distribution.md)).
 
-The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store.
+The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store. To update the Store after publishing a release, see [store-updates.md](store-updates.md).
 
 | Download | Stable name | Versioned name |
 | --- | --- | --- |

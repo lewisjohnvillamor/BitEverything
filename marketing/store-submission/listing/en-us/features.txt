@@ -4,7 +4,8 @@ Index saved between launches and kept current from the NTFS change journal
 Filters for extension, size, date and path
 Exact phrases with quotes and exclusions with -word
 Name patterns with regex:
-Search the text inside files with content:
+Search the text inside files with content: or the Inside files switch
+Find pictures by the words in them, in the folders you pick
 Quick search from any app with Ctrl + Shift + Space
 Preview a file with Space, open its folder with Shift + Enter
 Saved searches

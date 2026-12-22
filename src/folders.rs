@@ -579,6 +579,23 @@ impl Vendors {
             project
         })
     }
+
+    /// Whether folder `f` at `path` lies where programs keep files, by what
+    /// comes below `top` alone. That one a person chose, wherever it lies.
+    pub(crate) fn noisy_below(
+        &mut self,
+        snapshot: &Snapshot,
+        f: Folder<'_>,
+        path: &Path,
+        top: &Path,
+    ) -> bool {
+        let top = bytes(top).len();
+        let mut noise = Noise {
+            decided: top,
+            ..Noise::default()
+        };
+        noise.next(bytes(path), top) || noise.vendor > 0 && self.hold(snapshot, f.block, f.index)
+    }
 }
 
 pub(crate) struct Paths<'a> {
@@ -1880,6 +1897,22 @@ impl Folders {
                 (0..block.len()).any(|i| !block.fresh(i) && !run.dead(run.starts[b] + i))
             })
         }) || self.table.values().any(|d| !d.fresh.load(Relaxed))
+    }
+
+    /// The folders held without a time, so that nothing vouches for what they
+    /// list.
+    pub fn undated(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = (self.table.values())
+            .filter(|d| d.stamp == 0)
+            .map(|d| d.path.to_path_buf())
+            .collect();
+        for run in &self.runs {
+            for (b, block) in run.blocks.iter().enumerate() {
+                let live = |&i: &usize| block.stamp(i) == 0 && !run.dead(run.starts[b] + i);
+                all.extend((0..block.len()).filter(live).map(|i| block.path(i)));
+            }
+        }
+        all
     }
 
     /// Take out `root` and everything beneath, as folders in a run of their own.

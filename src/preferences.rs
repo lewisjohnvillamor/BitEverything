@@ -22,6 +22,16 @@ pub struct Preferences {
     /// Remember what is opened from the app and list it first. Off unless
     /// asked for: while it is off nothing is written.
     pub remember_opened: bool,
+    /// The switches in the footer: whether plain words are looked for inside
+    /// files too, and in the words read in pictures.
+    pub search_inside: bool,
+    pub search_pictures: bool,
+    /// Read the words in the pictures of `picture_folders` and keep them. None
+    /// until someone chooses, and where the choice could not be read. Only
+    /// what was turned off here has its words deleted.
+    pub read_pictures: Option<bool>,
+    /// Each as `index::real` spells it.
+    pub picture_folders: Vec<PathBuf>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,6 +54,10 @@ impl Default for Preferences {
             keep_running: true,
             theme: "System".into(),
             remember_opened: false,
+            search_inside: false,
+            search_pictures: false,
+            read_pictures: None,
+            picture_folders: vec![],
         }
     }
 }
@@ -58,8 +72,18 @@ impl Preferences {
         else {
             return (Self::default(), None);
         };
-        let Ok(bytes) = fs::read(&path) else {
-            return (Self::default(), None);
+        Self::load_from(&path)
+    }
+
+    fn load_from(path: &Path) -> (Self, Option<String>) {
+        let bytes = match patient(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                UNREAD.store(true, Ordering::Relaxed);
+                let why = format!("Preferences could not be opened, so defaults are used. {e}");
+                return (Self::default(), Some(why));
+            }
         };
         match Self::lenient(&bytes) {
             Some((prefs, false)) => (prefs, None),
@@ -68,7 +92,7 @@ impl Preferences {
                 Some("Some preferences could not be read and were reset.".into()),
             ),
             None => {
-                let _ = fs::copy(&path, path.with_extension("json.bad"));
+                let _ = fs::copy(path, path.with_extension("json.bad"));
                 (
                     Self::default(),
                     Some(
@@ -87,27 +111,59 @@ impl Preferences {
         };
         let mut merged = serde_json::to_value(Self::default()).ok()?;
         let mut lost = false;
+        let mut folders = false;
         for (key, value) in file {
             let mut trial = merged.clone();
             trial[&key] = value;
             if serde_json::from_value::<Self>(trial.clone()).is_ok() {
                 merged = trial;
+                folders |= key == "picture_folders";
             } else {
                 lost = true;
             }
         }
-        Some((serde_json::from_value(merged).ok()?, lost))
+        let mut prefs: Self = serde_json::from_value(merged).ok()?;
+        // Without the folders all words would be of pictures elsewhere, which
+        // are deleted.
+        if !folders && prefs.read_pictures == Some(true) {
+            prefs.read_pictures = None;
+        }
+        Some((prefs, lost))
+    }
+    /// The folders whose pictures are to be read, or none where that is off.
+    pub fn reading(&self) -> Option<&[PathBuf]> {
+        let on = self.read_pictures == Some(true) && !self.picture_folders.is_empty();
+        on.then_some(&self.picture_folders)
     }
     pub fn save(&self) -> io::Result<()> {
-        let p = platform::config()?.with_file_name("preferences.json");
-        fs::create_dir_all(p.parent().unwrap())?;
-        let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, p)
+        self.save_to(&platform::config()?.with_file_name("preferences.json"))
     }
-    /// Where what was opened is remembered, beside the preferences.
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        // What could not be opened at the start is not written over.
+        if UNREAD.load(Ordering::Relaxed) {
+            if fs::read(path).is_ok() {
+                return Err(io::Error::other(
+                    "Your saved preferences can be read again. Start BitEverything again to use them.",
+                ));
+            }
+            match fs::rename(path, path.with_extension("json.bad")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => UNREAD.store(false, Ordering::Relaxed),
+            }
+        }
+        platform::put(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Where what was opened is remembered. On Windows that is not beside the
+    /// preferences: a network may copy that folder from computer to computer.
     pub fn opened() -> Option<PathBuf> {
-        Some(platform::config().ok()?.with_file_name("opened.json"))
+        let beside = platform::config().ok()?.with_file_name("opened.json");
+        if !cfg!(windows) {
+            return Some(beside);
+        }
+        let here = platform::cache()?.parent()?.with_file_name("opened.json");
+        Some(moved(beside, here))
     }
     pub fn apply_theme(&self, ctx: &Context) {
         ctx.set_theme(match self.theme.as_str() {
@@ -117,11 +173,45 @@ impl Preferences {
         });
     }
 }
+
+/// Whether the preferences are there but could not be opened.
+static UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// Read a file, asking again for half a second while it cannot be opened. A
+/// backup or a virus scanner may hold it for a moment at sign-in.
+fn patient(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            read => return read,
+        }
+    }
+}
+
+/// Where a file is that was kept at `old` until 1.1 and is to be at `new`.
+fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
+    if !old.exists() {
+        return new;
+    }
+    if new.exists() {
+        // An earlier version ran again since.
+        let _ = fs::remove_file(old);
+        return new;
+    }
+    let made = new.parent().map_or(Ok(()), fs::create_dir_all);
+    match made.and_then(|()| fs::rename(&old, &new)) {
+        Ok(()) => new,
+        Err(_) => old,
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[path = "x11_shortcut.rs"]
 mod x11;
-#[cfg(not(target_os = "linux"))]
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 pub use x11::Shortcut;
 #[cfg(not(target_os = "linux"))]
@@ -301,5 +391,101 @@ mod portal_tests {
         assert!(super::granted(false, false).is_ok());
         // Turning it off cannot fail by the portal keeping it on.
         assert!(super::granted(false, true).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(file: &str) -> (Preferences, bool) {
+        Preferences::lenient(file.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn preferences_of_1_0_1_load_with_what_is_new_off() {
+        // As that version writes them, with everything changed.
+        let file = r#"{
+            "keep_index": false, "low_memory": true, "sidebar_expanded": true,
+            "hotkey": "Ctrl+Alt+F", "saved": ["ext:pdf", "tax 2025"], "startup": false,
+            "keep_running": false, "theme": "Dark", "remember_opened": true
+        }"#;
+        let (prefs, lost) = read(file);
+        assert!(!lost && !prefs.keep_index && prefs.low_memory && prefs.sidebar_expanded);
+        assert_eq!((&*prefs.hotkey, &*prefs.theme), ("Ctrl+Alt+F", "Dark"));
+        assert_eq!(prefs.saved, ["ext:pdf", "tax 2025"]);
+        assert!(!prefs.keep_running && prefs.remember_opened);
+        assert!(!prefs.search_inside && !prefs.search_pictures);
+        assert!(prefs.read_pictures.is_none() && prefs.reading().is_none());
+        // Nothing of what was there changes when it is written again.
+        let old: serde_json::Value = serde_json::from_str(file).unwrap();
+        let new = serde_json::to_value(&prefs).unwrap();
+        for (key, value) in old.as_object().unwrap() {
+            assert_eq!(&new[key], value, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_not_written_over() {
+        let folder = std::env::temp_dir().join(format!("bit-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let (file, bad) = (
+            folder.join("preferences.json"),
+            folder.join("preferences.json.bad"),
+        );
+        // Nothing there yet is nothing to tell of.
+        assert!(Preferences::load_from(&file).1.is_none());
+        // A folder stands for a file that no account may open.
+        fs::create_dir_all(file.join("kept")).unwrap();
+        let (mut prefs, told) = Preferences::load_from(&file);
+        assert!(told.is_some());
+        prefs.search_inside = true;
+        prefs.save_to(&file).unwrap();
+        assert!(bad.join("kept").is_dir());
+        assert!(Preferences::load_from(&file).0.search_inside);
+        // One that could be read by then is left for the next start.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(Preferences::load_from(&file).1.is_some());
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, r#"{"saved": ["tax"]}"#).unwrap();
+        assert!(prefs.save_to(&file).is_err());
+        assert_eq!(Preferences::load_from(&file).0.saved, ["tax"]);
+        UNREAD.store(false, Ordering::Relaxed);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_was_opened_moves_once() {
+        let folder = std::env::temp_dir().join(format!("bit-moved-{}", std::process::id()));
+        let (old, new) = (folder.join("old.json"), folder.join("local/new.json"));
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(moved(old.clone(), new.clone()), new);
+        fs::write(&old, "1").unwrap();
+        assert_eq!(moved(old.clone(), new.clone()), new);
+        assert_eq!(fs::read_to_string(&new).unwrap(), "1");
+        fs::write(&old, "2").unwrap();
+        assert_eq!(moved(old.clone(), new.clone()), new);
+        assert!(!old.exists() && fs::read_to_string(&new).unwrap() == "1");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_read_is_no_choice() {
+        let on = r#"{"read_pictures": true, "picture_folders": ["/a"]}"#;
+        let (prefs, lost) = read(on);
+        assert!(!lost && prefs.reading() == Some(&[PathBuf::from("/a")][..]));
+        for file in [
+            r#"{"read_pictures": "yes", "picture_folders": ["/a"]}"#,
+            r#"{"read_pictures": true, "picture_folders": "/a"}"#,
+            r#"{"read_pictures": true}"#,
+        ] {
+            assert_eq!(read(file).0.read_pictures, None, "{file}");
+        }
+        assert!(Preferences::lenient(b"{\"read_pictures\": false").is_none());
+        assert_eq!(Preferences::default().read_pictures, None);
+        let off = r#"{"read_pictures": false, "picture_folders": ["/a"]}"#;
+        assert_eq!(read(off).0.read_pictures, Some(false));
+        assert_eq!(read(off).0.reading(), None);
     }
 }

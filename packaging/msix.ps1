@@ -2,7 +2,9 @@
 # windows.ps1 makes. The Store signs what it distributes, so the upload is
 # unsigned. With -Test it is also signed with a throwaway certificate for
 # the publisher name and installed here, to prove Windows accepts it.
-param([switch]$Test)
+# -Pictures names the built tests/pictures.rs, to have the installed app's
+# helper for pictures read some, both inside the package.
+param([switch]$Test, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' |
@@ -112,5 +114,27 @@ if ($Test) {
     $bite = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\bite.exe'
     & $bite --help | Select-Object -First 1
     if ($LASTEXITCODE) { throw 'bite did not run from the package' }
+    if ($Pictures) {
+        # What starts in the package takes neither variables nor pipes from
+        # here, so a script of its own carries them.
+        $log = "$PWD\target\pictures.txt"
+        $done = "$PWD\target\pictures-done.txt"
+        Remove-Item $log, $done -ErrorAction SilentlyContinue
+        @(
+            '@echo off'
+            "set BIT_HELPER=$($installed.InstallLocation)\BitEverything.exe"
+            'set BIT_EXPECT_OCR=1'
+            "`"$Pictures`" real > `"$log`" 2>&1"
+            "> `"$done`" echo %errorlevel%"
+        ) | Set-Content -Encoding ascii target/pictures.cmd
+        Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId BitEverything `
+            -Command "$env:SystemRoot\System32\cmd.exe" -Args "/c `"$PWD\target\pictures.cmd`"" -PreventBreakaway
+        for ($i = 0; $i -lt 240 -and -not (Test-Path $done); $i++) { Start-Sleep 1 }
+        Start-Sleep 1
+        Get-Content $log -ErrorAction SilentlyContinue
+        if (-not (Test-Path $done) -or (Get-Content $done).Trim() -ne '0') {
+            throw 'The helper for pictures did not work inside the package'
+        }
+    }
     Remove-AppxPackage $installed.PackageFullName
 }

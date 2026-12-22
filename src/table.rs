@@ -1,7 +1,42 @@
 use super::*;
 use time::OffsetDateTime;
 
+/// What an empty page says once the search is done. `unread` files that came
+/// or changed since are still to be read, `cut` tells that not every file was,
+/// and `left` how many pictures are not yet.
+fn nothing_found(unread: usize, cut: bool, left: Option<&str>) -> (&'static str, &str) {
+    let why = match left {
+        _ if unread > 0 => "New and changed files are still to be read.",
+        _ if cut => "Not every file was read. Choose a location or add a filter.",
+        Some(left) => left,
+        None => return ("No matches", "Try a shorter name or remove a filter."),
+    };
+    ("No matches so far", why)
+}
+
+#[test]
+fn an_empty_page_tells_whether_more_is_to_be_read() {
+    assert_eq!(nothing_found(0, false, None).0, "No matches");
+    let so_far = [
+        (1, false, None),
+        (0, true, None),
+        (0, false, Some("9 left")),
+    ];
+    for (unread, cut, left) in so_far {
+        assert_eq!(nothing_found(unread, cut, left).0, "No matches so far");
+    }
+    assert!(nothing_found(2, true, Some("9 left")).1.starts_with("New"));
+}
+
 impl App {
+    /// Where the words were found in a row that does not have them in its
+    /// name.
+    pub(super) fn found_in(&self, i: usize) -> Option<&'static str> {
+        let picture = self.results.row(i).1.kind() == Kind::Image;
+        let place = if picture { "in picture" } else { "in file" };
+        self.results.is_inside(i).then_some(place)
+    }
+
     pub(super) fn table(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let p = ui.painter().clone();
         let side = self.sidebar_width();
@@ -88,6 +123,7 @@ impl App {
         );
         if self.results.hits.is_empty() {
             let problem = self.results.problem.is_some();
+            let left = self.pictures_left().map(|s| s.to_string());
             let (title, sub) = if problem {
                 (
                     "Check your search",
@@ -97,6 +133,11 @@ impl App {
                 (
                     "Indexing folders…",
                     "Results appear as folders are scanned.",
+                )
+            } else if self.results.partial {
+                (
+                    "No name matches",
+                    "Files are still being read. Matches appear as they are found.",
                 )
             } else if self.config.roots.is_empty() {
                 (
@@ -109,7 +150,7 @@ impl App {
                     "Check your locations and folder permissions in Settings.",
                 )
             } else {
-                ("No matches", "Try a shorter name or remove a filter.")
+                nothing_found(self.unread(), self.results.cut_short(), left.as_deref())
             };
             let center = area.center();
             p.circle_filled(center - vec2(0., 53.), 32., select());
@@ -122,7 +163,8 @@ impl App {
                 FontId::proportional(14.),
                 muted(),
             );
-            if problem || !self.loading && !self.results.snapshot.scanning {
+            let busy = self.loading || self.results.snapshot.scanning || self.results.partial;
+            if problem || !busy {
                 if let Some(word) = &self.results.suggestion {
                     if ui
                         .put(
@@ -204,13 +246,28 @@ impl App {
                 let folder = dir.path();
                 let (name, path) = (dir.name(e), folder.to_string_lossy());
                 let short = actions::homely(&folder, self.home.as_deref());
+                let mark = self.found_in(i);
+                // Little is left of the name otherwise.
+                let narrow = location - left < 300.;
+                let picture = e.kind() == Kind::Image;
+                // The mark tells about itself.
+                let mut on_mark = false;
                 let p = ui.painter();
                 file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
                 if !renaming {
+                    let taken = mark.map_or(0., |m| {
+                        let end = pos2(location - 8., y);
+                        if !narrow {
+                            return tag(p, end, m) + 8.;
+                        }
+                        let shown = found_mark(ui, end, m, picture);
+                        on_mark = shown.contains_pointer();
+                        shown.rect.width() + 6.
+                    });
                     clipped(
                         p,
                         pos2(left + 46., y),
-                        location - left - 52.,
+                        location - left - 52. - taken,
                         &name,
                         if selected {
                             bold(14.)
@@ -236,8 +293,12 @@ impl App {
                     text_color(),
                 );
                 accessible(ui, &resp, &name, Some(selected));
-                ui.ctx()
-                    .accesskit_node_builder(resp.id, |n| n.set_description(path.to_string()));
+                ui.ctx().accesskit_node_builder(resp.id, |n| {
+                    n.set_description(match mark {
+                        Some(mark) => format!("Found {mark}. {path}"),
+                        None => path.to_string(),
+                    })
+                });
                 if resp.contains_pointer() {
                     if icon_button(ui, rect(w - 99., y - 15., 30., 30.), Icon::Reveal, REVEAL)
                         .clicked()
@@ -273,8 +334,11 @@ impl App {
                     );
                 }
                 // Over a dialog the tip would hide what is being asked.
-                let resp = if self.dialog.is_none() {
-                    resp.on_hover_text(format!("{}\n{}", name, path))
+                let resp = if self.dialog.is_none() && !on_mark {
+                    resp.on_hover_text(match mark {
+                        Some(mark) => format!("{name}\n{path}\nFound {mark}"),
+                        None => format!("{name}\n{path}"),
+                    })
                 } else {
                     resp
                 };

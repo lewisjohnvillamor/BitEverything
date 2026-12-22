@@ -2,12 +2,40 @@
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// How many threads to give work that divides. More stop paying off.
 pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// The flag that opens no link, as each system and processor numbers it.
+#[cfg(unix)]
+pub const NO_FOLLOW: i32 = if cfg!(target_os = "macos") {
+    0x100
+} else if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+    0o100_000
+} else {
+    0o400_000
+};
+
+/// Let the window and other programs go before this thread when they want a
+/// core it is on. On a Mac the window's thread goes first already.
+pub fn give_way() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+        }
+        // Of the calling thread alone, on Linux.
+        unsafe { setpriority(0, 0, 10) };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::*;
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
 }
 
 /// Map over a slice on several threads, keeping its order.
@@ -40,6 +68,54 @@ pub fn spread<T: Sync, R: Send>(
     });
     all.sort_unstable_by_key(|r| r.0);
     all.into_iter().map(|r| r.1).collect()
+}
+
+/// Whether the file at `path` was last written, or put there, before `since`,
+/// by the times the system keeps. Allows for the coarse ones of some disks.
+pub fn unchanged(path: &Path, since: SystemTime) -> bool {
+    let Some((last, since)) = last_change(path).zip(since.checked_sub(Duration::from_secs(3)))
+    else {
+        return false;
+    };
+    last < since
+}
+
+// Whatever a program sets the other times to, as one that unpacks files over
+// older ones does, the time of the last change of any kind tells.
+#[cfg(unix)]
+fn last_change(path: &Path) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let last = u64::try_from(meta.ctime().max(meta.mtime())).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(last))
+}
+
+#[cfg(windows)]
+fn last_change(path: &Path) -> Option<SystemTime> {
+    let file = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT).ok()?;
+    let times = times(&file)?;
+    // FAT keeps no such time, so nothing is sure there.
+    if times.ChangeTime <= EPOCH {
+        return None;
+    }
+    let last = times.ChangeTime.max(times.LastWriteTime);
+    UNIX_EPOCH.checked_add(Duration::from_nanos(u64::try_from(nanos(last)).ok()?))
+}
+
+#[cfg(windows)]
+fn times(file: &std::fs::File) -> Option<FILE_BASIC_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    let mut times = FILE_BASIC_INFO::default();
+    // The handle is open and the structure is writable and sized as stated.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut times).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    (ok != 0).then_some(times)
 }
 
 pub struct Stamp {
@@ -165,17 +241,9 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     let folder = open(path, FILE_READ_ATTRIBUTES, flags).ok()?;
     let handle = folder.as_raw_handle() as HANDLE;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
-    let mut times = FILE_BASIC_INFO::default();
-    // The handle is open and both structures are writable and sized as stated.
-    let ok = unsafe {
-        GetFileInformationByHandle(handle, &mut info) != 0
-            && GetFileInformationByHandleEx(
-                handle,
-                FileBasicInfo,
-                (&raw mut times).cast(),
-                size_of::<FILE_BASIC_INFO>() as u32,
-            ) != 0
-    };
+    // The handle is open and the structure is writable.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) } != 0;
+    let times = times(&folder)?;
     let attributes = info.dwFileAttributes;
     // A junction or symbolic link stands in for another place and is never
     // followed. Any other tag marks an ordinary folder that a driver fills
@@ -508,7 +576,13 @@ pub fn usage() -> Option<(u64, std::time::Duration)> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn memory() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    memory_of("self")
+}
+
+/// The same for the process of that number.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn memory_of(process: &str) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).ok()?;
     let line = status.lines().find(|l| l.starts_with("RssAnon:"))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb * 1024)
@@ -594,24 +668,25 @@ fn cpu_time() -> Option<std::time::Duration> {
 
 #[cfg(windows)]
 fn cpu_time() -> Option<std::time::Duration> {
-    use windows_sys::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetCurrentProcess, GetProcessTimes},
-    };
+    // SAFETY: a stand-in for this process, always there.
+    unsafe { cpu_time_of(windows_sys::Win32::System::Threading::GetCurrentProcess()) }
+}
+
+/// The same for another process.
+///
+/// # Safety
+/// The handle has to be one of a process.
+#[cfg(windows)]
+pub(crate) unsafe fn cpu_time_of(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<std::time::Duration> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
     let zero = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     };
     let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
-    let ok = unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut made,
-            &mut ended,
-            &mut kernel,
-            &mut user,
-        )
-    };
+    let ok = unsafe { GetProcessTimes(process, &mut made, &mut ended, &mut kernel, &mut user) };
     if ok == 0 {
         return None;
     }
@@ -641,5 +716,25 @@ mod usage {
         std::hint::black_box(&held);
         assert!(after.0 >= 32 << 20, "{} bytes", after.0);
         assert!(after.1 > before.1, "{:?} then {:?}", before.1, after.1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod links {
+    // On ARM too, where the flag has another number.
+    #[test]
+    fn a_picture_behind_a_link_is_not_opened() {
+        use std::{fs, os::unix::fs::OpenOptionsExt};
+        let folder = std::env::temp_dir().join(format!("bit-no-follow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let (file, link) = (folder.join("a.png"), folder.join("b.png"));
+        fs::write(&file, "picture").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut open = fs::OpenOptions::new();
+        open.read(true).custom_flags(super::NO_FOLLOW);
+        let (file, link) = (open.open(&file).is_ok(), open.open(&link).is_ok());
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(file && !link);
     }
 }
