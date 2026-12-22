@@ -1,6 +1,11 @@
 name: Desktop builds
 on:
   workflow_dispatch:
+    inputs:
+      pictures:
+        description: Only measure reading the words in pictures on Windows and macOS
+        type: boolean
+        default: false
   # The release workflow calls this one, so a release ships the builds that
   # passed these tests. It passes the tag to build.
   workflow_call:
@@ -17,7 +22,46 @@ on:
 permissions:
   contents: read
 jobs:
+  # Run by hand. Makes its own pictures with known words and has each system's
+  # own text recognition read them.
+  pictures:
+    if: inputs.pictures
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-15-intel, macos-15]
+    name: Words in pictures / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Say what Windows has to read with
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-WindowsCapability -Online -Name 'Language.OCR~~~en*' | Format-Table Name, State
+        continue-on-error: true
+      - name: Test
+        run: cargo test --locked --no-default-features --lib --test ocr --no-fail-fast -- --nocapture ocr words picture
+        env:
+          BIT_EXPECT_OCR: 1
+      - name: Read made-up screenshots and receipts
+        if: always()
+        run: |
+          python -m pip install --quiet pillow==12.0.0
+          python bench/ocr.py make pictures 100
+          cargo run --locked --release --no-default-features --example ocr -- pictures/*.* > read.jsonl
+          python bench/ocr.py score pictures/truth/words.json read.jsonl
   package:
+    if: ${{ !inputs.pictures }}
     strategy:
       fail-fast: false
       matrix:

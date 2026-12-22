@@ -5,6 +5,7 @@ pub mod index;
 pub mod map;
 pub mod mft;
 pub mod ntfs;
+pub mod ocr;
 pub mod opened;
 pub mod regex;
 pub mod report;

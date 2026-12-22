@@ -10,7 +10,7 @@ repository = "https://github.com/lewisjohnvillamor/BitEverything"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:raw-window-handle", "dep:ashpd", "dep:pollster", "dep:objc2", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx", "windows-sys/Win32_System_Com", "windows-sys/Win32_System_DataExchange"]
+desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:raw-window-handle", "dep:ashpd", "dep:pollster", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx", "windows-sys/Win32_System_Com", "windows-sys/Win32_System_DataExchange"]
 
 [[bin]]
 name = "biteverything"
@@ -113,9 +113,10 @@ drag = { optional = true, version = "=2.1.0" }
 global-hotkey = { optional = true, version = "0.7" }
 
 # Already comes in through eframe. The trash and copied files on a Mac are a
-# few messages to the system's own objects. See src/trash.rs and src/paste.rs.
+# few messages to the system's own objects. See src/trash.rs, src/paste.rs and
+# src/ocr/mac.rs.
 [target.'cfg(target_os="macos")'.dependencies]
-objc2 = { optional = true, version = "0.6" }
+objc2 = "0.6"
 
 [target.'cfg(target_os="linux")'.dependencies]
 x11rb = { optional = true, version = "0.13" }
