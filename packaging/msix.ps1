@@ -22,6 +22,8 @@ Copy-Item target/BitEverything.exe, target/bite.exe, LICENSE, assets/Inter-OFL.t
 # Every tile the Store asks for, drawn from the one icon, centred on a
 # transparent canvas, at the 100% scale and the 200% scale Windows prefers.
 $icon = [System.Drawing.Image]::FromFile((Resolve-Path assets/icon.png))
+# The lines of the full icon blur at 24 pixels and less.
+$small = [System.Drawing.Image]::FromFile((Resolve-Path assets/icon-small.png))
 function Save-Tile([string]$Name, [int]$Width, [int]$Height, [double]$Fill) {
     foreach ($scale in 100, 200) {
         $w = $Width * $scale / 100; $h = $Height * $scale / 100
@@ -45,12 +47,14 @@ foreach ($size in 16, 24, 32, 48, 256) {
     $bitmap = New-Object System.Drawing.Bitmap $size, $size
     $g = [System.Drawing.Graphics]::FromImage($bitmap)
     $g.InterpolationMode = 'HighQualityBicubic'
-    $g.DrawImage($icon, 0, 0, $size, $size)
+    $from = if ($size -le 24) { $small } else { $icon }
+    $g.DrawImage($from, 0, 0, $size, $size)
     $path = Join-Path (Resolve-Path "$layout/Images") "Square44x44Logo.targetsize-${size}_altform-unplated.png"
     $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bitmap.Dispose()
 }
 $icon.Dispose()
+$small.Dispose()
 
 # The resource index lets Windows pick the right scale of each image.
 & "$bin\makepri.exe" createconfig /cf "$layout/priconfig.xml" /dq en-US /o

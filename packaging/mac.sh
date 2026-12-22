@@ -7,7 +7,10 @@ root="$bundle/Contents"
 icons="target/$name.iconset"
 mkdir -p "$root/MacOS" "$root/Resources" "$icons" dist
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" assets/icon.png --out "$icons/icon_${size}x${size}.png"
+  # The lines of the full icon blur at 16 pixels.
+  from=assets/icon.png
+  if [ "$size" = 16 ]; then from=assets/icon-small.png; fi
+  sips -z "$size" "$size" "$from" --out "$icons/icon_${size}x${size}.png"
   sips -z "$((2*size))" "$((2*size))" assets/icon.png --out "$icons/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$icons" -o "$root/Resources/$name.icns"

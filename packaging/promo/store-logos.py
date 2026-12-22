@@ -14,7 +14,7 @@ CHROME = os.environ.get('CHROME', '/opt/pw-browsers/chromium-1243/chrome-linux64
 svg = (ROOT / 'assets/icon.svg').read_text()
 icon = 'data:image/svg+xml;base64,' + base64.b64encode(svg.encode()).decode()
 font = 'data:font/ttf;base64,' + base64.b64encode((ROOT / 'assets/Inter-620.ttf').read_bytes()).decode()
-GRAD = 'linear-gradient(172deg,#51c5ff 0%,#1887ff 30%,#1456ea 52%,#1146cf 100%)'
+GRAD = 'linear-gradient(180deg,#3aa0ff 0%,#1259e8 60%,#0f4bc8 100%)'
 
 def page(w, h, body, css):
     return f"""<!doctype html><html><head><style>
@@ -37,7 +37,7 @@ def tile(w, h, icon_frac, name_text, top_frac):
     css = f""".bg {{ position:absolute; inset:0; background:{GRAD}; }}
 .glow {{ position:absolute; inset:0; background: radial-gradient(circle at 50% {(top_frac+icon_frac*min(w,h)/h/2)*100}%, rgba(255,255,255,.22), rgba(255,255,255,0) {icon_frac*100}%); }}
 .wrap {{ position:absolute; left:0; right:0; top:{h*top_frac}px; display:flex; flex-direction:column; align-items:center; }}
-.icon {{ width:{s}px; height:{s}px; border-radius:{s*30/128}px; box-shadow: 0 {s*.06}px {s*.18}px rgba(8,30,90,.45), 0 0 0 {max(2,s*.012)}px rgba(255,255,255,.55); }}
+.icon {{ width:{s}px; height:{s}px; border-radius:{s*29/128}px; box-shadow: 0 {s*.06}px {s*.18}px rgba(8,30,90,.45), 0 0 0 {max(2,s*.012)}px rgba(255,255,255,.55); }}
 .name {{ margin-top:{s*.16}px; color:#fff; font-weight:700; font-size:{w*.095}px; letter-spacing:-.01em; text-shadow:0 2px 12px rgba(8,30,90,.35); }}"""
     body = f'<div class="bg"></div><div class="glow"></div><div class="wrap"><img class="icon" src="{icon}">' + (f'<div class="name">{name_text}</div>' if name_text else '') + '</div>'
     return page(w, h, body, css)

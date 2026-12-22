@@ -1,16 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <linearGradient id="ocean" x2=".3" y2="1">
-      <stop stop-color="#51c5ff"/>
-      <stop offset=".5" stop-color="#1887ff"/>
-      <stop offset="1" stop-color="#1456ea"/>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#3aa0ff"/>
+      <stop offset="1" stop-color="#1259e8"/>
     </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#ocean)"/>
-  <g fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round">
-    <path d="M82 79l23 23" stroke-width="14"/>
-    <circle cx="61" cy="56" r="31" fill="#fff" fill-opacity=".13"/>
-    <path d="M18 47h43m-44 18h31" stroke="#208cff" stroke-width="18"/>
-    <path d="M19 47h42M13 65h35" stroke-width="9"/>
+  <rect width="128" height="128" rx="29" fill="url(#blue)"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round">
+    <circle cx="55" cy="55" r="27" stroke-width="14"/>
+    <path d="M75 75L98 98" stroke-width="16"/>
   </g>
 </svg>
