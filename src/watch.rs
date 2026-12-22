@@ -16,7 +16,7 @@ pub fn rank(depth: usize, time: i64) -> Rank {
 
 /// The share of the system's watches this app keeps to itself: half, so
 /// that other programs always have the other half.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 pub fn share(limit: usize) -> usize {
     limit / 2
 }
@@ -37,7 +37,7 @@ pub static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // The most reports taken in one go, so a storm cannot hold up everything else.
 const MOST: usize = 4096;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod system {
     use super::{Change, MOST, Rank};
     use std::{
@@ -417,7 +417,7 @@ mod system {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod system {
     use super::{Change, MOST, Rank};
     use notify::{
@@ -532,7 +532,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod shared {
     use super::{Watcher, rank, system::TEST_SHARE};
     use std::{fs, path::Path, sync::Arc, sync::atomic::Ordering};

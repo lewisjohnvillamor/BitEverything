@@ -1119,6 +1119,24 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     Some(saved)
 }
 
+#[cfg(not(target_os = "android"))]
+fn hold(file: &fs::File) -> bool {
+    file.try_lock().is_ok()
+}
+
+// The standard library has no file locks for Android, though its kernel does.
+#[cfg(target_os = "android")]
+fn hold(file: &fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const EXCLUSIVE: std::ffi::c_int = 2;
+    const NO_WAIT: std::ffi::c_int = 4;
+    // The descriptor is open for as long as the call takes.
+    unsafe { flock(file.as_raw_fd(), EXCLUSIVE | NO_WAIT) == 0 }
+}
+
 /// The right to write the index at `path`, held until the file returned is
 /// dropped. Two writers would each cut off the other's changes, so a
 /// second program, or a second copy of the app, only reads.
@@ -1132,7 +1150,9 @@ pub fn claim(path: &Path) -> Option<fs::File> {
         .truncate(false)
         .open(path.with_extension("lock"))
         .ok()?;
-    lock.try_lock().ok()?;
+    if !hold(&lock) {
+        return None;
+    }
     // Only the writer may clear what an interrupted save left: another
     // program's file in progress is not litter.
     clear(path, false);

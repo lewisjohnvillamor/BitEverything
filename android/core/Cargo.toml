@@ -1,0 +1,27 @@
+[package]
+name = "bite-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT"
+description = "BitEverything's search engine for the Android app"
+publish = false
+
+# Built on its own, so the desktop's lock file never carries Android crates.
+[workspace]
+
+[lib]
+name = "bite"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+biteverything = { path = "../..", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -221,7 +221,7 @@ pub fn device(path: &Path) -> Option<u64> {
 /// for what a kernel makes up as it is asked, such as /proc, which is not
 /// for indexing at all.
 // The mount a folder lies on, from the system's mount table.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 struct Mount {
     kind: String,
     source: String,
@@ -229,7 +229,7 @@ struct Mount {
 
 // Found by the folder's device number, which links cannot mislead, and
 // otherwise by the longest mount point its real path lies under.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn mount(path: &Path) -> Option<Mount> {
     use std::os::unix::fs::MetadataExt;
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
@@ -281,17 +281,26 @@ fn mount(path: &Path) -> Option<Mount> {
     best.map(|b| b.2)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn dated(path: &Path) -> Option<bool> {
     let kind = mount(path).map(|m| m.kind);
     match kind.as_deref().unwrap_or_default() {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "zfs" | "f2fs" | "bcachefs" | "ntfs3"
         | "tmpfs" | "overlay" => Some(true),
+        // Shared storage on Android passes on what the phone's own ext4 or
+        // f2fs says. A memory card is often FAT, which does not date folders.
+        "fuse" | "sdcardfs" if cfg!(target_os = "android") => Some(emulated(path)),
         "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "tracefs" | "debugfs"
         | "securityfs" | "pstore" | "bpf" | "autofs" | "configfs" | "fusectl" | "hugetlbfs"
         | "mqueue" | "binfmt_misc" | "efivarfs" | "rpc_pipefs" | "nsfs" | "selinuxfs" => None,
         _ => Some(false),
     }
+}
+
+// Whether `path` is on the phone's own shared storage, not a memory card.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn emulated(path: &Path) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|p| p.starts_with("/storage/emulated"))
 }
 
 #[cfg(target_os = "macos")]
@@ -332,7 +341,12 @@ pub fn dated(path: &Path) -> Option<bool> {
     Some(volume(path).is_some_and(|(_, kind)| matches!(kind.as_str(), "NTFS" | "ReFS")))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 pub fn dated(_: &Path) -> Option<bool> {
     Some(false)
 }
@@ -340,7 +354,7 @@ pub fn dated(_: &Path) -> Option<bool> {
 /// The mechanical disk under a folder, when there is one. Two volumes on
 /// the same platters are scanned in turn so their heads do not fight. A
 /// virtual disk often claims to spin. One that also takes discards does not.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn spindle(path: &Path) -> Option<u64> {
     use std::{
         hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
@@ -433,12 +447,12 @@ pub fn spindle(path: &Path) -> Option<u64> {
     (seeks && !flash && !(hosted && trims)).then_some(disk.DeviceNumber.into())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 pub fn spindle(_: &Path) -> Option<u64> {
     None
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use std::path::Path;
 
@@ -461,12 +475,20 @@ mod tests {
 pub fn hand_back() {
     // Neither call takes or keeps a pointer of ours. The macOS one goes over
     // every zone when given none, and frees as much as it can when given 0.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_env = "gnu"))]
     {
         unsafe extern "C" {
             fn malloc_trim(pad: usize) -> i32;
         }
         unsafe { malloc_trim(0) };
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn mallopt(option: i32, value: i32) -> i32;
+        }
+        const M_PURGE: i32 = -101;
+        unsafe { mallopt(M_PURGE, 0) };
     }
     #[cfg(target_os = "macos")]
     {
@@ -484,7 +506,7 @@ pub fn usage() -> Option<(u64, std::time::Duration)> {
     Some((memory()?, cpu_time()?))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn memory() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|l| l.starts_with("RssAnon:"))?;
@@ -533,7 +555,12 @@ fn memory() -> Option<u64> {
     Some(own as u64)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 fn memory() -> Option<u64> {
     None
 }

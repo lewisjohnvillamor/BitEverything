@@ -1,0 +1,72 @@
+plugins { id 'com.android.application' }
+
+def name = 'io.github.lewisjohnvillamor.biteverything'
+// The oldest Android the app runs on: 8.0.
+def oldest = 26
+// Which processors to build for. `-Pabis=x86_64` builds for one alone.
+def abis = [
+    'arm64-v8a'  : ['aarch64-linux-android', 'aarch64-linux-android'],
+    'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi'],
+    'x86_64'     : ['x86_64-linux-android', 'x86_64-linux-android'],
+].subMap((findProperty('abis') ?: 'arm64-v8a,armeabi-v7a,x86_64').split(',') as List)
+
+android {
+    namespace = name
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+    defaultConfig {
+        applicationId = name
+        minSdk = oldest
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    // One download per processor, each with only its own engine inside.
+    splits.abi {
+        enable = true
+        reset()
+        include(*(abis.keySet() as List))
+        universalApk = false
+    }
+    lint { abortOnError = true }
+}
+
+// The engine, built by cargo for each processor and packed as a library.
+def ndk = androidComponents.sdkComponents.ndkDirectory
+abis.each { abi, target ->
+    def (rust, clang) = target
+    def task = tasks.register("cargo-$abi", Exec) {
+        def host = System.getProperty('os.name').toLowerCase()
+        def tools = host.contains('windows') ? 'windows-x86_64' : host.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+        def out = layout.buildDirectory.dir("rust")
+        def libs = layout.buildDirectory.dir("jniLibs/$abi")
+        workingDir = rootProject.file('core')
+        // Cargo knows best what has changed.
+        outputs.upToDateWhen { false }
+        commandLine 'cargo', 'build', '--locked', '--release', '--lib', '--target', rust
+        doFirst {
+            def linker = "${ndk.get().asFile}/toolchains/llvm/prebuilt/$tools/bin/${clang}${oldest}-clang"
+            if (host.contains('windows')) linker += '.cmd'
+            environment "CARGO_TARGET_${rust.toUpperCase().replace('-', '_')}_LINKER", linker
+            environment 'CARGO_TARGET_DIR', out.get().asFile.path
+        }
+        doLast {
+            def dir = libs.get().asFile
+            dir.mkdirs()
+            new File(dir, 'libbite.so').bytes = new File(out.get().asFile, "$rust/release/libbite.so").bytes
+        }
+    }
+    tasks.named('preBuild') { dependsOn task }
+}
+android.sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('jniLibs')
