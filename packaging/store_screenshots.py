@@ -144,7 +144,8 @@ def display(width, height):
 
 def window(pid):
     """The process's main window: visible, and the largest it has. Its tray
-    keeps a hidden window of the same title."""
+    keeps a hidden window of the same title, and its event loop one without a
+    size that counts as visible and is there before the main one."""
     found = []
 
     @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -153,7 +154,8 @@ def window(pid):
         user32.GetWindowThreadProcessId(hwnd, c.byref(owner))
         r = w.RECT()
         if owner.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowRect(hwnd, c.byref(r)):
-            found.append(((r.right - r.left) * (r.bottom - r.top), hwnd))
+            if r.right - r.left >= 300 and r.bottom - r.top >= 300:
+                found.append(((r.right - r.left) * (r.bottom - r.top), hwnd))
         return True
 
     for _ in range(150):
@@ -298,9 +300,16 @@ def black(pixels):
     return not pixels.strip(b"\x00\xff")
 
 
-def desktop(name):
-    """The whole screen, to tell a window that draws nothing from a display
-    that shows nothing new."""
+def drawn(hwnd, tries=20):
+    """A capture with something in it. A window just opened may have drawn
+    nothing yet; this waits for it, and gives up loudly."""
+    for _ in range(tries):
+        width, height, crop = grab(hwnd)
+        if not black(crop):
+            return width, height, crop
+        user32.InvalidateRect(hwnd, None, True)
+        time.sleep(1)
+    # What there is to see instead, for whoever looks into it.
     sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(c.c_void_p(screen))
@@ -311,68 +320,10 @@ def desktop(name):
     info = c.create_string_buffer(header + b"\x00" * 16)
     pixels = c.create_string_buffer(sw * sh * 4)
     gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, sh, pixels, info, 0)
-    gdi32.DeleteObject(c.c_void_p(bitmap))
-    gdi32.DeleteDC(c.c_void_p(memory))
-    user32.ReleaseDC(None, screen)
     Path("screenshots").mkdir(exist_ok=True)
-    png(f"screenshots/{name}", sw, sh, pixels.raw)
-
-
-def stacks(hwnd):
-    """Where every thread of the app stands, from the debugger that comes
-    with the Windows SDK, if it is there."""
-    debugger = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/Debuggers/x64/cdb.exe"
-    if not debugger.exists():
-        return print("no debugger here")
-    pid = w.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
-    try:
-        # Leaves the app running: -pv only looks.
-        said = subprocess.run([debugger, "-pv", "-p", str(pid.value), "-y",
-                               f"{Path(sys.argv[1]).parent.resolve()};srv*symbols*https://msdl.microsoft.com/download/symbols",
-                               "-lines", "-c", "~*kc 60; qd"], capture_output=True, timeout=240)
-        print(said.stdout.decode("utf-8", "replace"))
-    except subprocess.TimeoutExpired as e:
-        print((e.stdout or b"").decode("utf-8", "replace"), "the debugger took too long")
-
-
-def other(hwnd):
-    """Whether Windows shows and captures a window that is not ours, put
-    where ours should be. If it does not, the display is at fault."""
-    app = subprocess.Popen(["charmap.exe"])
-    try:
-        theirs = window(app.pid)
-        user32.SetWindowPos(theirs, -1, 900, 500, 0, 0, 0x0041)
-        time.sleep(3)
-        width, height, crop = grab(theirs)
-        print(f"another program's window: {width}x{height}, {'empty' if black(crop) else 'drawn'}")
-        desktop("desktop-with-another.png")
-    except RuntimeError as e:
-        print(f"another program's window: {e}")
-    finally:
-        app.kill()
-    # A move without a new size asks nothing of the program that draws it.
-    user32.SetWindowPos(hwnd, -1, 200, 120, 0, 0, 0x0041)
-    time.sleep(2)
-    print(f"ours after a move alone: {'empty' if black(grab(hwnd)[2]) else 'drawn'}")
-    desktop("desktop-after-a-move.png")
-
-
-def drawn(hwnd, tries=20):
-    """A capture with something in it. A runner's display sometimes gives
-    back nothing for a while; this waits for it, and gives up loudly."""
-    for _ in range(tries):
-        width, height, crop = grab(hwnd)
-        if not black(crop):
-            return width, height, crop
-        user32.InvalidateRect(hwnd, None, True)
-        time.sleep(1)
-    # What there is to see instead, for whoever looks into it.
-    print(f"window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
+    png("screenshots/desktop-when-empty.png", sw, sh, pixels.raw)
+    print(f"screen {sw}x{sh}, window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
           f"visible: {bool(user32.IsWindowVisible(hwnd))}, iconic: {bool(user32.IsIconic(hwnd))}")
-    stacks(hwnd)
-    desktop("desktop-when-empty.png")
-    other(hwnd)
     raise RuntimeError("every capture of the window came back empty")
 
 
@@ -466,10 +417,7 @@ def tour(hwnd, folder):
 
 def session(exe, out, roots, theme, steps, then=None):
     configure(roots, theme)
-    # Its own account of every search and frame, told below if this fails.
-    account = Path("trace.txt")
-    began = time.perf_counter()
-    app = subprocess.Popen([exe], stderr=open(account, "wb"), env={**os.environ, "BIT_TRACE": "1"})
+    app = subprocess.Popen([exe])
     print(f"started {theme} session, process {app.pid}")
     try:
         hwnd = window(app.pid)
@@ -481,10 +429,6 @@ def session(exe, out, roots, theme, steps, then=None):
             shot(hwnd, out / name)
         if then:
             then(hwnd)
-    except RuntimeError:
-        print(f"the app after {time.perf_counter() - began:.1f} s said last:")
-        print("\n".join(account.read_text("utf-8", "replace").splitlines()[-60:]))
-        raise
     finally:
         subprocess.run(["taskkill", "/F", "/IM", Path(exe).name], capture_output=True)
         app.wait(timeout=30)
