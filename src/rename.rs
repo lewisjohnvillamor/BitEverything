@@ -24,7 +24,7 @@ fn problem(name: &str, windows: bool) -> Option<&'static str> {
             return Some("A name cannot contain control characters.");
         }
         // Windows drops these at the end without a word.
-        if name.ends_with(['.', ' ']) {
+        if drops_end(name) {
             return Some("A name cannot end with a dot or a space.");
         }
         // Devices, with or without an extension.
@@ -132,7 +132,36 @@ fn exact(path: &Path) -> std::borrow::Cow<'_, Path> {
 /// Whether the system's own windows and other programs find this item by its
 /// path. On Windows not all do, and may take another for it. See `exact`.
 pub fn reachable(path: &Path) -> bool {
-    !cfg!(windows) || std::path::absolute(path).is_ok_and(|p| p == path)
+    use std::path::{Component, Prefix};
+    if !cfg!(windows) {
+        return true;
+    }
+    let mut verbatim = false;
+    let kept = path.components().all(|part| match part {
+        Component::Prefix(prefix) => {
+            verbatim = matches!(
+                prefix.kind(),
+                Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)
+            );
+            true
+        }
+        // Windows itself tells below which names are devices, and which are
+        // not differs between its versions. Of a verbatim path it does not.
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            !drops_end(&name) && (!verbatim || problem(&name, true).is_none())
+        }
+        _ => true,
+    });
+    // It takes away a dot or spaces at the very end, and one dot of a folder,
+    // but passes on a folder that ends in a space or several dots. Programs
+    // may still trim that, so every part is looked at above.
+    kept && std::path::absolute(path).is_ok_and(|p| p == path)
+}
+
+// Whether Windows, or a program on it, may drop the end of this name.
+fn drops_end(name: &str) -> bool {
+    name.ends_with(['.', ' '])
 }
 
 /// Why nothing is done with an item that is not `reachable`.
@@ -355,7 +384,31 @@ mod tests {
         fs::write(&plain, "plain").unwrap();
         fs::write(exact(&dotted), "dotted").unwrap();
         assert!(reachable(&plain) && !reachable(&dotted));
-        assert!(!reachable(&dir.join("a.").join("b.txt")));
+        // Nor any folder on the way, whatever the ending and wherever it is.
+        for end in [".", "..", "...", " ", "  ", ". ", " ."] {
+            let odd = format!("a{end}");
+            assert!(!reachable(&dir.join(&odd)), "{odd:?}");
+            assert!(!reachable(&dir.join(&odd).join("b.txt")), "{odd:?}");
+            assert!(!reachable(&dir.join(&odd).join("c").join("b.txt")));
+            assert!(!reachable(&exact(&dir.join(&odd).join("b.txt"))));
+        }
+        for fine in [".git", "a b", "a.b", " a", "..a"] {
+            assert!(reachable(&dir.join(fine).join("b.txt")), "{fine:?}");
+        }
+        assert!(reachable(&exact(&plain)) && !reachable(&exact(&dir.join("NUL"))));
+        // Two folders a space apart, each with a file of one name. The one
+        // asked for is refused and the other stays.
+        let (near, spaced) = (dir.join("a"), dir.join("a "));
+        for (at, text) in [(&near, "near"), (&spaced, "spaced")] {
+            fs::create_dir(exact(at)).unwrap();
+            fs::write(exact(&at.join("b.txt")), text).unwrap();
+        }
+        assert!(crate::trash::trash(&spaced.join("b.txt")).is_err());
+        for (at, text) in [(&near, "near"), (&spaced, "spaced")] {
+            let kept = fs::read_to_string(exact(&at.join("b.txt"))).unwrap();
+            assert_eq!(kept, text);
+            fs::remove_dir_all(exact(at)).unwrap();
+        }
         assert!(crate::trash::trash(&dotted).is_err());
         assert_eq!(names(&dir), ["report.txt", "report.txt."]);
         let to = rename(&dotted, "second.txt").unwrap();
