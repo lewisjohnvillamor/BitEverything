@@ -12,7 +12,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # Names for the debugger, in a file of their own beside the app.
       - run: cargo build --locked --release
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
       # Hosted runners have no graphics card, and Windows' own OpenGL stops at
       # version 1.1. Mesa's software renderer, beside the app on this runner
       # only, draws it as a graphics card would. It is not part of any package.

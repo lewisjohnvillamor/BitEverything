@@ -318,6 +318,24 @@ def desktop(name):
     png(f"screenshots/{name}", sw, sh, pixels.raw)
 
 
+def stacks(hwnd):
+    """Where every thread of the app stands, from the debugger that comes
+    with the Windows SDK, if it is there."""
+    debugger = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/Debuggers/x64/cdb.exe"
+    if not debugger.exists():
+        return print("no debugger here")
+    pid = w.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
+    try:
+        # Leaves the app running: -pv only looks.
+        said = subprocess.run([debugger, "-pv", "-p", str(pid.value), "-y",
+                               f"{Path(sys.argv[1]).parent.resolve()};srv*symbols*https://msdl.microsoft.com/download/symbols",
+                               "-lines", "-c", "~*kc 60; qd"], capture_output=True, timeout=240)
+        print(said.stdout.decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired as e:
+        print((e.stdout or b"").decode("utf-8", "replace"), "the debugger took too long")
+
+
 def other(hwnd):
     """Whether Windows shows and captures a window that is not ours, put
     where ours should be. If it does not, the display is at fault."""
@@ -352,6 +370,7 @@ def drawn(hwnd, tries=20):
     # What there is to see instead, for whoever looks into it.
     print(f"window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
           f"visible: {bool(user32.IsWindowVisible(hwnd))}, iconic: {bool(user32.IsIconic(hwnd))}")
+    stacks(hwnd)
     desktop("desktop-when-empty.png")
     other(hwnd)
     raise RuntimeError("every capture of the window came back empty")
