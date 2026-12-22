@@ -308,7 +308,8 @@ impl Worker {
                 };
                 pace.done(began);
                 index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
-                let nothing = results.total == 0 && !results.snapshot.scanning;
+                let nothing =
+                    results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
                 if !nothing
                     || matches!(tried, Some(Near::Loose))
                     || last.as_ref().is_none_or(|(q, _)| *q != query)

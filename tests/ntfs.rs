@@ -603,6 +603,12 @@ fn a_crafted_volume_is_laid_out_as_the_walker_would() {
         let without = settings(false, &["/volume/Excluded"]);
         let (all, folders, _) = survey(volume(size, split), ROOT, &without).unwrap();
         assert_eq!((all, folders), expected(false, true));
+        // The same by a pattern, for folders alone as well.
+        for pattern in ["excl*", "Excluded/", "volume/excluded"] {
+            let without = settings(false, &[pattern]);
+            let (all, folders, _) = survey(volume(size, split), ROOT, &without).unwrap();
+            assert_eq!((all, folders), expected(false, true), "{pattern}");
+        }
     }
 }
 

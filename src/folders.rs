@@ -1301,6 +1301,27 @@ impl Run {
         b.finish()
     }
 
+    /// The live folders, each as `change` makes it, or as it is where that
+    /// says nothing.
+    pub(crate) fn rewrite(
+        &self,
+        mut change: impl FnMut(Folder<'_>, &Path) -> Option<Directory>,
+    ) -> Run {
+        let mut b = Builder::default();
+        let mut same = true;
+        self.each(|f, p| match change(f, &path_of(p)) {
+            Some(dir) => {
+                b.push(&dir);
+                same = false;
+            }
+            None => b.copy(f.block, f.index, p),
+        });
+        if same {
+            return self.clone();
+        }
+        b.finish()
+    }
+
     /// The live folders beneath each group of roots, as a run for each.
     /// One group holding everything takes the run as it is.
     pub fn split(&self, groups: &[Vec<PathBuf>]) -> Vec<Run> {

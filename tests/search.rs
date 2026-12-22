@@ -562,6 +562,15 @@ fn following_changes_finds_exactly_what_searching_afresh_does() {
         "zzz",
         "size:>498 rep",
         "é",
+        "size:..",
+        "atlas|inv",
+        "atlas|invoice-1",
+        "x*",
+        "x*7*",
+        "report*|path:f0 budget-?.pdf|x-1",
+        "<rep|atlas> !notes !*4*.pdf",
+        "folder:",
+        "file:atlas|size:>490",
     ];
     // Things opened before, some of which go while the searches stand.
     let mut opened = biteverything::opened::Opened::default();

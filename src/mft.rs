@@ -7,7 +7,6 @@ use crate::{
     system,
 };
 use std::{
-    ffi::OsStr,
     io::{self, ErrorKind::InvalidData},
     path::Path,
     sync::{
@@ -670,12 +669,7 @@ pub fn survey(
         dir.id = record | u64::from(folder.sequence) << 48;
         let changed = folder.time.max(folder.size as i64);
         dir.stamp = system::settled(changed.saturating_sub(EPOCH).saturating_mul(100));
-        let excluded: Vec<_> = settings
-            .excluded
-            .iter()
-            .filter(|p| p.parent() == Some(&path))
-            .filter_map(|p| p.file_name())
-            .collect();
+        let leaves = settings.leaves(&path);
         let mut next = folder.child;
         let mut named = std::collections::HashSet::new();
         while let Some(name) = names.get(next as usize) {
@@ -693,7 +687,7 @@ pub fn survey(
                 skipped += 1;
                 continue;
             };
-            if (!settings.hidden && text.starts_with('.')) || excluded.contains(&OsStr::new(text)) {
+            if (!settings.hidden && text.starts_with('.')) || leaves.out(text, false) {
                 continue;
             }
             let Some(child) = node(&spans, &mut nodes, name.owner) else {
@@ -704,6 +698,9 @@ pub fn survey(
                 || child.flags & LINKED != 0
                 || (cfg!(windows) && !settings.hidden && child.flags & HIDDEN != 0)
             {
+                continue;
+            }
+            if child.flags & FOLDER != 0 && leaves.out(text, true) {
                 continue;
             }
             // A file replaced while the table was read can leave its old

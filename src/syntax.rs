@@ -1,0 +1,803 @@
+//! What is typed in the search box, taken apart. Every word is a term and
+//! all have to agree. `|` between two is enough with either, and holds
+//! closer than a space does: `a b|c` is a, and b or c, as in Everything.
+//! `<` and `>` group, and so do parentheses with a `|` inside. Any others are
+//! part of a name, as in `report (1).pdf`. `-` or `!` before a term turns it
+//! around. What stands in quotes is only text.
+use crate::{
+    content::Needle,
+    filters,
+    index::fold,
+    regex::Regex,
+    wild::{self, APART},
+};
+use memchr::memmem::Finder;
+
+pub(crate) enum Field {
+    Name(Finder<'static>),
+    // `*` or `?` in it, for a whole name.
+    Glob(Glob),
+    // Text in the path of the folder, and for one among alternatives which
+    // bit of `Under` tells whether it is there.
+    Path(Finder<'static>, u8),
+    Extension(Vec<String>),
+    // From, to and with the ends.
+    Size(u64, u64),
+    Date(i64, i64),
+    Regex(Regex),
+    // Text inside the file.
+    Content(Box<Needle>),
+    Folder,
+    // Either all of the first terms, or all of the second, and so on.
+    Any(Vec<Vec<Term>>),
+}
+
+pub(crate) struct Term {
+    pub field: Field,
+    // Never of `Any`: what is around it has gone to the terms inside.
+    pub negate: bool,
+}
+
+/// Which of the texts that alternatives ask of a folder's path it has.
+pub(crate) type Under = u64;
+
+/// Groups inside one another, more than which nobody means.
+const DEEPEST: usize = 32;
+
+/// What Everything has and this has not. Said, rather than searched for as
+/// text and never found.
+const ELSEWHERE: &[&str] = &[
+    "album",
+    "artist",
+    "attrib",
+    "attributes",
+    "bitdepth",
+    "case",
+    "child",
+    "childcount",
+    "childfilecount",
+    "childfoldercount",
+    "da",
+    "dateaccessed",
+    "datecreated",
+    "daterun",
+    "dc",
+    "depth",
+    "dimensions",
+    "dmdupe",
+    "dupe",
+    "empty",
+    "endwith",
+    "filelist",
+    "genre",
+    "height",
+    "infolder",
+    "len",
+    "nocase",
+    "nopath",
+    "nosubfolders",
+    "nowholefilename",
+    "nowholeword",
+    "nowildcards",
+    "orientation",
+    "parent",
+    "rc",
+    "root",
+    "runcount",
+    "sizedupe",
+    "startwith",
+    "wfn",
+    "wholefilename",
+    "wholeword",
+    "width",
+    "wildcards",
+    "ww",
+];
+
+pub(crate) struct Glob {
+    pattern: Vec<u8>,
+    // The longest text every match has in it.
+    literal: String,
+}
+
+impl Glob {
+    pub fn is_match(&self, name: &[u8]) -> bool {
+        wild::matches(&self.pattern, name, APART, |a, b| a == b)
+    }
+
+    pub fn literal(&self) -> &str {
+        &self.literal
+    }
+
+    // Whether every name it matches has this in it.
+    fn holds(&self, f: &Finder<'_>) -> bool {
+        self.pattern
+            .split(|b| APART.contains(b))
+            .any(|part| f.find(part).is_some())
+    }
+}
+
+impl Field {
+    /// What it costs to ask, least first.
+    pub fn cost(&self) -> u8 {
+        match self {
+            Field::Folder | Field::Size(..) | Field::Date(..) => 0,
+            Field::Extension(_) => 1,
+            Field::Name(_) | Field::Path(..) => 2,
+            Field::Glob(_) => 3,
+            Field::Regex(_) => 4,
+            Field::Any(_) => 5,
+            Field::Content(_) => 6,
+        }
+    }
+}
+
+/// Whether some term is one of these, however deep.
+pub(crate) fn any(terms: &[Term], is: &dyn Fn(&Field) -> bool) -> bool {
+    terms.iter().any(|t| match &t.field {
+        Field::Any(all) => all.iter().any(|terms| any(terms, is)),
+        field => is(field),
+    })
+}
+
+/// The texts alternatives ask of a folder's path, by the bit each has.
+pub(crate) fn paths(terms: &[Term]) -> Vec<&Finder<'static>> {
+    fn collect<'a>(terms: &'a [Term], into: &mut Vec<&'a Finder<'static>>) {
+        for t in terms {
+            match &t.field {
+                Field::Path(f, _) => into.push(f),
+                Field::Any(all) => all.iter().for_each(|terms| collect(terms, into)),
+                _ => {}
+            }
+        }
+    }
+    let mut all = vec![];
+    for t in terms {
+        if let Field::Any(_) = t.field {
+            collect(std::slice::from_ref(t), &mut all);
+        }
+    }
+    all
+}
+
+/// Whether whatever agrees with all of `now` agrees with `was` too. False
+/// where it is not certain.
+pub(crate) fn implies(now: &[Term], was: &Term) -> bool {
+    now.iter().any(|n| pair(n, was))
+        || matches!(&was.field, Field::Any(all) if all
+            .iter()
+            .any(|terms| terms.iter().all(|w| implies(now, w))))
+        || now.iter().any(|n| {
+            matches!(&n.field, Field::Any(all) if all
+                .iter()
+                .all(|terms| implies(terms, was)))
+        })
+}
+
+fn pair(now: &Term, was: &Term) -> bool {
+    if now.negate != was.negate {
+        return false;
+    }
+    let holds = |a: &Finder, b: &Finder| a.find(b.needle()).is_some();
+    // Leaving out names with `ab` leaves out those with `abc`.
+    let (wide, narrow) = if now.negate { (now, was) } else { (was, now) };
+    match (&wide.field, &narrow.field) {
+        (Field::Name(a), Field::Name(b)) => holds(a, b),
+        (Field::Name(a), Field::Glob(b)) => b.holds(a),
+        (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern,
+        (Field::Path(a, _), Field::Path(b, _)) => holds(a, b),
+        (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
+        (Field::Size(a, b), Field::Size(x, y)) => a <= x && y <= b,
+        (Field::Folder, Field::Folder) => true,
+        _ => false,
+    }
+}
+
+enum Expr {
+    Is(Box<Term>),
+    Not(Box<Expr>),
+    All(Vec<Expr>),
+    Either(Vec<Expr>),
+}
+
+impl Expr {
+    // As terms that all have to agree. A turn around goes to the terms.
+    fn terms(self, turned: bool, into: &mut Vec<Term>) {
+        match self {
+            Expr::Is(mut t) => {
+                t.negate ^= turned;
+                into.push(*t);
+            }
+            Expr::Not(e) => e.terms(!turned, into),
+            Expr::All(all) if !turned => all.into_iter().for_each(|e| e.terms(false, into)),
+            Expr::Either(all) if turned => all.into_iter().for_each(|e| e.terms(true, into)),
+            Expr::All(all) | Expr::Either(all) => {
+                let mut ways = vec![];
+                for e in all {
+                    let mut way = vec![];
+                    e.terms(turned, &mut way);
+                    match way.pop() {
+                        // Alternatives of an alternative are its own.
+                        Some(Term {
+                            field: Field::Any(more),
+                            ..
+                        }) if way.is_empty() => ways.extend(more),
+                        Some(last) => {
+                            way.push(last);
+                            way.sort_by_key(|t| t.field.cost());
+                            ways.push(way);
+                        }
+                        None => {}
+                    }
+                }
+                // Those that read a file come last.
+                ways.sort_by_key(|way| any(way, &|f| matches!(f, Field::Content(_))));
+                match ways.len() {
+                    1 => into.append(&mut ways[0]),
+                    _ => into.push(Term {
+                        field: Field::Any(ways),
+                        negate: false,
+                    }),
+                }
+            }
+        }
+    }
+}
+
+// A character, and whether it stood in quotes.
+type Letter = (char, bool);
+
+// What ends the group being read.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    // The text itself.
+    Text,
+    Angle,
+    // The parenthesis there.
+    At(usize),
+}
+
+struct Parser {
+    text: Vec<char>,
+    at: usize,
+    // For each bracket that one closes, with a `|` in between.
+    groups: std::collections::HashMap<usize, usize>,
+    // The groups open around `at`.
+    depth: usize,
+}
+
+/// The terms of a query, all of which have to agree, or what is wrong with
+/// it in words for the person who typed it.
+pub(crate) fn parse(text: &str) -> Result<Vec<Term>, String> {
+    let text: Vec<char> = text.chars().collect();
+    let mut parser = Parser {
+        groups: brackets(&text),
+        text,
+        at: 0,
+        depth: 0,
+    };
+    let mut terms = vec![];
+    for e in parser.all(End::Text)? {
+        e.terms(false, &mut terms);
+    }
+    let mut next = 0;
+    number(&mut terms, false, &mut next)?;
+    Ok(terms)
+}
+
+// Give each text that alternatives ask of a path the bit `paths` has it at.
+fn number(terms: &mut [Term], inside: bool, next: &mut u8) -> Result<(), String> {
+    for t in terms {
+        match &mut t.field {
+            Field::Path(_, bit) if inside => {
+                if u32::from(*next) == Under::BITS {
+                    return Err("That is too many path: filters with | between them.".into());
+                }
+                *bit = *next;
+                *next += 1;
+            }
+            Field::Any(all) => {
+                for terms in all {
+                    number(terms, true, next)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// Whether the bracket at `at` belongs to a comparison, as in `size:>1mb`.
+fn compares(text: &[char], at: usize) -> bool {
+    let Some((':', before)) = text[..at].split_last() else {
+        return false;
+    };
+    let word = before.rsplit(|c| !c.is_ascii_alphabetic()).next();
+    let word: String = word.into_iter().flatten().take(16).collect();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "size" | "date" | "datemodified" | "dm"
+    )
+}
+
+fn brackets(text: &[char]) -> std::collections::HashMap<usize, usize> {
+    let mut groups = std::collections::HashMap::new();
+    let (mut round, mut angle) = (vec![], vec![]);
+    let (mut quoted, mut bars) = (false, 0);
+    for (i, c) in text.iter().enumerate() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '|' => bars += 1,
+            '(' => round.push((i, bars)),
+            '<' if !compares(text, i) => angle.push((i, bars)),
+            ')' | '>' if *c == ')' || !compares(text, i) => {
+                let open = if *c == ')' { &mut round } else { &mut angle };
+                if let Some((from, before)) = open.pop()
+                    && bars > before
+                {
+                    groups.insert(from, i);
+                }
+            }
+            _ => {}
+        }
+    }
+    groups
+}
+
+impl Parser {
+    fn space(&mut self) {
+        while self.text.get(self.at).is_some_and(|c| c.is_whitespace()) {
+            self.at += 1;
+        }
+    }
+
+    fn ends(&self, end: End) -> bool {
+        match self.text.get(self.at) {
+            None => true,
+            Some('>') => end == End::Angle,
+            Some(_) => end == End::At(self.at),
+        }
+    }
+
+    // Everything up to `end`, and past it.
+    fn all(&mut self, end: End) -> Result<Vec<Expr>, String> {
+        let mut all = vec![];
+        loop {
+            // Terms with `|` between them, one of which may be missing while
+            // it is still being typed.
+            let mut either = vec![];
+            loop {
+                self.space();
+                while self.text.get(self.at) == Some(&'|') {
+                    self.at += 1;
+                    self.space();
+                }
+                if self.ends(end) {
+                    break;
+                }
+                either.extend(self.one(end)?);
+                self.space();
+                if self.text.get(self.at) != Some(&'|') {
+                    break;
+                }
+            }
+            match either.len() {
+                0 | 1 => all.append(&mut either),
+                _ => all.push(Expr::Either(either)),
+            }
+            if self.ends(end) {
+                self.at += 1;
+                return Ok(all);
+            }
+        }
+    }
+
+    // Whether a group opens at `at`, where a term begins.
+    fn opens(&self, at: usize) -> bool {
+        self.text.get(at) == Some(&'<') || self.groups.contains_key(&at)
+    }
+
+    // One term or group.
+    fn one(&mut self, end: End) -> Result<Option<Expr>, String> {
+        let turned = matches!(self.text[self.at], '-' | '!') && self.opens(self.at + 1);
+        let at = self.at + usize::from(turned);
+        if !self.opens(at) {
+            return self.word(end);
+        }
+        let end = match self.text[at] {
+            '<' => End::Angle,
+            _ => End::At(self.groups[&at]),
+        };
+        if self.depth == DEEPEST {
+            return Err("That is too many groups inside one another.".into());
+        }
+        (self.at, self.depth) = (at + 1, self.depth + 1);
+        let mut all = self.all(end)?;
+        self.depth -= 1;
+        let inside = match all.len() {
+            0 => return Ok(None),
+            1 => all.remove(0),
+            _ => Expr::All(all),
+        };
+        Ok(Some(match turned {
+            true => Expr::Not(Box::new(inside)),
+            false => inside,
+        }))
+    }
+
+    fn word(&mut self, end: End) -> Result<Option<Expr>, String> {
+        let mut word: Vec<Letter> = vec![];
+        let (mut quoted, mut raw) = (false, false);
+        while let Some(&c) = self.text.get(self.at) {
+            if c == '"' {
+                quoted = !quoted;
+                self.at += 1;
+                continue;
+            }
+            if !quoted {
+                let compares = compares(&self.text, self.at);
+                // A pattern goes on up to the space or the end of the group.
+                if c.is_whitespace()
+                    || end == End::At(self.at)
+                    || c == '>' && end == End::Angle && !compares
+                    || !raw && c == '|'
+                    // A group right after a word is a term of its own.
+                    || !raw && !word.is_empty() && self.groups.contains_key(&self.at)
+                {
+                    break;
+                }
+            }
+            word.push((c, quoted));
+            self.at += 1;
+            raw |= c == ':' && !quoted && reads_on(&word);
+        }
+        let (turned, word) = turned(&word);
+        if let Some((name, [])) = filter(word).as_ref()
+            && name == "path"
+            && self.groups.contains_key(&self.at)
+        {
+            return Err("Put path: before each, as in <path:a|path:b>.".into());
+        }
+        let found = term(word)?;
+        Ok(found.map(|e| match turned {
+            true => Expr::Not(Box::new(e)),
+            false => e,
+        }))
+    }
+}
+
+// Whether a word is to be left out, and what is left of it. Several `!` are
+// how some names begin.
+fn turned(word: &[Letter]) -> (bool, &[Letter]) {
+    match word {
+        [('!', false), ('!', false), ..] => (false, word),
+        [('-' | '!', false), rest @ ..] if !rest.is_empty() => (true, rest),
+        _ => (false, word),
+    }
+}
+
+// The filter a word begins with, and what comes after it.
+fn filter(word: &[Letter]) -> Option<(String, &[Letter])> {
+    let end = word.iter().position(|l| l.0 == ':')?;
+    word[..=end].iter().all(|l| !l.1).then_some(())?;
+    let name: String = word[..end].iter().map(|l| l.0).collect();
+    Some((name.to_ascii_lowercase(), &word[end + 1..]))
+}
+
+// Whether what follows is a pattern, in which `|` and brackets have a
+// meaning of their own.
+fn reads_on(word: &[Letter]) -> bool {
+    filter(turned(word).1).is_some_and(|(name, rest)| {
+        name == "regex" || kind(&name) && filter(rest).is_some_and(|(name, _)| name == "regex")
+    })
+}
+
+// Whether a filter tells files and folders apart.
+fn kind(name: &str) -> bool {
+    matches!(name, "file" | "files" | "folder" | "folders")
+}
+
+fn is(field: Field) -> Result<Option<Expr>, String> {
+    Ok(Some(Expr::Is(Box::new(Term {
+        field,
+        negate: false,
+    }))))
+}
+
+fn term(word: &[Letter]) -> Result<Option<Expr>, String> {
+    let sign = |l: &Letter| !l.1 && matches!(l.0, '*' | '?');
+    if let Some((name, value)) = filter(word) {
+        let text: String = value.iter().map(|l| l.0).collect();
+        match name.as_str() {
+            "size" => {
+                let (from, to) = filters::size(&text)?;
+                return is(Field::Size(from, to));
+            }
+            "date" | "datemodified" | "dm" => {
+                let (from, to) = filters::date(&text)?;
+                return is(Field::Date(from, to));
+            }
+            "ext" => return extensions(&text),
+            "path" if value.iter().any(sign) => {
+                return Err("path: takes plain text, without * or ?.".into());
+            }
+            "path" => return is(Field::Path(Finder::new(&fold(&text)).into_owned(), 0)),
+            "regex" if text.contains("|regex:") => {
+                return Err("Put a space before the | between two regex: patterns.".into());
+            }
+            // It keeps its case: \D is not \d.
+            "regex" => {
+                let regex = Regex::new(&text);
+                return is(Field::Regex(
+                    regex.map_err(|e| format!("This regex: cannot be read: {e}."))?,
+                ));
+            }
+            "content" if text.is_empty() => {
+                return Err("Type the text to find after content:.".into());
+            }
+            "content" => return is(Field::Content(Box::new(Needle::new(&text)))),
+            _ if kind(&name) => {
+                if filter(value).is_some_and(|(name, _)| kind(&name)) {
+                    return Err("Type file: or folder: once.".into());
+                }
+                let folder = Expr::Is(Box::new(Term {
+                    field: Field::Folder,
+                    negate: name.starts_with("file"),
+                }));
+                return Ok(Some(match term(value)? {
+                    Some(e) => Expr::All(vec![folder, e]),
+                    None => folder,
+                }));
+            }
+            other if ELSEWHERE.binary_search(&other).is_ok() => {
+                return Err(format!(
+                    "There is no {other}: filter. Quote it to find it in a name."
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let [('*', false), ('.', false), rest @ ..] = word
+        && !rest.is_empty()
+        && !rest.iter().any(sign)
+    {
+        return extensions(&rest.iter().map(|l| l.0).collect::<String>());
+    }
+    if word.iter().any(sign) {
+        return is(glob(word, sign));
+    }
+    let text = fold(&word.iter().map(|l| l.0).collect::<String>());
+    if text.is_empty() {
+        return Ok(None);
+    }
+    is(Field::Name(Finder::new(&text).into_owned()))
+}
+
+fn extensions(text: &str) -> Result<Option<Expr>, String> {
+    let all: Vec<String> = fold(text)
+        .split([',', ';'])
+        .map(|s| s.trim_start_matches(['*', '.']).to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if all.is_empty() || all.iter().any(|s| s.contains(['*', '?'])) {
+        return Err("ext: takes the ends of names, such as ext:pdf,docx.".into());
+    }
+    is(Field::Extension(all))
+}
+
+fn glob(word: &[Letter], sign: impl Fn(&Letter) -> bool) -> Field {
+    let mut pattern: Vec<u8> = vec![];
+    let mut literal = String::new();
+    for part in word.chunk_by(|a, b| sign(a) == sign(b)) {
+        if !sign(&part[0]) {
+            let text = fold(&part.iter().map(|l| l.0).collect::<String>());
+            pattern.extend(text.as_bytes());
+            if text.len() > literal.len() {
+                literal = text;
+            }
+            continue;
+        }
+        for (c, _) in part {
+            let sign = APART[usize::from(*c == '?')];
+            if sign != APART[0] || pattern.last() != Some(&sign) {
+                pattern.push(sign);
+            }
+        }
+    }
+    // With a star at each end and no other it is anywhere in a name.
+    if let [first, inside @ .., last] = &*pattern
+        && [*first, *last] == [APART[0]; 2]
+        && !inside.is_empty()
+        && !inside.iter().any(|b| APART.contains(b))
+    {
+        return Field::Name(Finder::new(inside).into_owned());
+    }
+    Field::Glob(Glob { pattern, literal })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A query as its terms, for comparing.
+    fn show(terms: &[Term]) -> String {
+        let all: Vec<String> = terms
+            .iter()
+            .map(|t| {
+                let text = |b: &[u8]| {
+                    let mut out = b.to_vec();
+                    for b in &mut out {
+                        *b = match *b {
+                            0xff => b'*',
+                            0xfe => b'?',
+                            b => b,
+                        }
+                    }
+                    String::from_utf8(out).unwrap()
+                };
+                let field = match &t.field {
+                    Field::Name(f) => format!("[{}]", text(f.needle())),
+                    Field::Glob(g) => format!("glob[{}]", text(&g.pattern)),
+                    Field::Path(f, _) => format!("path[{}]", text(f.needle())),
+                    Field::Extension(all) => format!("ext[{}]", all.join(",")),
+                    Field::Size(a, b) => format!("size[{a},{b}]"),
+                    Field::Date(..) => "date".into(),
+                    Field::Regex(_) => "regex".into(),
+                    Field::Content(_) => "content".into(),
+                    Field::Folder => "folder".into(),
+                    Field::Any(all) => {
+                        let all: Vec<String> = all.iter().map(|t| show(t)).collect();
+                        format!("<{}>", all.join(" | "))
+                    }
+                };
+                format!("{}{field}", if t.negate { "!" } else { "" })
+            })
+            .collect();
+        all.join(" ")
+    }
+
+    fn read(text: &str) -> String {
+        parse(text).map_or_else(|e| format!("error: {e}"), |t| show(&t))
+    }
+
+    #[test]
+    fn queries_are_taken_apart_as_written() {
+        for (text, want) in [
+            // What was there before.
+            ("", ""),
+            ("  annual  Report ", "[annual] [report]"),
+            ("\"annual report\"", "[annual report]"),
+            ("report -draft", "[report] ![draft]"),
+            ("-\"annual report\"", "![annual report]"),
+            ("a\"b c\"d", "[ab cd]"),
+            ("\"open", "[open]"),
+            ("-", "[-]"),
+            ("--x", "![-x]"),
+            ("*.png", "ext[png]"),
+            ("*.png,jpg", "ext[png,jpg]"),
+            ("ext:.pdf;docx", "ext[pdf,docx]"),
+            ("EXT:pdf", "ext[pdf]"),
+            ("path:\"Design Team\" logo", "path[design team] [logo]"),
+            ("size:>1kb", "size[1025,18446744073709551615]"),
+            ("-regex:(a|b)c x", "!regex [x]"),
+            ("content:\"a|b\"", "content"),
+            ("content:a|content:b", "<content | content>"),
+            // One or the other holds closer than a space.
+            ("a b|c d", "[a] <[b] | [c]> [d]"),
+            ("a | b", "<[a] | [b]>"),
+            ("a||b", "<[a] | [b]>"),
+            ("a|", "[a]"),
+            ("|a", "[a]"),
+            ("a | | b |", "<[a] | [b]>"),
+            ("<a b>|c", "<[a] [b] | [c]>"),
+            ("<a|b>|c", "<[a] | [b] | [c]>"),
+            ("<a|b", "<[a] | [b]>"),
+            ("<a b> c", "[a] [b] [c]"),
+            ("<>", ""),
+            ("!<> a", "[a]"),
+            ("x<a|b>y", "[x] <[a] | [b]> [y]"),
+            ("img(1|2)", "[img] <[1] | [2]>"),
+            ("(a|b) c", "<[a] | [b]> [c]"),
+            ("(a (1)|b)", "[a] <[(1)] | [b]>"),
+            // A turn around goes to the terms themselves.
+            ("!a", "![a]"),
+            ("!<a|b>", "![a] ![b]"),
+            ("-(a|b)", "![a] ![b]"),
+            ("!<a !b>", "<![a] | [b]>"),
+            ("!!<a|b>", "[!!] <[a] | [b]>"),
+            // Signs that are part of a name.
+            ("report (1)", "[report] [(1)]"),
+            ("report(1).pdf", "[report(1).pdf]"),
+            ("(old copy)", "[(old] [copy)]"),
+            ("(1)|(2)", "<[(1)] | [(2)]>"),
+            ("help!", "[help!]"),
+            ("a!b", "[a!b]"),
+            ("!!!readme", "[!!!readme]"),
+            ("! x", "[!] [x]"),
+            ("a>b a<b", "[a>b] [a<b]"),
+            ("\"!important\"", "[!important]"),
+            ("\"-draft\"", "[-draft]"),
+            ("\"a|b\"", "[a|b]"),
+            ("\"size:>1mb\"", "[size:>1mb]"),
+            ("\"what?\" \"*\"", "[what?] [*]"),
+            ("12:30", "[12:30]"),
+            ("re: hello", "[re:] [hello]"),
+            // Whole names.
+            ("inv*", "glob[inv*]"),
+            ("I?v**e", "glob[i?v*e]"),
+            ("*report*", "[report]"),
+            ("*", "glob[*]"),
+            ("*.*", "[.]"),
+            ("*.tar.gz", "ext[tar.gz]"),
+            ("*.p*x", "glob[*.p*x]"),
+            ("\"a b\"*", "glob[a b*]"),
+            ("!*.tmp", "!ext[tmp]"),
+            // Files and folders.
+            ("file:", "!folder"),
+            ("folder:", "folder"),
+            ("!folder:", "!folder"),
+            ("folder:src", "folder [src]"),
+            ("folder:\"my docs\"|b", "<folder [my docs] | [b]>"),
+            ("file:regex:a|b", "!folder regex"),
+            ("!file:src", "<folder | ![src]>"),
+            // Filters among alternatives.
+            (
+                "<size:<1kb|size:>=2kb>",
+                "<size[0,1023] | size[2048,18446744073709551615]>",
+            ),
+            ("<regex:a | regex:b>", "<regex | regex>"),
+            ("<<content:a>|b>", "<[b] | content>"),
+            ("<a|folder:>b", "<[a] | folder> [b]"),
+            ("folder:<a|b>", "folder <[a] | [b]>"),
+            ("<size:>1kb>", "size[1025,18446744073709551615]"),
+        ] {
+            assert_eq!(read(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_understood_is_said() {
+        for text in [
+            "size:",
+            "size:big",
+            "size:1mb..x",
+            "size:..",
+            "date:",
+            "date:soon",
+            "date:2026-13",
+            "date:>7d",
+            "ext:",
+            "ext:p*",
+            "content:",
+            "regex:(a",
+            "regex:a|regex:b",
+            "path:a*b",
+            "path:<a|b>",
+            "dupe:",
+            "a|parent:b",
+            "-size:x",
+            "file:size:x",
+            "file:folder:x",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+        let deep = "<".repeat(100_000);
+        assert!(parse(&deep).is_err());
+        let paths = vec!["path:a"; 65].join("|");
+        assert!(parse(&paths).is_err());
+        assert!(ELSEWHERE.is_sorted());
+    }
+
+    #[test]
+    fn no_text_takes_long_or_breaks() {
+        let began = std::time::Instant::now();
+        for piece in [
+            "(", "(a|", "a|", "!", "<>", "a(b|c)", "\"", ":", "file:", ")", ">",
+        ] {
+            let _ = parse(&piece.repeat(20_000));
+            let _ = parse(&format!("<{}", piece.repeat(20_000)));
+        }
+        assert!(began.elapsed().as_secs() < 20);
+    }
+}

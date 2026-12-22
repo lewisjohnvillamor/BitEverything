@@ -142,6 +142,10 @@ pub fn rgb(c: u32) -> Color32 {
     };
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
+/// Text that says something needs changing, with 4.5:1 on the window.
+pub fn warning() -> Color32 {
+    rgb_raw(if DARK.get() { 0xe79a3c } else { 0x9a5600 })
+}
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }

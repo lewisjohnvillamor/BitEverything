@@ -36,7 +36,8 @@ You can always [build from source](#build-from-source).
 - Results as you type across every drive and folder you add. Settings adds a whole drive with one click.
 - On Windows, started as administrator, it reads each NTFS volume's file table directly for the first index. Without administrator rights it walks the folders instead.
 - The index is saved between launches. On NTFS it catches up from the change journal (with or without administrator rights); elsewhere it checks which folders changed. In the head-to-head, a relaunch reached a complete index of 2.46 million entries in 0.61 s.
-- Filters `ext:` `size:` `date:` `path:`, `-word` to exclude and `"exact phrase"`.
+- Filters `ext:` `size:` `date:` `path:` `file:` `folder:`, `a|b` for either, `!word` to leave out, `*` and `?` wildcards and `"exact phrase"`.
+- Leave names out of the index with patterns such as `node_modules` or `*.tmp`, and developer clutter with one switch.
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
 - Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
@@ -84,13 +85,26 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | Type | Matches |
 | --- | --- |
 | `deck final` | Both words, in either order |
-| `"annual report" -draft` | The exact phrase, without the word "draft" |
+| `"annual report" !draft` | The exact phrase, without the word "draft" (`-draft` does the same) |
+| `jpg\|png` | Names with either word |
+| `<annual report>\|budget 2026` | 2026, with either "annual" and "report" or "budget" |
+| `inv*2026.pdf` | Whole names: `*` is any text and `?` any one character |
 | `ext:pdf,docx invoice` | An invoice in either file type |
 | `*.png size:>1mb` | PNG files larger than 1 MiB |
+| `size:1mb..5mb` or `size:<=300kb` | A range of sizes, both ends included, or a limit |
 | `date:today` or `date:7d` | Modified today, or in the last seven days |
+| `date:lastweek` or `date:thisyear` | Also `yesterday`, `thisweek` and `thismonth`. Weeks start on Monday |
+| `date:2026-01` | In that month. A year and a day work too, and `date:2025-06..2026-01` or `date:>=2026-01-15` |
+| `folder:invoices` or `file:invoices` | Only folders, or only files |
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
 | `content:"quarterly budget" ext:txt` | Text files that contain the phrase (reads each candidate, so slower) |
+
+`|` joins the terms beside it before the space does: `a b|c` is a, with b or c. Group with `< >`, or with `( )` when there is a `|` inside.
+
+Quotes make text literal: `"wow!"`, `"a|b"`. Without quotes, `!` is only special at the start of a word, and brackets with no `|` inside are text, so `report (1)` finds `Report (1).pdf`.
+
+A filter that cannot be understood, such as `size:big` or `date:soon`, finds nothing and says why under the search box.
 
 Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app for search tips and keyboard shortcuts.
 
@@ -139,9 +153,10 @@ bite -d . config                # only inside the current folder
 bite -k image holiday           # folder, document, image, video, audio, archive or code
 bite -n 0 ext:mp4               # just the count
 bite --json budget              # one JSON object, for scripts
+bite '<invoice|receipt> !draft' # quote | < > ( ) * ? and ! for the shell
 ```
 
-It exits with 0 when something matched and 1 when nothing did, as `grep` does. Run `bite --help` for every option.
+It exits with 0 when something matched, 1 when nothing did and 2 when the search could not be understood, with the reason on stderr. Run `bite --help` for every option.
 
 On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`. On Windows, `bite.exe` sits next to `BitEverything.exe` (for the installer, by default in `%LOCALAPPDATA%\Programs\BitEverything`), so add that folder to your PATH or call it by its full path.
 

@@ -2,6 +2,7 @@
 use crate::{
     folders::{Block, Folder, Folders, Place, Run, View},
     ntfs::{self, Volume},
+    rules::{self, Leaves, is_pattern},
     store::{self, Cursor},
     system::{self, Stamp, spread},
     watch::{self, Watcher},
@@ -22,6 +23,8 @@ use std::{
 pub struct Settings {
     pub roots: Vec<PathBuf>,
     pub hidden: bool,
+    /// Folders left out, and patterns for names left out wherever they are.
+    /// See `crate::rules`.
     #[serde(default)]
     pub excluded: Vec<PathBuf>,
 }
@@ -29,15 +32,28 @@ pub struct Settings {
 impl Settings {
     /// The same settings with every folder under the spelling it is known by.
     pub fn spelled(mut self) -> Self {
-        for path in self.roots.iter_mut().chain(&mut self.excluded) {
+        let folders = self.excluded.iter_mut().filter(|p| !is_pattern(p));
+        for path in self.roots.iter_mut().chain(folders) {
             *path = real(path);
         }
         self
     }
 
+    /// Whether the folder at `path` is to be indexed.
     pub fn allows(&self, path: &Path) -> bool {
+        self.lets(path, true)
+    }
+
+    /// Whether the item at `path` may be listed. Whether it is a folder,
+    /// for which there can be patterns of their own, is not known.
+    pub(crate) fn allows_item(&self, path: &Path) -> bool {
+        self.lets(path, false)
+    }
+
+    fn lets(&self, path: &Path, folder: bool) -> bool {
         self.roots.iter().any(|p| path.starts_with(p))
             && !self.excluded.iter().any(|p| path.starts_with(p))
+            && !self.matched(path, folder)
     }
 }
 
@@ -588,7 +604,7 @@ fn modified(meta: &fs::Metadata) -> i64 {
 fn add(
     dir: &mut Directory,
     file: &fs::DirEntry,
-    excluded: &[&std::ffi::OsStr],
+    leaves: &Leaves<'_>,
     settings: &Settings,
     skipped: &mut usize,
 ) -> bool {
@@ -598,14 +614,14 @@ fn add(
         *skipped += 1;
         return false;
     };
-    if (!settings.hidden && name.starts_with('.')) || excluded.contains(&os_name.as_os_str()) {
+    if (!settings.hidden && name.starts_with('.')) || leaves.out(name, false) {
         return false;
     }
     let Ok(meta) = file.metadata() else {
         *skipped += 1;
         return false;
     };
-    let listed = is_visible(&meta, settings.hidden);
+    let listed = is_visible(&meta, settings.hidden) && !(meta.is_dir() && leaves.out(name, true));
     if listed {
         dir.push(name, meta.is_dir(), meta.len(), modified(&meta));
     }
@@ -626,12 +642,7 @@ fn read(
     dir.id = stamp.id;
     dir.stamp = stamp.time;
     // Filter exclusions once per directory, avoiding full paths in the file loop.
-    let excluded: Vec<_> = settings
-        .excluded
-        .iter()
-        .filter(|p| p.parent() == Some(path.as_ref()))
-        .filter_map(|p| p.file_name())
-        .collect();
+    let leaves = settings.leaves(&path);
     #[cfg(unix)]
     let mut listed = Vec::new();
     for item in fs::read_dir(&path)? {
@@ -645,7 +656,7 @@ fn read(
         #[cfg(unix)]
         listed.push((std::os::unix::fs::DirEntryExt::ino(&file), file));
         #[cfg(not(unix))]
-        if add(&mut dir, &file, &excluded, settings, skipped) {
+        if add(&mut dir, &file, &leaves, settings, skipped) {
             folders.push(0);
         }
     }
@@ -656,7 +667,7 @@ fn read(
     {
         listed.sort_unstable_by_key(|f| f.0);
         for (inode, file) in &listed {
-            if add(&mut dir, file, &excluded, settings, skipped) {
+            if add(&mut dir, file, &leaves, settings, skipped) {
                 folders.push(*inode);
             }
         }
@@ -1440,7 +1451,7 @@ impl Shard<'_> {
         let settings = self.settings;
         if let Some(p) = path.parent()
             && self.tree.dirs.contains(p)
-            && settings.allows(&path)
+            && settings.allows_item(&path)
         {
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if settings.hidden || !name.starts_with('.') {
@@ -2097,6 +2108,21 @@ pub fn run(
             *run = run.filter(|p| settings.allows(p));
         }
     }
+    // The folders that stay still list what a pattern now leaves out. What
+    // one left out that is gone since can be anywhere, so then every folder
+    // is read again, and shown as it was saved until then.
+    let gone = |a: &[PathBuf], b: &[PathBuf]| a.iter().any(|p| is_pattern(p) && !b.contains(p));
+    let again = gone(&saved.excluded, &settings.excluded);
+    if again || gone(&settings.excluded, &saved.excluded) {
+        saved.run = rules::fit(&saved.run, &settings, again);
+        for run in &mut saved.extra {
+            *run = rules::fit(run, &settings, again);
+        }
+    }
+    if again {
+        // A journal has nothing on what did not change.
+        saved.cursors.clear();
+    }
     // Which filesystem and disk a location is on can take long to learn
     // from a sleeping drive or a server that has gone. Each is asked on a
     // thread of its own and given only so long to answer.
@@ -2142,6 +2168,7 @@ pub fn run(
     // the app holds what the index takes and no more.
     system::hand_back();
     // A folder listed under different exclusions has to be listed again.
+    // Patterns are seen to above.
     let forced: Vec<PathBuf> = saved
         .excluded
         .iter()
@@ -2152,6 +2179,7 @@ pub fn run(
                 .iter()
                 .filter(|p| !saved.excluded.contains(p)),
         )
+        .filter(|p| !is_pattern(p))
         .filter_map(|p| p.parent().map(Path::to_owned))
         .collect();
     let hub = Hub {

@@ -122,7 +122,9 @@ impl App {
         if open {
             self.action(ui.ctx(), Action::Open)
         }
-        if self.results.hits.is_empty() {
+        if let Some(problem) = &self.results.problem {
+            note(ui, rect(57., 78., w - 77., 20.), problem);
+        } else if self.results.hits.is_empty() {
             if let Some(word) = &self.results.suggestion {
                 if ui
                     .put(

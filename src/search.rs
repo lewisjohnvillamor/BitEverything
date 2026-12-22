@@ -2,6 +2,7 @@ use crate::{
     content::{Needle, Reader},
     folders::{Block, Folder, Needs, Paths, order},
     index::{Entry, Kind, Snapshot},
+    syntax::{self, Field, Term, Under, parse},
 };
 use memchr::memmem::Finder;
 use std::{
@@ -56,24 +57,6 @@ impl Default for Query {
             opened: None,
         }
     }
-}
-
-enum Field {
-    Name(Finder<'static>),
-    Path(Finder<'static>),
-    Extension(Vec<String>),
-    Size(Ordering, u64),
-    Date(i64, i64),
-    Regex(crate::regex::Regex),
-    // Text inside the file.
-    Content(Box<Needle>),
-    // A pattern that does not compile matches nothing.
-    Nothing,
-}
-
-struct Term {
-    field: Field,
-    negate: bool,
 }
 
 // How well a name fits what was typed, best first: nothing else in it,
@@ -229,69 +212,109 @@ fn fit<'a>(
     if words || joined < 3 { WORDS } else { STARTS }
 }
 
-fn parse(text: &str) -> Vec<Term> {
-    let mut quoted = false;
-    text.split(|c: char| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        c.is_whitespace() && !quoted
-    })
-    .filter_map(|word| {
-        let raw = word.replace('"', "");
-        let bare = raw.strip_prefix('-').filter(|w| !w.is_empty());
-        let (negated, rest) = (bare.is_some(), bare.unwrap_or(&raw));
-        // A pattern keeps its case: \D is not \d.
-        if let Some(pattern) = rest
-            .get(..6)
-            .filter(|p| p.eq_ignore_ascii_case("regex:"))
-            .map(|_| &rest[6..])
-        {
-            let field = crate::regex::Regex::new(pattern).map_or(Field::Nothing, Field::Regex);
-            return Some(Term {
-                field,
-                negate: negated,
-            });
-        }
-        if let Some(text) = rest
-            .get(..8)
-            .filter(|p| p.eq_ignore_ascii_case("content:"))
-            .map(|_| &rest[8..])
-            .filter(|t| !t.is_empty())
-        {
-            return Some(Term {
-                field: Field::Content(Box::new(Needle::new(text))),
-                negate: negated,
-            });
-        }
-        let word = crate::index::fold(&raw);
-        let negate = word.starts_with('-') && word.len() > 1;
-        let word = if negate { &word[1..] } else { &word };
-        if word.is_empty() {
-            return None;
-        }
-        let field = if let Some((op, n)) = word.strip_prefix("size:").and_then(crate::filters::size)
-        {
-            Field::Size(op, n)
-        } else if let Some((a, b)) = word.strip_prefix("date:").and_then(crate::filters::date) {
-            Field::Date(a, b)
-        } else if let Some(ext) = word
-            .strip_prefix("ext:")
-            .or_else(|| word.strip_prefix("*."))
-        {
-            Field::Extension(
-                ext.split([',', ';'])
-                    .map(|s| s.trim_start_matches('.').to_owned())
-                    .collect(),
-            )
-        } else if let Some(path) = word.strip_prefix("path:") {
-            Field::Path(Finder::new(path).into_owned())
-        } else {
-            Field::Name(Finder::new(word).into_owned())
+// Whether an entry is what one field asks for. Of a file's text and of a
+// folder's path the entry alone does not tell.
+#[inline(always)]
+fn agrees(field: &Field, block: &Block, e: &Entry) -> bool {
+    let start = e.start as usize;
+    let name = || &block.names.as_bytes()[start..start + e.len()];
+    match field {
+        Field::Name(f) => f.find(name()).is_some(),
+        Field::Size(from, to) => e.kind() != Kind::Folder && (*from..=*to).contains(&e.size()),
+        Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
+        Field::Extension(list) => e.kind() != Kind::Folder && extended(name(), list),
+        Field::Glob(g) => g.is_match(name()),
+        // A pattern sees accents, which the folded name has shed where its
+        // own spelling is kept.
+        Field::Regex(r) if e.case() == crate::index::ORIGINAL => r.is_match(
+            &crate::index::canonical(&crate::index::spelled(&block.names, e)),
+        ),
+        Field::Regex(r) => r.is_match(&block.names[start..start + e.len()]),
+        Field::Folder => e.kind() == Kind::Folder,
+        Field::Path(..) | Field::Content(_) | Field::Any(_) => unreachable!(),
+    }
+}
+
+// The same for terms with alternatives among them, in a folder whose path
+// has the texts `under` tells of. `reads` looks inside the file, or says
+// nothing while that is not asked for yet, which rules nothing out.
+fn all_agree(
+    terms: &[Term],
+    block: &Block,
+    e: &Entry,
+    under: Under,
+    reads: &mut dyn FnMut(&Needle) -> Option<bool>,
+) -> bool {
+    terms.iter().all(|t| {
+        let found = match &t.field {
+            Field::Content(needle) => match reads(needle) {
+                Some(found) => found,
+                None => return true,
+            },
+            Field::Path(_, bit) => under >> bit & 1 != 0,
+            Field::Any(ways) => ways
+                .iter()
+                .any(|way| all_agree(way, block, e, under, reads)),
+            field => agrees(field, block, e),
         };
-        Some(Term { field, negate })
+        found != t.negate
     })
-    .collect()
+}
+
+// Which of the texts that alternatives ask of a path this one has.
+fn under(texts: &[&Finder<'static>], path: &[u8]) -> Under {
+    if texts.is_empty() {
+        return 0;
+    }
+    let folded = crate::index::fold(&String::from_utf8_lossy(path));
+    let has = |f: &&Finder| Under::from(f.find(folded.as_bytes()).is_some());
+    texts.iter().rev().fold(0, |all, f| all << 1 | has(f))
+}
+
+// Text one of which every match of some alternatives has in its name, if
+// each of them tells of one, the longest of it each.
+fn literals(ways: &[Vec<Term>]) -> Option<Vec<Finder<'static>>> {
+    ways.iter()
+        .map(|way| {
+            let texts = way.iter().filter(|t| !t.negate).filter_map(|t| {
+                Some(match &t.field {
+                    Field::Name(f) => f.needle().to_vec(),
+                    Field::Glob(g) => g.literal().into(),
+                    Field::Regex(r) => crate::index::fold(r.literal()).into(),
+                    Field::Extension(list) if list.len() == 1 => format!(".{}", list[0]).into(),
+                    _ => return None,
+                })
+            });
+            let longest = texts.max_by_key(Vec::len).filter(|t| !t.is_empty())?;
+            Some(Finder::new(&longest).into_owned())
+        })
+        .collect()
+}
+
+// One of several alternatives, and the text that tells how well a name fits.
+struct Way<'a> {
+    terms: &'a [Term],
+    finders: Vec<Finder<'static>>,
+}
+
+impl<'a> Way<'a> {
+    fn new(terms: &'a [Term]) -> Self {
+        let mut finders: Vec<_> = terms
+            .iter()
+            .filter_map(|t| match &t.field {
+                Field::Name(f) if !t.negate => Some(f.clone()),
+                _ => None,
+            })
+            .collect();
+        if finders.is_empty() {
+            let text = terms.iter().find_map(|t| match &t.field {
+                Field::Glob(g) if !t.negate && !g.literal().is_empty() => Some(g.literal()),
+                _ => None,
+            });
+            finders.extend(text.map(|t| Finder::new(t.as_bytes()).into_owned()));
+        }
+        Self { terms, finders }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -446,6 +469,8 @@ struct Fits<'a> {
     // The term that found the name, if it is one, and the other ones.
     required: Option<&'a Finder<'static>>,
     others: Vec<&'a Finder<'static>>,
+    // The alternatives of each term that has some.
+    ways: Vec<Vec<Way<'a>>>,
     // Where what the person opened is, by block and entry, and how it is
     // placed if it was lately or often enough.
     opened: Vec<(u32, u32, Option<u32>)>,
@@ -459,15 +484,19 @@ impl Fits<'_> {
     }
 
     fn recall(&mut self, all: &crate::opened::Opened) {
-        let Some(f) = self.required.or(self.others.first().copied()) else {
-            return;
-        };
         if self.plain {
             return;
         }
-        let mut known: Vec<_> = all.named(f).collect();
+        let mut known: Vec<_> = match self.required.or(self.others.first().copied()) {
+            Some(f) => all.named(f).collect(),
+            None => {
+                let finders = self.ways.iter().flatten().flat_map(|w| &w.finders);
+                finders.flat_map(|f| all.named(f)).collect()
+            }
+        };
         // Those that count most, when a letter or two finds many.
         known.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        known.dedup_by_key(|k| k.0);
         known.truncate(16);
         for (path, weight) in known {
             if let Some((shelf, entry)) = self.order.snapshot.locate(path) {
@@ -493,10 +522,12 @@ struct Fitted<'a> {
     // The folder last asked about, where its entries end, and how much
     // worse it makes a match.
     folder: (usize, usize, u8),
+    // For each folder, where alternatives ask of its path.
+    under: &'a [Under],
 }
 
 impl<'a> Fitted<'a> {
-    fn new(fits: &'a Fits<'a>, block: &'a Block, shelf: u32) -> Self {
+    fn new(fits: &'a Fits<'a>, block: &'a Block, shelf: u32, under: &'a [Under]) -> Self {
         let from = fits.opened.partition_point(|o| o.0 < shelf);
         let here = fits.opened[from..].partition_point(|o| o.0 == shelf);
         Self {
@@ -505,7 +536,34 @@ impl<'a> Fitted<'a> {
             shelf,
             opened: &fits.opened[from..from + here],
             folder: (0, 0, 0),
+            under,
         }
+    }
+
+    // How well a name fits, by the best of the alternatives it was found by.
+    fn rank(&self, ei: usize, at: Option<usize>) -> u8 {
+        let (fits, e) = (self.fits, &self.block.entries[ei]);
+        let names = self.block.names.as_bytes();
+        if fits.ways.is_empty() {
+            return fit(names, e, fits.terms(at));
+        }
+        let under = match self.under {
+            [] => 0,
+            under => under[self.block.holder(ei)],
+        };
+        let mut found: Vec<&Finder<'static>> = vec![];
+        for ways in &fits.ways {
+            let way = ways
+                .iter()
+                .filter(|w| all_agree(w.terms, self.block, e, under, &mut |_| None))
+                .min_by_key(|w| fit(names, e, w.finders.iter().map(|f| (f, None))));
+            found.extend(way.iter().flat_map(|w| &w.finders));
+        }
+        fit(
+            names,
+            e,
+            fits.terms(at).chain(found.into_iter().map(|f| (f, None))),
+        )
     }
 
     fn hit(&self, ei: usize, rank: u8) -> Hit {
@@ -531,7 +589,7 @@ impl<'a> Fitted<'a> {
         if !self.opened.is_empty()
             && let Some(known) = self.opened.iter().find(|o| o.1 == ei as u32)
         {
-            let place = match (fit(names, e, fits.terms(at)), known.2) {
+            let place = match (self.rank(ei, at), known.2) {
                 (WHOLE, Some(late)) => u64::from(KNOWN) << 32 | u64::from(late),
                 (rank, Some(late)) if rank < INSIDE => u64::from(OPENED) << 32 | u64::from(late),
                 // Something opened long ago, or found by a piece of a word,
@@ -549,7 +607,7 @@ impl<'a> Fitted<'a> {
             |page: &Page<'_>, rank: u8| !fits.order.descending && !page.wants(best(rank, e));
         // The best it can be, from as little as can be told at once.
         let least = match (fits.required, at) {
-            _ if !fits.others.is_empty() => WHOLE,
+            _ if !fits.others.is_empty() || !fits.ways.is_empty() => WHOLE,
             (Some(f), Some(at)) => {
                 let len = f.needle().len();
                 match names.get(e.start as usize + len) {
@@ -572,7 +630,7 @@ impl<'a> Fitted<'a> {
         {
             return;
         }
-        let mut rank = fit(names, e, fits.terms(at));
+        let mut rank = self.rank(ei, at);
         // The folder is asked about last: that is the only part not at hand.
         if behind(page, rank) {
             return;
@@ -627,13 +685,13 @@ impl<'a> Trail<'a> {
             self.ends.fill(None);
             let folded = crate::index::fold(&String::from_utf8_lossy(&self.path));
             return self.terms.iter().all(|t| {
-                matches!(&t.field, Field::Path(f) if f.find(folded.as_bytes()).is_some() != t.negate)
+                matches!(&t.field, Field::Path(f, _) if f.find(folded.as_bytes()).is_some() != t.negate)
             });
         }
         self.folded.extend(rest.iter().map(u8::to_ascii_lowercase));
         let mut all = true;
         for (t, end) in self.terms.iter().zip(&mut self.ends) {
-            let Field::Path(f) = &t.field else {
+            let Field::Path(f, _) = &t.field else {
                 continue;
             };
             let len = f.needle().len();
@@ -645,6 +703,34 @@ impl<'a> Trail<'a> {
             all &= end.is_some() != t.negate;
         }
         all
+    }
+}
+
+// Pass on each entry of `span` that has the text in its folded name, once.
+fn holding(
+    block: &Block,
+    span: std::ops::Range<usize>,
+    f: &Finder<'_>,
+    mut each: impl FnMut(usize),
+) {
+    let names = block.names.as_bytes();
+    let start_of = |i: usize| {
+        let entry = block.entries.get(i);
+        entry.map_or(names.len(), |e| e.start as usize)
+    };
+    let (mut ei, end) = (span.start, start_of(span.end));
+    while ei < span.end
+        && let Some(offset) = f.find(&names[start_of(ei)..end])
+    {
+        let pos = start_of(ei) + offset;
+        ei += block.entries[ei + 1..span.end].partition_point(|e| e.start as usize <= pos);
+        // Not where it runs into the next name, or is in a spelling kept
+        // only to be shown.
+        let e = &block.entries[ei];
+        if pos + f.needle().len() <= e.start as usize + e.len() {
+            each(ei);
+        }
+        ei += 1;
     }
 }
 
@@ -667,6 +753,9 @@ pub struct Results {
     pub elapsed: Duration,
     /// Still reading files: `total` and `hits` are what has been found so far.
     pub partial: bool,
+    /// Why nothing was searched for, when a filter could not be understood,
+    /// in words for the person who typed it.
+    pub problem: Option<String>,
     // The next best hits after the page, up to SPARE of them, so that a
     // page still fills when a change takes some of its hits away.
     spare: Vec<Hit>,
@@ -687,6 +776,7 @@ impl Results {
             hits: self.hits.clone(),
             spare: self.spare.clone(),
             folders: self.folders.clone(),
+            problem: self.problem.clone(),
             ..Results::default()
         }
     }
@@ -751,35 +841,27 @@ impl Query {
         {
             return false;
         }
-        let (was, now) = (parse(&earlier.text), parse(&self.text));
-        let holds = |a: &Finder, b: &Finder| a.find(b.needle()).is_some();
-        !was.is_empty()
-            && was.iter().all(|w| {
-                now.iter().any(|n| {
-                    if w.negate != n.negate {
-                        return false;
-                    }
-                    // Leaving out names with `ab` leaves out those with `abc`.
-                    let (wide, narrow) = if w.negate { (n, w) } else { (w, n) };
-                    match (&wide.field, &narrow.field) {
-                        (Field::Name(a), Field::Name(b)) => holds(a, b),
-                        (Field::Path(a), Field::Path(b)) => holds(a, b),
-                        (Field::Extension(a), Field::Extension(b)) => {
-                            b.iter().all(|x| a.contains(x))
-                        }
-                        (Field::Size(a, x), Field::Size(b, y)) => a == b && x == y,
-                        _ => false,
-                    }
-                })
-            })
+        let (Ok(was), Ok(now)) = (parse(&earlier.text), parse(&self.text)) else {
+            return false;
+        };
+        !was.is_empty() && was.iter().all(|w| syntax::implies(&now, w))
+    }
+
+    /// What is wrong with the query, when some filter in it cannot be
+    /// understood. Such a query finds nothing.
+    pub fn problem(&self) -> Option<String> {
+        parse(&self.text).err()
+    }
+
+    // Whether some term, among alternatives too, is one of these.
+    fn asks(&self, is: impl Fn(&Field) -> bool) -> bool {
+        parse(&self.text).is_ok_and(|terms| syntax::any(&terms, &is))
     }
 
     // Whether the same names answer it until a block changes. Files are
     // read afresh, and `date:` counts back from now.
     fn settles(&self) -> bool {
-        !parse(&self.text)
-            .iter()
-            .any(|t| matches!(t.field, Field::Content(..) | Field::Date(..)))
+        !self.asks(|f| matches!(f, Field::Content(..) | Field::Date(..)))
     }
 
     /// What a query that found nothing may have meant. Several words may name
@@ -793,6 +875,7 @@ impl Query {
     ) -> Option<Results> {
         let start = Instant::now();
         let terms: Vec<Finder> = parse(&self.text)
+            .ok()?
             .into_iter()
             .map(|t| match t.field {
                 Field::Name(f) if !t.negate => Some(f),
@@ -911,9 +994,7 @@ impl Query {
 
     /// Whether this query reads inside files, as `content:` asks.
     pub fn reads_contents(&self) -> bool {
-        parse(&self.text)
-            .iter()
-            .any(|t| matches!(t.field, Field::Content(..)))
+        self.asks(|f| matches!(f, Field::Content(..)))
     }
 
     pub fn search(
@@ -981,7 +1062,8 @@ impl Query {
             return self.search_within(snapshot, None, cancel, show);
         };
         let same = self == was && self.settles();
-        if !same && !self.narrows(was) {
+        // A query that cannot be understood says so again.
+        if !same && !self.narrows(was) || earlier.problem.is_some() {
             return self.search_within(snapshot, None, cancel, show);
         }
         if Arc::ptr_eq(&snapshot, &earlier.snapshot) {
@@ -1078,6 +1160,7 @@ impl Query {
             suggestion: None,
             partial: false,
             loose: false,
+            problem: None,
             snapshot,
             total,
             hits,
@@ -1112,33 +1195,42 @@ impl Query {
         show: Show<'_>,
     ) -> Option<Results> {
         let start = Instant::now();
-        let terms = parse(&self.text);
+        let terms = match parse(&self.text) {
+            Ok(terms) => terms,
+            Err(problem) => {
+                return Some(Results {
+                    snapshot,
+                    problem: Some(problem),
+                    elapsed: start.elapsed(),
+                    ..Results::default()
+                });
+            }
+        };
         let (paths, mut terms): (Vec<_>, Vec<_>) = terms
             .into_iter()
-            .partition(|t| matches!(t.field, Field::Path(_)));
+            .partition(|t| matches!(t.field, Field::Path(..)));
         // Fields kept in the entry itself are told before a name is read.
-        terms.sort_by_key(|t| match t.field {
-            Field::Nothing | Field::Size(..) | Field::Date(..) => 0,
-            Field::Extension(..) => 1,
-            Field::Name(_) => 2,
-            _ => 3,
-        });
+        terms.sort_by_key(|t| t.field.cost());
         // The kinds a file with one of the wanted extensions can be: its
         // kind comes from its extension alone.
         let mut kinds = [true; Kind::ALL.len()];
-        for term in &mut terms {
-            if let Field::Extension(list) = &mut term.field {
-                // What follows the last dot has none in it.
-                list.retain(|x| !x.contains('.'));
-                if !term.negate {
-                    let mut these = [false; Kind::ALL.len()];
+        terms.retain(|term| {
+            let mut these = [false; Kind::ALL.len()];
+            match &term.field {
+                Field::Extension(list) if !term.negate => {
                     for x in list {
                         these[Kind::of(&format!(".{x}")) as usize] = true;
                     }
-                    kinds.iter_mut().zip(these).for_each(|(k, t)| *k &= t);
                 }
+                Field::Folder => {
+                    these = [term.negate; Kind::ALL.len()];
+                    these[Kind::Folder as usize] = !term.negate;
+                }
+                _ => return true,
             }
-        }
+            kinds.iter_mut().zip(these).for_each(|(k, t)| *k &= t);
+            !matches!(term.field, Field::Folder)
+        });
         if let Some(kind) = self.kind {
             for (i, k) in kinds.iter_mut().enumerate() {
                 *k &= i == kind as usize;
@@ -1183,6 +1275,9 @@ impl Query {
                         let literal = crate::index::fold(r.literal());
                         Some(Finder::new(literal.as_bytes()).into_owned())
                     }
+                    Field::Glob(g) if !t.negate => {
+                        Some(Finder::new(g.literal().as_bytes()).into_owned())
+                    }
                     _ => None,
                 })
                 .filter(|f| !f.needle().is_empty())
@@ -1191,6 +1286,22 @@ impl Query {
                     x
                 }),
         };
+        // Without one, text of which every match has at least one: that of the
+        // alternatives that tell the most.
+        let ways: Vec<&[Vec<Term>]> = terms
+            .iter()
+            .filter_map(|t| match &t.field {
+                Field::Any(ways) => Some(&**ways),
+                _ => None,
+            })
+            .collect();
+        let either = ways
+            .iter()
+            .filter(|_| required.is_none())
+            .filter_map(|ways| literals(ways))
+            .max_by_key(|all| all.iter().map(|f| f.needle().len()).min())
+            .unwrap_or_default();
+        let texts = syntax::paths(&terms);
         let order = self.order(&snapshot);
         let mut fits = Fits {
             order: &order,
@@ -1204,6 +1315,10 @@ impl Query {
                     Field::Name(f) if !t.negate => Some(f),
                     _ => None,
                 })
+                .collect(),
+            ways: ways
+                .iter()
+                .map(|ways| ways.iter().map(|w| Way::new(w)).collect())
                 .collect(),
         };
         if let Some(all) = &self.opened {
@@ -1242,7 +1357,7 @@ impl Query {
             0 => 0,
             n => n.saturating_add(SPARE),
         };
-        let reads = terms.iter().any(|t| matches!(t.field, Field::Content(..)));
+        let reads = syntax::any(&terms, &|f| matches!(f, Field::Content(..)));
         // What a file holds is looked at once a share of the names is done.
         // Until then none can be let go.
         let most = if reads { usize::MAX } else { limit };
@@ -1263,6 +1378,10 @@ impl Query {
                 })
                 .chain(required.iter().map(Finder::needle)),
         );
+        let or_needs: Vec<Needs> = either
+            .iter()
+            .map(|f| Needs::of(std::iter::once(f.needle())))
+            .collect();
         // Every entry of an allowed folder matches.
         let every = required.is_none() && terms.is_empty() && kinds == [true; Kind::ALL.len()];
         let bar = AtomicU64::new(u64::MAX);
@@ -1281,6 +1400,7 @@ impl Query {
                 bar: &bar,
             };
             let mut spans: Vec<std::ops::Range<usize>> = vec![];
+            let mut found: Vec<u32> = vec![];
             for si in shelves.map(at) {
                 let shelf = &snapshot.shelves[si];
                 let block = &*shelf.block;
@@ -1298,7 +1418,9 @@ impl Query {
                 {
                     continue;
                 }
-                if !needs.may_be_in(block) {
+                if !needs.may_be_in(block)
+                    || !or_needs.is_empty() && !or_needs.iter().any(|n| n.may_be_in(block))
+                {
                     continue;
                 }
                 // The entries of folders that can match, those of folders
@@ -1332,6 +1454,14 @@ impl Query {
                         }
                     }
                 }
+                let mut has = vec![];
+                if !texts.is_empty() {
+                    let (mut walk, mut path) = (block.paths(), vec![]);
+                    has.extend((0..block.len()).map(|_| {
+                        walk.next_into(&mut path);
+                        under(&texts, &path)
+                    }));
+                }
                 let names = block.names.as_bytes();
                 // Where entry `i`'s name starts, or the names end.
                 let start_of = |i: usize| -> usize {
@@ -1341,38 +1471,26 @@ impl Query {
                         .map_or(names.len(), |e| e.start as usize)
                 };
                 // Whether an entry agrees with the terms still to be tested.
-                let test = |e: &Entry| -> bool {
-                    if !kinds[e.kind() as usize] {
-                        return false;
-                    }
-                    let start = e.start as usize;
-                    let name = || &names[start..start + e.len()];
-                    let text = || &block.names[start..start + e.len()];
-                    terms.iter().all(|term| {
-                        let found = match &term.field {
-                            // Read later, once everything else agrees.
-                            Field::Content(..) => return true,
-                            Field::Name(f) => f.find(name()).is_some(),
-                            Field::Size(op, n) => {
-                                e.kind() != Kind::Folder && e.size().cmp(n) == *op
-                            }
-                            Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
-                            Field::Extension(list) => {
-                                e.kind() != Kind::Folder && extended(name(), list)
-                            }
-                            // A pattern sees accents, which the folded
-                            // name has shed where its own spelling is kept.
-                            Field::Regex(r) if e.case() == crate::index::ORIGINAL => r.is_match(
-                                &crate::index::canonical(&crate::index::spelled(&block.names, e)),
-                            ),
-                            Field::Regex(r) => r.is_match(text()),
-                            Field::Nothing => false,
-                            Field::Path(_) => unreachable!(),
-                        };
-                        found != term.negate
-                    })
+                let test = |ei: usize, e: &Entry| -> bool {
+                    kinds[e.kind() as usize]
+                        && terms.iter().all(|term| {
+                            let found = match &term.field {
+                                // Read later, once everything else agrees.
+                                Field::Content(..) => return true,
+                                Field::Any(ways) => {
+                                    let under = match &*has {
+                                        [] => 0,
+                                        has => has[block.holder(ei)],
+                                    };
+                                    ways.iter()
+                                        .any(|w| all_agree(w, block, e, under, &mut |_| None))
+                                }
+                                field => agrees(field, block, e),
+                            };
+                            found != term.negate
+                        })
                 };
-                let mut fitted = Fitted::new(&fits, block, si as u32);
+                let mut fitted = Fitted::new(&fits, block, si as u32, &has);
                 let mut looked = 0;
                 for span in &spans {
                     if let Some(f) = &required {
@@ -1404,7 +1522,7 @@ impl Query {
                             // A hit spanning names, or in a display-only spelling,
                             // cannot qualify. Restart at the next folded name.
                             if pos + len <= start + e.len() {
-                                if test(e) {
+                                if test(ei, e) {
                                     total += 1;
                                     if most > 0 {
                                         fitted.offer(&mut page, ei, Some(pos - start));
@@ -1454,13 +1572,35 @@ impl Query {
                                 wanted = bar.load(Relaxed);
                             }
                         }
+                    } else if !either.is_empty() {
+                        // The entries with any of the texts, each once.
+                        found.clear();
+                        for f in &either {
+                            holding(block, span.clone(), f, |ei| found.push(ei as u32));
+                            if cancel() {
+                                return None;
+                            }
+                        }
+                        found.sort_unstable();
+                        found.dedup();
+                        for (n, &ei) in found.iter().enumerate() {
+                            if n % 4096 == 0 && cancel() {
+                                return None;
+                            }
+                            if test(ei as usize, &block.entries[ei as usize]) {
+                                total += 1;
+                                if most > 0 {
+                                    fitted.offer(&mut page, ei as usize, None);
+                                }
+                            }
+                        }
                     } else {
                         for ei in span.clone() {
                             let e = &block.entries[ei];
                             if ei % 4096 == 0 && cancel() {
                                 return None;
                             }
-                            if test(e) {
+                            if test(ei, e) {
                                 total += 1;
                                 if most > 0 {
                                     fitted.offer(&mut page, ei, None);
@@ -1509,6 +1649,7 @@ impl Query {
             let read = Reading {
                 snapshot: &snapshot,
                 terms: &terms,
+                texts: &texts,
                 limit,
                 page: self.limit,
                 threads,
@@ -1539,6 +1680,7 @@ impl Query {
             suggestion: None,
             partial: false,
             loose: false,
+            problem: None,
             snapshot,
             total,
             hits,
@@ -1555,6 +1697,8 @@ impl Query {
 struct Reading<'a> {
     snapshot: &'a Arc<Snapshot>,
     terms: &'a [Term],
+    // What alternatives ask of a folder's path.
+    texts: &'a [&'a Finder<'static>],
     // How many of the best to keep, and how many of them a page shows.
     limit: usize,
     page: usize,
@@ -1643,13 +1787,22 @@ impl Reading<'_> {
                     folder = Some((hit.dir, d.index, d.path()));
                 }
                 let path = folder.as_ref().map(|f| f.2.join(&*d.name(e)));
+                let mut holds = |needle: &Needle| {
+                    e.kind() != Kind::Folder
+                        && path
+                            .as_ref()
+                            .is_some_and(|p| reader.holds(p, needle, &cancel))
+                };
                 let fits = self.terms.iter().all(|t| match &t.field {
-                    Field::Content(needle) => {
-                        let held = e.kind() != Kind::Folder
-                            && path
-                                .as_ref()
-                                .is_some_and(|p| reader.holds(p, needle, &cancel));
-                        held != t.negate
+                    Field::Content(needle) => holds(needle) != t.negate,
+                    Field::Any(ways) => {
+                        let path = match self.texts {
+                            [] => vec![],
+                            _ => d.path().into_os_string().into_encoded_bytes(),
+                        };
+                        let under = under(self.texts, &path);
+                        ways.iter()
+                            .any(|way| all_agree(way, d.block, e, under, &mut |n| Some(holds(n))))
                     }
                     _ => true,
                 });

@@ -68,6 +68,13 @@ fn another_program_searches_the_live_index_with_its_secret_only() {
             .ends_with("reports/2026/invoice-march.pdf")
     );
     assert!(!within.hits[0].folder);
+    // A filter that makes no sense is answered with why.
+    let wrong = ask(&Request {
+        text: "invoice size:big".into(),
+        ..request.clone()
+    });
+    assert_eq!((wrong.total, wrong.hits.len()), (0, 0));
+    assert!(wrong.error.is_some_and(|e| e.contains("size:")));
     // The endpoint file is for this user alone.
     #[cfg(unix)]
     {

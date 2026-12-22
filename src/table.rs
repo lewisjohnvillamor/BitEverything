@@ -82,7 +82,13 @@ impl App {
         }
         let area = rect(side + 5., top, w - side - 5., h - top - 42.);
         if self.results.hits.is_empty() {
-            let (title, sub) = if self.loading || self.results.snapshot.scanning {
+            let problem = self.results.problem.is_some();
+            let (title, sub) = if problem {
+                (
+                    "Check your search",
+                    "The line under the search box says what to change.",
+                )
+            } else if self.loading || self.results.snapshot.scanning {
                 (
                     "Indexing folders…",
                     "Results appear as folders are scanned.",
@@ -111,7 +117,7 @@ impl App {
                 FontId::proportional(14.),
                 muted(),
             );
-            if !self.loading && !self.results.snapshot.scanning {
+            if problem || !self.loading && !self.results.snapshot.scanning {
                 if let Some(word) = &self.results.suggestion {
                     if ui
                         .put(
@@ -125,20 +131,24 @@ impl App {
                     }
                     return;
                 }
-                let settings = self.results.snapshot.count == 0;
+                let settings = !problem && self.results.snapshot.count == 0;
                 let place = Rect::from_center_size(center + vec2(0., 74.), vec2(135., 32.));
                 let mut button = ui.new_child(
                     UiBuilder::new()
                         .max_rect(place)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                let text = if settings {
+                let text = if problem {
+                    "Search tips"
+                } else if settings {
                     "Open settings"
                 } else {
                     "Clear filters"
                 };
                 if action_sized(&mut button, text, true, 135.).clicked() {
-                    if settings {
+                    if problem {
+                        self.dialog = Some(Dialog::Help)
+                    } else if settings {
                         self.settings(ui.ctx())
                     } else {
                         self.query = Query::default();

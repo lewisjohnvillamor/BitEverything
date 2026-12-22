@@ -61,6 +61,7 @@ impl App {
         self.error.clear();
         self.input.clear();
         self.excluding.clear();
+        self.naming.clear();
         self.dialog = Some(Dialog::Settings);
     }
 
@@ -201,12 +202,17 @@ impl App {
         for (query, desc) in [
             ("annual report", "Both words in a name"),
             ("\"annual report\"", "An exact phrase"),
-            ("report -draft", "Exclude a word"),
+            ("report !draft", "Leave out a word, also -draft"),
+            ("jpg|png", "Either word"),
+            ("<annual report>|budget", "Group words, also with ( )"),
+            ("inv*2026.pdf", "A whole name: * is any text, ? one letter"),
             ("ext:pdf,docx", "Match file types"),
+            ("file:  folder:", "Only files or only folders"),
             ("path:Downloads", "Match a parent path"),
-            ("*.png size:>1mb", "Images larger than 1 MiB"),
+            ("size:>1mb", "Larger than 1 MiB, also size:1mb..5mb"),
             ("date:7d", "Modified in the last 7 days"),
-            ("date:today", "Modified today"),
+            ("date:lastweek", "Also today, yesterday, thismonth"),
+            ("date:2026-01", "A year, month or day, also with .. or >="),
             ("regex:^img_\\d+\\.jpg$", "A pattern in the name"),
             ("content:budget ext:txt", "Text inside files (slower)"),
         ] {
@@ -218,6 +224,7 @@ impl App {
                 ui.label(desc);
             });
         }
+        ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
         for (key, desc) in [
@@ -401,6 +408,7 @@ impl App {
                 #[cfg(target_os = "linux")]
                 self.picked();
                 self.folder_lists(ui);
+                self.excluded_names(ui);
                 group_heading(ui, "About", "", false);
                 group(ui, |ui| {
                     setting(
@@ -432,7 +440,8 @@ impl App {
                     save |= action_sized(ui, "Save", true, 96.).clicked();
                     close |= action_sized(ui, "Cancel", false, 96.).clicked();
                 }
-                if save {
+                // A name typed and not yet added is meant as well.
+                if save && self.name_typed() {
                     match self.save_options(ctx) {
                         Ok(()) => close = true,
                         Err(e) => self.error = e,
@@ -507,10 +516,13 @@ impl App {
                     false,
                 );
             }
-            let list = if exclude {
-                &self.draft.excluded
+            // The names to leave out have a list of their own.
+            let (list, folders): (&Vec<PathBuf>, fn(&PathBuf) -> bool) = if exclude {
+                (&self.draft.excluded, |p| {
+                    !biteverything::rules::is_pattern(p)
+                })
             } else {
-                &self.draft.roots
+                (&self.draft.roots, |_| true)
             };
             let mut remove = None;
             let mut drive = None;
@@ -521,7 +533,7 @@ impl App {
             let open = |d: &&PathBuf| !list.iter().any(|root| d.starts_with(root));
             let free: Vec<&PathBuf> = drives.iter().filter(open).collect();
             group(ui, |ui| {
-                for (i, path) in list.iter().enumerate() {
+                for (i, path) in list.iter().enumerate().filter(|(_, p)| folders(p)) {
                     let name = path.display().to_string();
                     let (r, _) = ui
                         .allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
@@ -562,7 +574,7 @@ impl App {
                     }
                     divider(ui);
                 }
-                if list.is_empty() {
+                if !list.iter().any(folders) {
                     let none = if exclude {
                         "Nothing is excluded."
                     } else {

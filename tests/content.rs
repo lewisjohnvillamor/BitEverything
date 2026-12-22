@@ -79,6 +79,19 @@ fn text_inside_files_is_found_in_any_case_and_encoding() {
         ["Sub", "missing.txt", "other.txt"]
     );
     assert!(found(&data, "content:absent").is_empty());
+    // As one of several alternatives, by itself and with more.
+    assert_eq!(
+        found(
+            &data,
+            "content:quarterly|other|<path:content wide content:2027>"
+        ),
+        ["Notes.txt", "other.txt", "wide.txt"]
+    );
+    assert_eq!(
+        found(&data, "ext:txt !<content:budget|missing>"),
+        ["other.txt"]
+    );
+    assert_eq!(found(&data, "<path:nowhere content:budget>|sub"), ["Sub"]);
     let _ = fs::remove_dir_all(PathBuf::from(&root));
 }
 

@@ -6,6 +6,8 @@
 //! running, searches the index it saved; with none saved, builds one first.
 use biteverything::{
     index::{self, Settings, Snapshot},
+    rules,
+    search::Query,
     share::{self, Reply, Request},
     store,
 };
@@ -27,8 +29,10 @@ bite: find files by name, instantly
 Usage: bite [options] <words>...
 
 Every word must appear in the name, in any case. Filters work as in the
-app: ext:pdf  size:>10mb  date:7d  path:projects  regex:^img_\\d+  content:text
-(reads inside files, slower)  -word to leave out.
+app: ext:pdf  size:1mb..5mb  date:2026-01  path:projects  file:  folder:
+regex:^img_\\d+  content:text (reads inside files, slower)  -word or !word to
+leave out. a|b finds either, <a b>|c groups, and inv* is a whole name. Put a
+query with | < > ( ) * ? or ! in single quotes, so the shell leaves it alone.
 
 Options:
   -n, --limit N     show at most N results (default 50, 0 to count only)
@@ -38,7 +42,8 @@ Options:
       --json        one JSON object with every field
   -h, --help        show this help
 
-Exit status is 0 when something matched and 1 when nothing did.";
+Exit status is 0 when something matched, 1 when nothing did and 2 when the
+search could not be understood.";
 
 struct Options {
     request: Request,
@@ -129,10 +134,16 @@ fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let when = time(&file).max(time(&store::log_path(&file)))?;
     let saved = store::load(&file, settings.hidden)?;
+    // Patterns set since it was saved, as by a hand in the settings file.
+    let kept = |p: &str| saved.excluded.iter().any(|e| e.as_os_str() == p);
     let runs = saved
         .runs()
         .iter()
         .map(|r| r.filter(|p| settings.allows(p)))
+        .map(|r| match settings.patterns().all(kept) {
+            true => r,
+            false => rules::fit(&r, settings, false),
+        })
         .collect();
     Some((Arc::new(Snapshot::of_runs(runs)), when))
 }
@@ -229,6 +240,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Said at once, rather than after an index has been built for it.
+    let query = Query {
+        text: o.request.text.clone(),
+        ..Query::default()
+    };
+    if let Some(problem) = query.problem() {
+        eprintln!("bite: {problem}");
+        return ExitCode::from(2);
+    }
     let reply = match share::ask(&o.request) {
         Some(reply) => {
             if reply.scanning {

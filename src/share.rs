@@ -309,6 +309,10 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         kind,
         ..Query::default()
     };
+    if let Some(problem) = query.problem() {
+        reply.error = Some(problem);
+        return reply;
+    }
     if query.reads_contents() && !request.contents {
         reply.error = Some("searching inside files was not allowed".into());
         return reply;

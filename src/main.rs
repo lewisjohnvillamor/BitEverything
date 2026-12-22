@@ -2,6 +2,7 @@
 
 mod design;
 mod dialogs;
+mod excludes;
 #[cfg(unix)]
 mod instance;
 mod platform;
@@ -114,8 +115,9 @@ struct App {
     config: Settings,
     draft: Settings,
     input: String,
-    // A folder typed in to be excluded.
+    // A folder typed in to be excluded, and a name.
     excluding: String,
+    naming: String,
     dialog: Option<Dialog>,
     error: String,
     // Filled in from another thread each time Settings opens.
@@ -302,6 +304,7 @@ impl App {
             dialog: None,
             input: String::new(),
             excluding: String::new(),
+            naming: String::new(),
             error: String::new(),
             drives: Arc::default(),
             brand,
@@ -642,11 +645,18 @@ impl App {
 
     fn table_top(&self) -> f32 {
         if self.prefs.sidebar_expanded {
-            156.
-        } else if self.query.kind.is_some() || self.query.scope.is_some() {
-            130.
+            return 156.;
+        }
+        let chips = self.query.kind.is_some() || self.query.scope.is_some();
+        (if chips { 130. } else { 96. }) + self.note_height()
+    }
+
+    // The room a message takes under the search box, where there is none.
+    fn note_height(&self) -> f32 {
+        if self.results.problem.is_some() && !self.prefs.sidebar_expanded {
+            22.
         } else {
-            96.
+            0.
         }
     }
 
@@ -755,6 +765,9 @@ impl App {
         {
             self.dialog = Some(Dialog::Help)
         }
+        if let Some(problem) = &self.results.problem {
+            note(ui, rect(x + 2., 63., w - x - 26., 20.), problem);
+        }
         let mut start = x;
         if !compact {
             let title = if self.results.loose && !self.query.text.is_empty() {
@@ -776,7 +789,7 @@ impl App {
             p.galley(badge.center() - galley.size() / 2., galley, muted());
             start = badge.right() + 12.;
         }
-        let cy = if compact { 82. } else { 98. };
+        let cy = if compact { 82. } else { 98. } + self.note_height();
         if self.query.kind.is_some() && (compact || !self.query.text.is_empty()) {
             let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
             if chip(ui, &mut start, name, w - 154., cy) {
@@ -1039,6 +1052,21 @@ fn hide(ctx: &Context) {
     }
 }
 
+// Why nothing was searched for, on one line, whole when pointed at.
+fn note(ui: &Ui, r: Rect, text: &str) {
+    clipped(
+        ui.painter(),
+        r.left_center(),
+        r.width(),
+        text,
+        FontId::proportional(13.),
+        warning(),
+    );
+    let resp = ui.interact(r, Id::new("search-problem"), Sense::hover());
+    accessible(ui, &resp, text, None);
+    resp.on_hover_text(text);
+}
+
 fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
     let width = (max - *x).min(114.);
     if width < 48. {
@@ -1182,7 +1210,10 @@ impl eframe::App for App {
                     } else {
                         "results"
                     };
-                    let mut label = format!("{} {kind}", self.results.total);
+                    let mut label = match &self.results.problem {
+                        Some(problem) => problem.clone(),
+                        None => format!("{} {kind}", self.results.total),
+                    };
                     if self.selected < self.results.hits.len() {
                         let (d, e) = self.results.row(self.selected);
                         label.push_str(&format!(", selected {}", d.name(e)));
