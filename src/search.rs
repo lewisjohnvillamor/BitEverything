@@ -1,5 +1,5 @@
 use crate::{
-    content::{Needle, Reader},
+    content::{Needle, Reader, media},
     folders::{Block, Folder, Needs, Paths, Vendors, order},
     index::{Entry, Kind, Snapshot},
     sizes::{Listed, Totals},
@@ -9,13 +9,13 @@ use memchr::memmem::Finder;
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -828,6 +828,9 @@ pub struct Results {
     // The blocks holding at least one match, in index order, and how many
     // each holds.
     folders: Vec<(u32, u32)>,
+    // After reading inside files: when that began, and the files of which it
+    // is not known what they hold.
+    read: Option<(SystemTime, Vec<Hit>)>,
 }
 
 const SPARE: usize = 256;
@@ -844,6 +847,7 @@ impl Results {
             folders: self.folders.clone(),
             problem: self.problem.clone(),
             totals: self.totals.clone(),
+            read: self.read.clone(),
             ..Results::default()
         }
     }
@@ -911,7 +915,11 @@ impl Query {
         let (Ok(was), Ok(now)) = (earlier.terms(), self.terms()) else {
             return false;
         };
-        !was.is_empty() && was.iter().all(|w| syntax::implies(&now, w))
+        // Naming one of these has more of such files read.
+        let media = |q: &Query| q.reads_contents().then(|| q.names_media());
+        !was.is_empty()
+            && was.iter().all(|w| syntax::implies(&now, w))
+            && media(earlier).is_none_or(|m| Some(m) == media(self))
     }
 
     /// What is wrong with the query, when some filter in it cannot be
@@ -1094,7 +1102,7 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
-        self.search_within(snapshot, None, cancel, None)
+        self.search_within(snapshot, None, cancel, None, None)
     }
 
     /// Search again where an earlier search over the same snapshot found
@@ -1113,7 +1121,8 @@ impl Query {
         // than the few folders it leaves out.
         let within = (earlier.folders.len() * 2 < earlier.snapshot.shelves.len())
             .then(|| earlier.folders.iter().map(|f| f.0).collect::<Vec<_>>());
-        self.search_within(earlier.snapshot.clone(), within.as_deref(), cancel, show)
+        let within = within.as_deref();
+        self.search_within(earlier.snapshot.clone(), within, cancel, show, None)
     }
 
     /// Search `snapshot` after `was` gave `earlier`, over the same snapshot
@@ -1151,12 +1160,18 @@ impl Query {
         show: Show<'_>,
     ) -> Option<Results> {
         let Some((was, earlier)) = before else {
-            return self.search_within(snapshot, None, cancel, show);
+            return self.search_within(snapshot, None, cancel, show, None);
         };
+        if was.reads_contents() {
+            // The index does not tell of every change to a file. Those that
+            // did not change need not be read again.
+            let known = Known::of(self, was, earlier);
+            return self.search_within(snapshot, None, cancel, show, known);
+        }
         let same = self == was && self.settles();
         // A query that cannot be understood says so again.
         if !same && !self.narrows(was) || earlier.problem.is_some() {
-            return self.search_within(snapshot, None, cancel, show);
+            return self.search_within(snapshot, None, cancel, show, None);
         }
         if Arc::ptr_eq(&snapshot, &earlier.snapshot) {
             return self.refine_live(earlier, cancel, show);
@@ -1168,7 +1183,7 @@ impl Query {
             && snapshot.sizes.at(&snapshot).as_ref().map(Arc::as_ptr)
                 != earlier.totals.as_ref().map(Arc::as_ptr)
         {
-            return self.search_within(snapshot, None, cancel, show);
+            return self.search_within(snapshot, None, cancel, show, None);
         }
         let old = &*earlier.snapshot;
         let places: HashMap<*const Block, usize> = old
@@ -1214,9 +1229,9 @@ impl Query {
             }
         }
         if search.len() * 2 >= snapshot.shelves.len() && snapshot.shelves.len() > 8 {
-            return self.search_within(snapshot, None, cancel, show);
+            return self.search_within(snapshot, None, cancel, show, None);
         }
-        let fresh = self.search_within(snapshot.clone(), Some(&search), &cancel, show)?;
+        let fresh = self.search_within(snapshot.clone(), Some(&search), &cancel, show, None)?;
         if !same {
             return Some(Results {
                 elapsed: start.elapsed(),
@@ -1250,7 +1265,7 @@ impl Query {
             hits.truncate(sure);
             if hits.len() < self.limit.min(total) {
                 // Only names are settled, so there is nothing to show yet.
-                return self.search_within(snapshot, None, cancel, None);
+                return self.search_within(snapshot, None, cancel, None, None);
             }
         }
         folders.extend(fresh.folders);
@@ -1268,6 +1283,7 @@ impl Query {
             spare,
             elapsed: start.elapsed(),
             folders,
+            read: None,
         })
     }
 
@@ -1295,6 +1311,7 @@ impl Query {
         within: Option<&[u32]>,
         cancel: impl Fn() -> bool + Sync,
         show: Show<'_>,
+        known: Option<Known>,
     ) -> Option<Results> {
         let start = Instant::now();
         let terms = match self.terms() {
@@ -1770,8 +1787,11 @@ impl Query {
         let mut total = 0;
         let mut hits = Vec::new();
         let mut folders = vec![];
+        let mut read = None;
         if reads {
-            let read = Reading {
+            let named = self.names_media();
+            let began = SystemTime::now();
+            let reading = Reading {
                 snapshot: &snapshot,
                 terms: &terms,
                 texts: &texts,
@@ -1780,8 +1800,12 @@ impl Query {
                 threads,
                 start,
                 order: &order,
+                named: named.as_deref(),
+                known,
+                unsure: Mutex::default(),
             };
-            (total, hits, folders) = read.run(&shares, &scan, &cancel, show)?;
+            (total, hits, folders) = reading.run(&shares, &scan, &cancel, show)?;
+            read = Some((began, reading.unsure.into_inner().unwrap()));
         } else {
             for part in crate::system::spread(&shares, threads, |share| scan(share.clone())) {
                 let (n, found, held) = part?;
@@ -1813,7 +1837,66 @@ impl Query {
             spare,
             elapsed: start.elapsed(),
             folders,
+            read,
         })
+    }
+
+    // The extensions of pictures, video and sound this search names in any
+    // way. None where it is about nothing but such files.
+    fn names_media(&self) -> Option<Vec<String>> {
+        if matches!(self.kind, Some(Kind::Image | Kind::Video | Kind::Audio)) {
+            return None;
+        }
+        let text = self.text.to_ascii_lowercase();
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+        let named = words.filter(|w| media(w));
+        Some(named.map(String::from).collect())
+    }
+}
+
+// What a finished search inside files says of files now: one that has not
+// changed since still holds what it held.
+struct Known {
+    // Where the blocks it looked at were, by their addresses.
+    blocks: HashMap<usize, u32>,
+    found: HashSet<(u32, u32)>,
+    unsure: HashSet<(u32, u32)>,
+    since: SystemTime,
+    // The very same search, so a file found then is found now.
+    same: bool,
+}
+
+impl Known {
+    fn of(now: &Query, was: &Query, earlier: &Results) -> Option<Self> {
+        let (since, unsure) = earlier.read.as_ref()?;
+        // Counting back from now, another day may have begun.
+        let same = now == was && !now.asks(|f| matches!(f, Field::Date(..)));
+        let whole = earlier.total == earlier.hits.len() + earlier.spare.len();
+        // Where the clock was set back, no time tells what came later.
+        if !whole || !same && !now.narrows(was) || *since > SystemTime::now() {
+            return None;
+        }
+        let shelves = earlier.snapshot.shelves.iter().enumerate();
+        let all = |hits: &mut dyn Iterator<Item = &Hit>| hits.map(|h| (h.dir, h.entry)).collect();
+        Some(Self {
+            blocks: shelves
+                .map(|(i, s)| (Arc::as_ptr(&s.block).addr(), i as u32))
+                .collect(),
+            found: all(&mut earlier.hits.iter().chain(&earlier.spare)),
+            unsure: all(&mut unsure.iter()),
+            since: *since,
+            same,
+        })
+    }
+
+    // Whether the file is among those to find, unless it has to be read.
+    fn tells(&self, block: &Block, entry: u32, path: &Path) -> Option<bool> {
+        let at = (*self.blocks.get(&std::ptr::from_ref(block).addr())?, entry);
+        let found = self.found.contains(&at);
+        if found && !self.same || self.unsure.contains(&at) {
+            return None;
+        }
+        crate::system::unchanged(path, self.since).then_some(found)
     }
 }
 
@@ -1831,6 +1914,10 @@ struct Reading<'a> {
     threads: usize,
     start: Instant,
     order: &'a Order<'a>,
+    named: Option<&'a [String]>,
+    known: Option<Known>,
+    // Files that could not be read.
+    unsure: Mutex<Vec<Hit>>,
 }
 
 // Files gathered before they are read: enough to keep every thread busy,
@@ -1855,8 +1942,8 @@ impl Reading<'_> {
             if waiting.len() < WINDOW && (n + 1) * self.threads < shares.len() {
                 continue;
             }
-            self.line_up(&mut waiting);
-            let found = self.read(&waiting, cancel, (total, &hits), &mut show)?;
+            let quick = self.line_up(&mut waiting);
+            let found = self.read(waiting.split_at(quick), cancel, (total, &hits), &mut show)?;
             waiting.clear();
             total += found.len();
             for hit in &found {
@@ -1868,9 +1955,35 @@ impl Reading<'_> {
         Some((total, hits, held.into_iter().collect()))
     }
 
+    // Files only to be read, and after them the documents, which take work as
+    // well. Returns how many are of the first.
+    fn line_up(&self, files: &mut [Hit]) -> usize {
+        let document = |hit: &Hit| {
+            let block = &self.snapshot.shelves[hit.dir as usize].block;
+            let e = &block.entries[hit.entry as usize];
+            let name = &block.names[e.start as usize..][..e.len()];
+            name.rsplit_once('.')
+                .is_some_and(|n| crate::documents::known(n.1))
+        };
+        let some: Vec<_> = files.chunks(files.len() / self.threads + 1).collect();
+        let work = |some: &&[Hit]| some.iter().map(document).collect::<Vec<_>>();
+        let which = crate::system::spread(&some, self.threads, work).concat();
+        let mut quick = 0;
+        for (i, document) in which.into_iter().enumerate() {
+            if !document {
+                files.swap(quick, i);
+                quick += 1;
+            }
+        }
+        let (files, documents) = files.split_at_mut(quick);
+        self.sort(files);
+        self.sort(documents);
+        quick
+    }
+
     // The files the page would show first, then the rest as they lie in the
     // index, which reads each folder's files together.
-    fn line_up(&self, files: &mut [Hit]) {
+    fn sort(&self, files: &mut [Hit]) {
         const FIRST: usize = 256;
         if files.len() > FIRST {
             files.select_nth_unstable_by(FIRST, |a, b| self.order.compare(a, b));
@@ -1880,29 +1993,37 @@ impl Reading<'_> {
         files[..first].sort_unstable_by(|a, b| self.order.compare(a, b));
     }
 
-    // Those of `files` that hold what is looked for. `before` is the count
-    // and the best hits of the files read earlier.
+    // Those of the files and `documents` that hold what is looked for.
+    // `before` is the count and the best hits of the files read earlier.
     fn read(
         &self,
-        files: &[Hit],
+        (files, documents): (&[Hit], &[Hit]),
         cancel: &(dyn Fn() -> bool + Sync),
         before: (usize, &[Hit]),
         show: &mut Show<'_>,
     ) -> Option<Vec<Hit>> {
-        let next = AtomicUsize::new(0);
+        let next = [AtomicUsize::new(0), AtomicUsize::new(0)];
         let found = Mutex::new((vec![], 0));
         let done = Condvar::new();
         // Reading mostly waits for the disk, which answers many requests in
         // about the time of one. Where the files are in memory, more threads
         // than cores cost nothing that can be measured.
         const READERS: usize = 16;
-        let threads = self.threads.max(READERS).min(files.len());
-        let work = || {
-            let mut reader = Reader::default();
+        // Documents keep a core busy each, and take memory. So only as many
+        // threads as there are cores turn to them, and do so first, so that
+        // neither they nor plain files keep the others waiting.
+        let busy = self.threads.min(documents.len());
+        let threads = busy + self.threads.max(READERS).min(files.len());
+        let threads = threads.min(self.threads.max(READERS));
+        let work = |thread: usize| {
+            crate::system::give_way();
+            let mut reader = Reader::new(self.named);
             // The folder of the last file, which most often has the next.
             let mut folder: Option<(u32, usize, PathBuf)> = None;
             while !cancel() {
-                let Some(hit) = files.get(next.fetch_add(1, Relaxed)) else {
+                let first = || documents.get(next[0].fetch_add(1, Relaxed));
+                let hit = (thread < busy).then(first).flatten();
+                let Some(hit) = hit.or_else(|| files.get(next[1].fetch_add(1, Relaxed))) else {
                     break;
                 };
                 let (d, e) = self.snapshot.resolve(*hit);
@@ -1919,7 +2040,13 @@ impl Reading<'_> {
                             .as_ref()
                             .is_some_and(|p| reader.holds(p, needle, &cancel))
                 };
-                let fits = self.terms.iter().all(|t| match &t.field {
+                let told = match (&self.known, &path) {
+                    (Some(known), Some(path)) if e.kind() != Kind::Folder => {
+                        known.tells(d.block, hit.entry, path)
+                    }
+                    _ => None,
+                };
+                let mut agrees = |t: &Term| match &t.field {
                     Field::Content(needle) => holds(needle) != t.negate,
                     Field::Any(ways) => {
                         let above = match self.texts {
@@ -1933,10 +2060,14 @@ impl Reading<'_> {
                         })
                     }
                     _ => true,
-                });
+                };
+                let fits = told.unwrap_or_else(|| self.terms.iter().all(&mut agrees));
                 // A file given up on half way was not found to lack it.
                 if fits && !cancel() {
                     found.lock().unwrap().0.push(*hit);
+                }
+                if std::mem::take(&mut reader.unsure) {
+                    self.unsure.lock().unwrap().push(*hit);
                 }
             }
             let mut held = found.lock().unwrap();
@@ -1945,8 +2076,9 @@ impl Reading<'_> {
                 done.notify_one();
             }
         };
+        let work = &work;
         std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            let workers: Vec<_> = (0..threads).map(|i| scope.spawn(move || work(i))).collect();
             let Some(show) = show else { return };
             // Soon at first, for a match found right away, then seldom
             // enough that the page can be read while it fills.

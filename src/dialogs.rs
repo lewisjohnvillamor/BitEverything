@@ -269,7 +269,8 @@ impl App {
             ("date:lastweek", "Also today, yesterday, thismonth"),
             ("date:2026-01", "A year, month or day, also with .. or >="),
             ("regex:^img_\\d+\\.jpg$", "A pattern in the name"),
-            ("content:budget ext:txt", "Text inside files (slower)"),
+            ("content:budget", "Text inside files (slower)"),
+            ("content:budget ext:pdf", "The same in one type of file"),
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized(
@@ -281,6 +282,10 @@ impl App {
         }
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
         ui.label("With folder:, a size is that of all a folder holds.");
+        ui.label(
+            "content: reads text, PDF, Office and mail files under 64 MiB. Scanned pages have no \
+             text to find.",
+        );
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
         for (key, desc) in [

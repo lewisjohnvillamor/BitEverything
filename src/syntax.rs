@@ -191,6 +191,7 @@ fn pair(now: &Term, was: &Term) -> bool {
         (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
         (Field::Size(a, b, of), Field::Size(x, y, now)) => of == now && a <= x && y <= b,
         (Field::Folder, Field::Folder) => true,
+        (Field::Content(a), Field::Content(b)) => b.narrows(a),
         _ => false,
     }
 }

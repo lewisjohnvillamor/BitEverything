@@ -1,7 +1,7 @@
 //! Searching inside files.
 use biteverything::share;
 use biteverything::{
-    index::{Directory, Snapshot},
+    index::{Directory, Kind, Snapshot},
     search::Query,
 };
 use std::{fs, path::PathBuf, sync::Arc};
@@ -692,5 +692,118 @@ fn text_inside_a_pdf_is_found_as_it_reads() {
     for text in ["\"left right\"", "leftright", "endobj", "\"examined left\""] {
         assert!(found(&d, &format!("content:{text}")).is_empty(), "{text}");
     }
+    let _ = fs::remove_dir_all(&r);
+}
+
+// The start of a picture has its caption. The rest of it is read only when
+// the search names such files, however it does.
+#[test]
+fn of_pictures_and_sound_only_the_start_is_read_unless_named() {
+    let r = root("media");
+    let mut data = b"\xff\xd8 Caption: harbour caf\xc3\xa9 ".to_vec();
+    data.resize(300 << 10, 0x9d);
+    data.extend(b"deep words \xc3\xa9t\xc3\xa9");
+    let names = ["a.JPG", "b.mp3", "c.dat"];
+    for name in names {
+        fs::write(r.join(name), &data).unwrap();
+    }
+    let d = snap(&r, &names);
+    assert_eq!(found(&d, "content:harbour"), names);
+    assert_eq!(found(&d, "content:\"harbour CAF\u{c9}\""), names);
+    for text in ["content:\"deep words\"", "content:\"words \u{e9}t\u{e9}\""] {
+        assert_eq!(found(&d, text), ["c.dat"]);
+        assert_eq!(
+            found(&d, &format!("{text} ext:jpg,dat")),
+            ["a.JPG", "c.dat"]
+        );
+        assert_eq!(found(&d, &format!("*.jpg {text}")), ["a.JPG"]);
+        let sound = Query {
+            text: text.into(),
+            kind: Some(Kind::Audio),
+            ..Default::default()
+        };
+        assert_eq!(sound.search(d.clone(), || false).unwrap().total, 1);
+    }
+    let _ = fs::remove_dir_all(&r);
+}
+
+// A search after another reads only files that may tell something new, and
+// says just what it would say on its own, whatever became of the files.
+#[test]
+fn files_that_did_not_change_are_not_read_again() {
+    let r = root("again");
+    let mut dir = Directory::new(Arc::from(r.as_path()));
+    let text = |i: usize| match i % 7 {
+        0 => "budget",
+        1 => "budgets of <b>2027</b>",
+        2 => "a bud<b>get</b> of\n2027",
+        3 => "caf\u{e9} budget 2027",
+        4 => "{\\rtf1 budgets\\par}",
+        _ => "nothing",
+    };
+    for i in 0..210 {
+        let ending = ["txt", "html", "rtf", "jpg"][i % 4];
+        let name = format!("f{i:03}.{ending}");
+        fs::write(r.join(&name), text(i)).unwrap();
+        dir.push(&name, false, 1, i as i64);
+    }
+    // Read whole by a search that names its kind, and only then found.
+    let deep = [vec![0x9d; 300 << 10], b"budget".to_vec()].concat();
+    fs::write(r.join("deep.jpg"), deep).unwrap();
+    dir.push("deep.jpg", false, 1, 1);
+    let d = Arc::new(Snapshot::from_dirs(vec![dir]));
+    // A time this close to the search would have them all read again.
+    std::thread::sleep(std::time::Duration::from_millis(4100));
+    let texts = [
+        "content:bud",
+        "content:budget",
+        "content:budgets",
+        "content:budget f0",
+        "content:budget jpg",
+        "content:\"budget of\"",
+        "content:\"budget of 2027\"",
+        "content:caf\u{e9}",
+        "-content:budgets",
+        "-content:budget",
+        "content:2027|f10",
+    ];
+    let q = |text: &str| Query {
+        text: text.into(),
+        limit: 1000,
+        ..Default::default()
+    };
+    let paths = |r: &biteverything::search::Results| -> Vec<PathBuf> {
+        (0..r.hits.len()).map(|i| r.path(i)).collect()
+    };
+    let first: Vec<_> = texts
+        .iter()
+        .map(|t| q(t).search(d.clone(), || false).unwrap())
+        .collect();
+    let same = || {
+        for (now, alone) in texts.iter().map(|t| (t, q(t).search(d.clone(), || false))) {
+            for (was, before) in texts.iter().zip(&first) {
+                let after = q(now).follow(&q(was), before, d.clone(), || false);
+                let (after, alone) = (after.unwrap(), alone.as_ref().unwrap());
+                assert_eq!(paths(&after), paths(alone), "{now} after {was}");
+                assert_eq!(after.total, alone.total);
+            }
+        }
+    };
+    same();
+    // Files written anew, one with its old time given back, and one gone.
+    let old = fs::metadata(r.join("f005.html"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    fs::write(r.join("f005.html"), "budgets of 2027").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(r.join("f005.html"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fs::write(r.join("f000.txt"), "nothing").unwrap();
+    fs::remove_file(r.join("f007.jpg")).unwrap();
+    same();
     let _ = fs::remove_dir_all(&r);
 }

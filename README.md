@@ -39,7 +39,7 @@ You can always [build from source](#build-from-source).
 - Filters `ext:` `size:` `date:` `path:` `file:` `folder:`, `a|b` for either, `!word` to leave out, `*` and `?` wildcards and `"exact phrase"`.
 - Leave names out of the index with patterns such as `node_modules` or `*.tmp`, and developer clutter with one switch.
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
-- Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
+- Text inside files with `content:`: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, saved mail and web pages, with accented letters in any case. Files are read only when a search asks for it, and no copy or index of what they hold is kept. [What it reads and what it does not](docs/desktop.md#searching-inside-files).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
@@ -102,7 +102,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | `folder:invoices` or `file:invoices` | Only folders, or only files |
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
-| `content:"quarterly budget" ext:txt` | Text files that contain the phrase (reads each candidate, so slower) |
+| `content:"quarterly budget" ext:pdf,docx` | PDF and Word files that contain the phrase (reads each candidate, so slower) |
 
 `|` joins the terms beside it before the space does: `a b|c` is a, with b or c. Group with `< >`, or with `( )` when there is a `|` inside.
 

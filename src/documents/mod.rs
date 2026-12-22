@@ -16,7 +16,6 @@ use std::{
     cell::Cell,
     fs::File,
     io::{ErrorKind, Read, Seek, SeekFrom},
-    path::Path,
 };
 
 /// Why reading ends before the end of a document.
@@ -46,22 +45,28 @@ pub enum Format {
     Html,
 }
 
-/// The format of the file at `path`, open as `file`. Its extension says
+/// Whether files with this extension, in lower case, are looked at as
+/// documents, which takes work and not only reading.
+#[rustfmt::skip]
+pub fn known(extension: &str) -> bool {
+    // Asked of every file, so not a list to go through.
+    matches!(
+        extension,
+        "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "xltx" | "xltm" | "pptx" | "pptm"
+            | "potx" | "potm" | "ppsx" | "ppsm" | "odt" | "ott" | "ods" | "ots" | "odp" | "otp"
+            | "odg" | "epub" | "pdf" | "rtf" | "doc" | "dot" | "xls" | "xlt" | "ppt" | "pps"
+            | "pot" | "msg" | "eml" | "emlx" | "mht" | "mhtml" | "pages" | "numbers" | "key"
+    )
+}
+
+/// The format of `file`. Its extension, in lower case, says
 /// whether to look, and its first bytes which it is: a .doc is often RTF.
 /// Anything else is read as plain bytes.
-pub fn format(path: &Path, mut file: &File) -> Option<Format> {
-    const KNOWN: &[&str] = &[
-        "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm", "pptx", "pptm", "potx",
-        "potm", "ppsx", "ppsm", "odt", "ott", "ods", "ots", "odp", "otp", "odg", "epub", "pdf",
-        "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot", "msg", "eml", "emlx", "mht",
-        "mhtml", "pages", "numbers", "key",
-    ];
-    let extension = path.extension()?.to_str()?;
-    let one_of = |all: &[&str]| all.iter().any(|k| extension.eq_ignore_ascii_case(k));
-    if one_of(&["html", "htm", "xhtml"]) {
+pub fn format(extension: &str, mut file: &File) -> Option<Format> {
+    if matches!(extension, "html" | "htm" | "xhtml") {
         return Some(Format::Html);
     }
-    if !one_of(KNOWN) {
+    if !known(extension) {
         return None;
     }
     let mut start = [0; 1024];
@@ -76,7 +81,7 @@ pub fn format(path: &Path, mut file: &File) -> Option<Format> {
         Some(Format::Rtf)
     } else if memchr::memmem::find(start, b"%PDF-").is_some() {
         Some(Format::Pdf)
-    } else if one_of(&["eml", "emlx", "mht", "mhtml"])
+    } else if matches!(extension, "eml" | "emlx" | "mht" | "mhtml")
         || memchr::memmem::find(start, b"\nMIME-Version: 1").is_some()
     {
         // What some programs save as .doc is a web page packed as mail, or

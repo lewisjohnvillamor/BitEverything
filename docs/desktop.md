@@ -28,6 +28,31 @@ Press Space after selecting with arrows or clicking a result. F3 works while typ
 
 On Linux under X11, closing the window hides it and the app keeps running while a global shortcut is registered, so the shortcut or a second launch brings it back. If the shortcut is empty or failed to register, closing quits. On Wayland the app cannot register a global shortcut, so closing quits there too. When Launch at sign-in is on, each launch brings an autostart entry from an older version up to date, so it starts in the background. Ctrl Q quits, and Settings can make closing quit instead. On macOS closing the window quits. The window's Wayland app ID is `biteverything`, matching `packaging/biteverything.desktop`.
 
+### Searching inside files
+
+`content:` reads files as they are when you search. There is no index of what they hold, nothing is written to disk, and the memory it takes is given back when the search ends. The words you add beside it, such as `ext:docx` or `path:Clients`, decide which files are read, so they make it quicker.
+
+It finds text in:
+
+- Plain text of any kind, such as notes, code, CSV and logs, in UTF-8 or UTF-16.
+- PDF.
+- Word, Excel and PowerPoint, both today's files and those from 97 to 2003, OpenDocument, RTF and EPUB. Headers, notes, comments and text boxes count too. Pages, Numbers and Keynote files are read where they hold text plainly.
+- Saved mail: `.eml`, `.emlx`, `.msg` and `.mht`. In `.eml`, text attachments and the names of all attachments count, but not what is inside an attached document.
+- Web pages, both as they are written and as they show.
+
+A phrase is found wherever it reads as one: over a line break in a PDF, or with some of its letters in bold. Text of two cells, paragraphs or slides is never joined. Any other file is searched as the bytes it is.
+
+It does not find:
+
+- Words in scanned pages or photos. They are pictures, with no text in them.
+- Anything in a document that needs a password to open.
+- Files over 64 MiB, links, and on a Mac files that are only in the cloud.
+- Text more than 256 KiB into a picture, video or sound. Captions and titles are near the start. To have such files read whole, name their type, as in `ext:jpg`, or choose Images, Videos or Audio at the side.
+- Text in a zip or other archive, apart from what lies in it as it is, such as the names of its files.
+- Words in a few files that keep them in a way of their own: some PDF fonts without a table of letters, `.xlsb` sheets, and some RTF files and mail in Chinese, Japanese or Korean.
+
+Matches show while the search goes on. A document costs more work than a plain file, so documents are read beside the others and hold none of them up. When a search is done and you add to it, or a file changes somewhere, files that did not change since are not read again.
+
 ### Acting on results
 
 Ctrl-click (Cmd on a Mac) adds a result to the selection or takes it out. Shift-click and Shift with the arrows select a range. Once a row is selected, Ctrl A selects every match, up to 100,000. A bar then shows how many are selected and their size, with all that is inside folders. A file inside a selected folder counts once. The selection holds paths: when files appear or vanish while you look, it stays on the same files.

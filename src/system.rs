@@ -2,7 +2,7 @@
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// How many threads to give work that divides. More stop paying off.
@@ -19,6 +19,24 @@ pub const NO_FOLLOW: i32 = if cfg!(target_os = "macos") {
 } else {
     0o400_000
 };
+
+/// Let the window and other programs go before this thread when they want a
+/// core it is on. On a Mac the window's thread goes first already.
+pub fn give_way() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: u32, who: u32, nice: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // Of the calling thread alone, on Linux.
+        unsafe { setpriority(0, 0, 10) };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::*;
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
+}
 
 /// Map over a slice on several threads, keeping its order.
 pub fn spread<T: Sync, R: Send>(
@@ -50,6 +68,28 @@ pub fn spread<T: Sync, R: Send>(
     });
     all.sort_unstable_by_key(|r| r.0);
     all.into_iter().map(|r| r.1).collect()
+}
+
+/// Whether the file at `path` was last written, or put there, before `since`,
+/// by the times the system keeps. Allows for the coarse ones of some disks.
+pub fn unchanged(path: &Path, since: SystemTime) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let last = {
+        use std::os::unix::fs::MetadataExt;
+        // Whatever a program sets the other times to, this one tells.
+        let last = u64::try_from(meta.ctime().max(meta.mtime())).ok();
+        last.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)))
+    };
+    #[cfg(not(unix))]
+    let last = meta
+        .modified()
+        .ok()
+        .and_then(|m| Some(m.max(meta.created().ok()?)));
+    let since = since.checked_sub(Duration::from_secs(3));
+    last.zip(since).is_some_and(|(last, since)| last < since)
 }
 
 pub struct Stamp {

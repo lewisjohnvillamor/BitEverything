@@ -10,6 +10,22 @@ use std::{
 // Files larger than this are not read for their contents.
 const CONTENT_LIMIT: u64 = 64 << 20;
 
+// Pictures, video and sound are most of what fills a disk and hold no text
+// but a title, a caption or where they were taken, all near the start. In
+// order, to be looked up.
+const MEDIA: &[&str] = &[
+    "aac", "aiff", "arw", "avi", "avif", "bmp", "cr2", "cr3", "dng", "flac", "gif", "heic", "heif",
+    "jpeg", "jpg", "m4a", "m4v", "mkv", "mov", "mp3", "mp4", "mpeg", "mpg", "nef", "ogg", "opus",
+    "png", "raw", "tif", "tiff", "wav", "webm", "webp", "wma", "wmv",
+];
+const MEDIA_START: u64 = 256 << 10;
+
+/// Whether a file with this extension, in lower case, is a picture, video or
+/// sound.
+pub fn media(extension: &str) -> bool {
+    MEDIA.binary_search(&extension).is_ok()
+}
+
 /// Text to find inside files.
 pub struct Needle {
     // Its ASCII letters lowered, as the file's bytes are, so the exact text
@@ -21,8 +37,11 @@ pub struct Needle {
     // The same as it is looked for in a document, if that is not the same.
     tidy: Option<Box<Needle>>,
     // Its longest word of plain letters and digits, if that is not all of
-    // it. A web page that shows the text has that word as it is.
+    // it. A web page that has or shows the text has that word as it is.
     word: Option<Box<Needle>>,
+    // Its longest run of plain text, where it has other letters too. A file
+    // has that run as it is, which is much quicker to look for.
+    run: Option<Box<Needle>>,
 }
 
 impl Needle {
@@ -37,19 +56,39 @@ impl Needle {
         }
     }
 
+    /// Whether every file that holds this one holds `other`, known for sure.
+    /// Not for a phrase that grew: only a phrase is looked for in what a web
+    /// page shows, too.
+    pub fn narrows(&self, other: &Needle) -> bool {
+        let (now, was) = (self.plain.needle(), other.plain.needle());
+        now == was
+            || now.iter().all(u8::is_ascii_alphanumeric)
+                && !was.is_empty()
+                && other.plain.find(now).is_some()
+    }
+
     fn exact(text: &str) -> Self {
         let lower = text.to_ascii_lowercase();
         let wide: Vec<u8> = lower.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let folded = (!text.is_ascii()).then(|| crate::index::canonical(text));
+        let text = folded.as_deref().unwrap_or(text);
+        // The Kelvin sign is a k once folded, and a dotted capital I an i.
+        let odd = |c| !text.is_ascii() && matches!(c, 'k' | 'i');
+        let longest = |part: &dyn Fn(char) -> bool| {
+            text.split(|c| odd(c) || !part(c))
+                .max_by_key(|w| w.len())
+                .filter(|w| *w != text)
+                .map(|w| Box::new(Self::exact(w)))
+        };
+        let run = longest(&|c| c.is_ascii()).filter(|r| r.plain.needle().len() > 2);
+        let word = longest(&|c| c.is_ascii_alphanumeric());
         Self {
             plain: Finder::new(&lower).into_owned(),
             wide: Finder::new(&wide).into_owned(),
-            folded: (!text.is_ascii()).then(|| crate::index::canonical(text)),
             tidy: None,
-            word: text
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .max_by_key(|w| w.len())
-                .filter(|w| *w != text)
-                .map(|w| Box::new(Self::exact(w))),
+            word,
+            run,
+            folded,
         }
     }
 }
@@ -78,24 +117,32 @@ pub(crate) fn online_only(file: &std::fs::Metadata) -> bool {
 }
 
 /// Reads files one after another, in memory it keeps between them.
-pub struct Reader {
+pub struct Reader<'a> {
     buffer: Vec<u8>,
     scratch: Scratch,
-}
-
-impl Default for Reader {
-    fn default() -> Self {
-        Self {
-            buffer: vec![0; PIECE],
-            scratch: Scratch::default(),
-        }
-    }
+    // The extensions named by the search, or none if it is about pictures,
+    // video or sound of any.
+    named: Option<&'a [String]>,
+    /// Whether a file could not be read, or not to its end, so that nothing
+    /// is known of it. Stays set until taken.
+    pub unsure: bool,
 }
 
 // How much of a file is read at once.
 const PIECE: usize = 1 << 16;
 
-impl Reader {
+impl<'a> Reader<'a> {
+    /// Of a picture, video or sound only the start is read, unless `named`
+    /// has its extension.
+    pub fn new(named: Option<&'a [String]>) -> Self {
+        Self {
+            buffer: vec![0; PIECE],
+            scratch: Scratch::default(),
+            named,
+            unsure: false,
+        }
+    }
+
     /// Whether the file at `path` holds `needle`, with ASCII letters in any case.
     /// Only a regular file is read, never a link, pipe or device: a pipe or
     /// device can block a read for ever, and a link can lead out of the folders
@@ -103,10 +150,13 @@ impl Reader {
     /// the bytes as they are. Read a piece at a time, so a large file costs no
     /// more memory than a small one, and given up as soon as `cancel` says.
     pub fn holds(&mut self, path: &Path, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
+        // Until it has been read.
+        let unsure = std::mem::replace(&mut self.unsure, true);
         let Ok(before) = std::fs::symlink_metadata(path) else {
             return false;
         };
         if !before.is_file() || before.len() > CONTENT_LIMIT {
+            self.unsure = unsure;
             return false;
         }
         if online_only(&before) {
@@ -142,32 +192,60 @@ impl Reader {
         if !now.is_file() || now.len() > CONTENT_LIMIT || online_only(&now) {
             return false;
         }
-        let format = documents::format(path, &file);
+        self.unsure = unsure;
+        let extension = path.extension().and_then(|x| x.to_str());
+        let extension = extension.unwrap_or_default().to_ascii_lowercase();
+        let format = documents::format(&extension, &file);
         let html = matches!(format, Some(Format::Html));
         if !html && let Some(format) = format {
             return self.reads(format, &file, now.len(), needle, cancel);
         }
-        if self.has(&file, needle, cancel) {
-            return true;
+        let len = now.len();
+        let most = match self.named {
+            Some(all) if len > MEDIA_START && media(&extension) && !all.contains(&extension) => {
+                MEDIA_START
+            }
+            _ => CONTENT_LIMIT,
+        };
+        // What has to be there first, as few files have it.
+        let part = if html { &needle.word } else { &needle.run };
+        if let Some(part) = part
+            && !(self.has(&file, len, most, part, cancel) && file.rewind().is_ok())
+        {
+            return false;
         }
-        // A phrase may be spread over lines, and é written as &eacute;.
-        html && needle.word.as_ref().is_some_and(|word| {
-            file.rewind().is_ok()
-                && self.has(&file, word, cancel)
-                && self.reads(Format::Html, &file, now.len(), needle, cancel)
-        })
+        // In a web page a phrase may be spread over lines, and é written as
+        // &eacute;.
+        self.has(&file, len, most, needle, cancel)
+            || html && needle.word.is_some() && self.reads(Format::Html, &file, len, needle, cancel)
     }
 
-    // Whether the bytes of a file hold `needle`.
-    fn has(&mut self, mut file: &File, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
+    // Whether the first `most` bytes of a file, `len` long, hold `needle`.
+    fn has(
+        &mut self,
+        file: &File,
+        len: u64,
+        most: u64,
+        needle: &Needle,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool {
+        let (mut file, mut at) = (file.take(most), 0);
         let mut search = Search::new(needle, &mut self.buffer);
         loop {
             if cancel() {
                 return false;
             }
-            let Ok(n) = file.read(search.room()) else {
+            // At its end already, there is no need to ask the system again.
+            // What the system makes up as it is read says it is empty.
+            let n = if at == len && len > 0 {
+                0
+            } else if let Ok(n) = file.read(search.room()) {
+                n
+            } else {
+                self.unsure = true;
                 return false;
             };
+            at += n as u64;
             if let Some(found) = search.take(n) {
                 return found;
             }
@@ -186,10 +264,12 @@ impl Reader {
         let needle = needle.tidy.as_deref().unwrap_or(needle);
         let mut search = Search::new(needle, &mut self.buffer);
         // Text before the damage in a damaged file counts too.
-        let _ = documents::text(format, file, len, &mut self.scratch, cancel, &mut |text| {
+        let end = documents::text(format, file, len, &mut self.scratch, cancel, &mut |text| {
             search.push(text)
         });
-        search.finish()
+        let found = search.finish();
+        self.unsure |= !found && end == Err(Stop::Unreadable);
+        found
     }
 }
 
@@ -535,4 +615,33 @@ fn beyond(text: &str, reach: usize) -> impl Iterator<Item = &str> {
         at = (last + 1 + reach).min(bytes.len());
         Some(&text[from..at])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A file is given up on where it lacks the plain letters of what is
+    // looked for, so no other letter may stand for those.
+    #[test]
+    fn plain_letters_come_from_plain_letters_alone() {
+        for c in ('\u{80}'..=char::MAX).filter(|c| !matches!(c, '\u{130}' | '\u{212a}')) {
+            let folded = crate::index::canonical(&c.to_string());
+            assert!(!folded.chars().any(|f| f.is_ascii()), "{c:?} {folded:?}");
+        }
+        let run = |text: &str| Needle::new(text).run.map(|r| r.plain.needle().to_vec());
+        assert_eq!(run("Cafe\u{301} Kilo Ma\u{df}").unwrap(), b"lo ma");
+        assert_eq!(run("\u{e9}t\u{e9}"), None);
+        assert_eq!(run("budget"), None);
+    }
+
+    #[test]
+    fn only_what_is_sure_to_be_in_fewer_files_narrows() {
+        let narrows = |now: &str, was: &str| Needle::new(now).narrows(&Needle::new(was));
+        assert!(narrows("Budget", "budget") && narrows("budgets", "BUDGET"));
+        assert!(narrows("x \u{e9}", "x \u{e9}") && narrows("a b", "a b"));
+        assert!(!narrows("budge", "budget") && !narrows("budget 20", "budget"));
+        assert!(!narrows("caf\u{e9}", "caf"));
+        assert!(MEDIA.is_sorted() && media("jpg") && !media("svg") && !media("ts"));
+    }
 }
