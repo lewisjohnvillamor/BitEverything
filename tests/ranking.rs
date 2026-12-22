@@ -13,6 +13,7 @@
 use biteverything::{
     folders::RunBuilder,
     index::{Directory, Snapshot},
+    opened::Opened,
     search::Query,
 };
 use std::{
@@ -817,8 +818,8 @@ fn computer() -> Arc<Snapshot> {
 }
 
 // Mean reciprocal ranks not to fall below: tuned, held out, each whole and
-// after three letters, and loose.
-const LEAST: [f64; 5] = [0.82, 0.65, 0.78, 0.55, 0.8];
+// after three letters, loose, and both after some use.
+const LEAST: [f64; 7] = [0.82, 0.65, 0.78, 0.55, 0.8, 0.8, 0.8];
 
 #[derive(Default)]
 struct Score {
@@ -852,9 +853,39 @@ impl std::fmt::Display for Score {
     }
 }
 
-fn place(data: &Arc<Snapshot>, text: &str, meant: &str) -> Option<usize> {
+// What the person opened over two months: all that is looked up here, each
+// a few times, and as many other files once.
+fn habits(data: &Arc<Snapshot>) -> Arc<Opened> {
+    let (r, mut all) = (&mut Rng(11), Opened::default());
+    let mut times = vec![];
+    for (_, meant) in TUNED.iter().chain(HELD) {
+        for _ in 0..1 + r.below(5) {
+            times.push((r.ago(0, 60), PathBuf::from(full(meant))));
+        }
+        let query = Query {
+            text: r.of(THINGS).into(),
+            ..Default::default()
+        };
+        let found = query.search(data.clone(), || false).unwrap();
+        if !found.hits.is_empty() {
+            let other = found.path(r.below(found.hits.len()));
+            times.push((r.ago(0, 60), other));
+        }
+    }
+    times.sort();
+    times.iter().for_each(|(at, path)| all.add(path, *at));
+    Arc::new(all)
+}
+
+fn place(
+    data: &Arc<Snapshot>,
+    text: &str,
+    meant: &str,
+    opened: Option<&Arc<Opened>>,
+) -> Option<usize> {
     let query = Query {
         text: text.into(),
+        opened: opened.cloned(),
         ..Default::default()
     };
     let found = query.search(data.clone(), || false).unwrap();
@@ -876,7 +907,7 @@ fn the_file_meant_is_near_the_top() {
         for letters in [usize::MAX, 3] {
             let mut score = Score::default();
             for (text, meant) in lookups {
-                let at = place(&data, &text[..text.len().min(letters)], meant);
+                let at = place(&data, &text[..text.len().min(letters)], meant, None);
                 if list && name == "tuned" {
                     let short = &text[..text.len().min(letters)];
                     println!(
@@ -897,7 +928,7 @@ fn the_file_meant_is_near_the_top() {
     }
     let mut score = Score::default();
     for (text, meant) in LOOSE {
-        let at = place(&data, text, meant);
+        let at = place(&data, text, meant, None);
         if list {
             println!(
                 "  {text:<20} {:>6}  {meant}",
@@ -908,6 +939,21 @@ fn the_file_meant_is_near_the_top() {
     }
     println!("{:<24} {score}", "shortened or by folder");
     scores.push(score);
+    let habits = habits(&data);
+    for letters in [usize::MAX, 3] {
+        let mut score = Score::default();
+        for (text, meant) in TUNED.iter().chain(HELD) {
+            let text = &text[..text.len().min(letters)];
+            score.add(place(&data, text, meant, Some(&habits)));
+        }
+        let typed = if letters == 3 {
+            "three letters"
+        } else {
+            "whole"
+        };
+        println!("opened    {typed:<14} {score}");
+        scores.push(score);
+    }
     if std::env::var_os("RANKING_NOISE").is_none() {
         for (score, least) in scores.iter().zip(LEAST) {
             assert!(score.mean() >= least, "{score}, was {least}");
@@ -1048,4 +1094,50 @@ fn a_looser_look_reads_starts_of_words_and_folders() {
     assert!(find("qr25").is_empty());
     assert!(find("atlas -readme").is_empty());
     assert!(find("atlas budget").is_empty());
+}
+
+#[test]
+fn what_was_opened_comes_first_until_long_ago() {
+    let file = |name: &str| PathBuf::from("/home/me/.config/app").join(name);
+    let mut dir = Directory::new(Arc::from(Path::new("/home/me/.config/app")));
+    for (i, name) in ["Report.txt", "report b.txt", "unreported.txt", "REPORT.txt"]
+        .iter()
+        .enumerate()
+    {
+        dir.push(name, false, 1, 1_000_000 - i as i64);
+    }
+    let mut own = Directory::new(Arc::from(Path::new("/home/me")));
+    own.push("report", false, 1, 5);
+    let data = Arc::new(Snapshot::from_dirs(vec![own, dir]));
+    let first = |all: &Opened, limit: usize| {
+        let query = Query {
+            text: "report".into(),
+            opened: Some(Arc::new(all.clone())),
+            limit,
+            ..Default::default()
+        };
+        let found = query.search(data.clone(), || false).unwrap();
+        assert_eq!(found.total, 5);
+        (0..found.hits.len())
+            .map(|i| found.path(i))
+            .collect::<Vec<_>>()
+    };
+    let own = PathBuf::from("/home/me").join("report");
+    let mut all = Opened::default();
+    assert_eq!(first(&all, 1), std::slice::from_ref(&own));
+    // Spelled apart from another name that folds alike.
+    all.add(&file("REPORT.txt"), *NOW);
+    // Only a name that is nothing but what was typed goes before it.
+    assert_eq!(first(&all, 2), [own.clone(), file("REPORT.txt")]);
+    all.add(&file("report b.txt"), *NOW);
+    all.add(&file("report b.txt"), *NOW);
+    all.add(&file("gone report.txt"), *NOW);
+    let expected = [own.clone(), file("report b.txt"), file("REPORT.txt")];
+    assert_eq!(first(&all, 3), expected);
+    // A piece of a word, or opened long ago, is only lifted out of the noise.
+    let mut all = Opened::default();
+    all.add(&file("unreported.txt"), *NOW);
+    all.add(&file("report b.txt"), *NOW - 100 * DAY);
+    let expected = [own, file("report b.txt"), file("unreported.txt")];
+    assert_eq!(first(&all, 3), expected);
 }

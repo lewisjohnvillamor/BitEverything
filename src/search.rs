@@ -36,6 +36,9 @@ pub struct Query {
     pub sort: Sort,
     pub descending: bool,
     pub limit: usize,
+    /// What the person opened before, which comes first among the best, after
+    /// only a name that is exactly what was typed.
+    pub opened: Option<Arc<crate::opened::Opened>>,
 }
 
 pub const PAGE: usize = 2000;
@@ -50,6 +53,7 @@ impl Default for Query {
             sort: Sort::Best,
             descending: false,
             limit: PAGE,
+            opened: None,
         }
     }
 }
@@ -77,12 +81,16 @@ struct Term {
 // the start of a word, or merely inside. Within each the newest go first.
 // A name where programs keep files is put behind by NOISY, so that even an
 // exact one there does not hide a word of the person's own.
-const WHOLE: u8 = 0;
-const BASE: u8 = 1;
-const WORDS: u8 = 2;
-const STARTS: u8 = 3;
-const INSIDE: u8 = 4;
-const NOISY: u8 = 4;
+// What the person opened lately goes behind only such a whole name, by how
+// often, and ahead of the others where it is one itself.
+const KNOWN: u8 = 0;
+const WHOLE: u8 = 1;
+const OPENED: u8 = 2;
+const BASE: u8 = 3;
+const WORDS: u8 = 4;
+const STARTS: u8 = 5;
+const INSIDE: u8 = 6;
+const NOISY: u8 = 5;
 
 /// Whether a word of the entry's name starts at byte `at` of it: after
 /// anything but a letter or digit, where letters and digits meet, or at a
@@ -328,6 +336,10 @@ impl Order<'_> {
             }
             Sort::Location => 0,
         };
+        self.turned(place)
+    }
+
+    fn turned(&self, place: u64) -> u64 {
         if self.descending { !place } else { place }
     }
 
@@ -434,6 +446,34 @@ struct Fits<'a> {
     // The term that found the name, if it is one, and the other ones.
     required: Option<&'a Finder<'static>>,
     others: Vec<&'a Finder<'static>>,
+    // Where what the person opened is, by block and entry, and how it is
+    // placed if it was lately or often enough.
+    opened: Vec<(u32, u32, Option<u32>)>,
+}
+
+impl Fits<'_> {
+    fn recall(&mut self, all: &crate::opened::Opened) {
+        let Some(f) = self.required.or(self.others.first().copied()) else {
+            return;
+        };
+        if self.plain {
+            return;
+        }
+        let mut known: Vec<_> = all.named(f).collect();
+        // Those that count most, when a letter or two finds many.
+        known.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        known.truncate(16);
+        for (path, weight) in known {
+            if let Some((shelf, entry)) = self.order.snapshot.locate(path) {
+                // Like a time, as other matches go by: the more, the earlier.
+                let count = (weight * 1e6).min(4e9) as u32;
+                // Opened once within two months, or more often before.
+                let lately = (weight >= 0.25).then_some(u32::MAX - count);
+                self.opened.push((shelf, entry, lately));
+            }
+        }
+        self.opened.sort_unstable();
+    }
 }
 
 // The same over one block, of which most matches are behind the page long
@@ -442,16 +482,21 @@ struct Fitted<'a> {
     fits: &'a Fits<'a>,
     block: &'a Block,
     shelf: u32,
+    // What the person opened in it.
+    opened: &'a [(u32, u32, Option<u32>)],
     // The folder last asked about, by its entries, and whether it is noisy.
     folder: (std::ops::Range<usize>, bool),
 }
 
 impl<'a> Fitted<'a> {
     fn new(fits: &'a Fits<'a>, block: &'a Block, shelf: u32) -> Self {
+        let from = fits.opened.partition_point(|o| o.0 < shelf);
+        let here = fits.opened[from..].partition_point(|o| o.0 == shelf);
         Self {
             fits,
             block,
             shelf,
+            opened: &fits.opened[from..from + here],
             folder: (0..0, false),
         }
     }
@@ -475,11 +520,26 @@ impl<'a> Fitted<'a> {
             return page.offer(self.hit(ei, INSIDE));
         }
         let e = &self.block.entries[ei];
+        let first = fits.required.iter().map(|f| (*f, at));
+        let terms = first.chain(fits.others.iter().map(|f| (*f, None)));
+        let names = self.block.names.as_bytes();
+        if let Some(known) = self.opened.iter().find(|o| o.1 == ei as u32) {
+            let place = match (fit(names, e, terms), known.2) {
+                (WHOLE, Some(late)) => u64::from(KNOWN) << 32 | u64::from(late),
+                (rank, Some(late)) if rank < INSIDE => u64::from(OPENED) << 32 | u64::from(late),
+                // Something opened long ago, or found by a piece of a word,
+                // at least is no noise.
+                (rank, _) => best(rank.min(WORDS), e),
+            };
+            return page.offer(Hit {
+                place: fits.order.turned(place),
+                ..self.hit(ei, INSIDE)
+            });
+        }
         // Each step only ever makes a match worse, which the other way
         // around rules nothing out.
         let behind =
             |page: &Page<'_>, rank: u8| !fits.order.descending && !page.wants(best(rank, e));
-        let names = self.block.names.as_bytes();
         let least = match (fits.required, at) {
             (None, _) if fits.others.is_empty() => INSIDE,
             (Some(f), Some(at)) if at > 0 && fits.others.is_empty() => {
@@ -493,9 +553,7 @@ impl<'a> Fitted<'a> {
         if behind(page, least) {
             return;
         }
-        let first = fits.required.iter().map(|f| (*f, at));
-        let others = fits.others.iter().map(|f| (*f, None));
-        let mut rank = fit(names, e, first.chain(others));
+        let mut rank = fit(names, e, terms);
         // The folder is asked about last: that is the only part not at hand.
         if behind(page, rank) {
             return;
@@ -631,6 +689,29 @@ impl Results {
 }
 
 impl Snapshot {
+    // The block and the entry there of the item at `path`.
+    fn locate(&self, path: &Path) -> Option<(u32, u32)> {
+        let (parent, name) = (path.parent()?, path.file_name()?.to_str()?);
+        let folded = crate::index::fold(name);
+        self.runs.iter().enumerate().find_map(|(r, run)| {
+            let ordinal = run.find_path(parent).filter(|&o| !run.dead(o))?;
+            let shelf = self
+                .shelves
+                .partition_point(|s| (s.run as usize, s.start) <= (r, ordinal))
+                .checked_sub(1)?;
+            let block = &self.shelves[shelf].block;
+            let entries = block.range(ordinal - self.shelves[shelf].start);
+            // Entries of a folder are in the order of their folded names.
+            let text = |e: &Entry| &block.names[e.start as usize..e.start as usize + e.len()];
+            let list = &block.entries[entries.clone()];
+            let first = list.partition_point(|e| text(e) < folded.as_str());
+            let at = (first..list.len())
+                .take_while(|&i| text(&list[i]) == folded)
+                .find(|&i| crate::index::spelled(&block.names, &list[i]) == name)?;
+            Some((shelf as u32, (entries.start + at) as u32))
+        })
+    }
+
     pub(crate) fn resolve(&self, h: Hit) -> (Folder<'_>, &Entry) {
         let shelf = &self.shelves[h.dir as usize];
         let e = h.entry as usize;
@@ -1092,10 +1173,11 @@ impl Query {
                 }),
         };
         let order = self.order(&snapshot);
-        let fits = Fits {
+        let mut fits = Fits {
             order: &order,
             // With nothing typed, the newest come first wherever they are.
             plain: self.sort != Sort::Best || self.text.trim().is_empty(),
+            opened: vec![],
             required: required.as_ref().filter(|_| ranks),
             others: terms
                 .iter()
@@ -1105,6 +1187,9 @@ impl Query {
                 })
                 .collect(),
         };
+        if let Some(all) = &self.opened {
+            fits.recall(all);
+        }
         // Folders a scope or the caller's limits allow: a range of each run,
         // since everything beneath a folder directly follows it.
         let mut roots: Vec<&Path> = self.within.iter().map(PathBuf::as_path).collect();

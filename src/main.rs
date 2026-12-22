@@ -15,6 +15,7 @@ mod worker;
 
 use biteverything::{
     index::{Kind, Settings, trace},
+    opened::{Keeper, Opened},
     search::{PAGE, Query, Results, Sort},
 };
 use design::*;
@@ -126,6 +127,10 @@ struct App {
     query: Query,
     // The query last handed to the worker.
     asked: Query,
+    // What was opened from here, while that is remembered, and its file's
+    // writer once there was something to write.
+    opened: Arc<Opened>,
+    keeper: Option<Keeper>,
     results: Results,
     loading: bool,
     waiting: bool,
@@ -264,6 +269,9 @@ impl App {
         let hotkey_live = hotkey.is_none() && !prefs.hotkey.is_empty();
         let message = unread.or(hotkey);
         trace(|| "window: shortcut set".into());
+        let opened = preferences::Preferences::opened()
+            .filter(|_| prefs.remember_opened)
+            .map(|file| Opened::load(&file));
         let brand = ctx.load_texture(
             "brand",
             ColorImage::from_rgba_unmultiplied(
@@ -301,6 +309,8 @@ impl App {
             worker,
             asked: query.clone(),
             query,
+            opened: Arc::new(opened.unwrap_or_default()),
+            keeper: None,
             results: Results::default(),
             loading: true,
             waiting: true,
@@ -334,7 +344,7 @@ impl App {
         // The new indexer waits for the previous one before it reuses or
         // removes the saved index.
         let before = self.worker.stop();
-        let (config, query) = (self.config.clone(), self.query.clone());
+        let (config, query) = (self.config.clone(), self.asking());
         let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
         self.worker = Worker::new(self.window.clone(), config, query, keep, low, fresh, before);
         self.asked = self.query.clone();
@@ -382,7 +392,7 @@ impl App {
             !self.loading && !self.query.text.is_empty() && self.results.elapsed < WAIT * 4;
         self.asked = self.query.clone();
         self.waiting = true;
-        self.worker.submit(self.query.clone());
+        self.worker.submit(self.asking());
         if hopeful {
             self.worker.wait(WAIT);
             self.poll();
@@ -398,7 +408,7 @@ impl App {
             && shown < self.results.total
         {
             self.query.limit = shown.saturating_mul(2);
-            self.worker.submit(self.query.clone());
+            self.worker.submit(self.asking());
         }
     }
 
@@ -493,7 +503,39 @@ impl App {
             ctx.request_repaint();
         };
         if let Err(e) = platform::launch(path, reveal, failed) {
-            self.notify(format!("{what} {e}"))
+            self.notify(format!("{what} {e}"));
+        } else if self.prefs.remember_opened
+            && !reveal
+            && let Some(file) = preferences::Preferences::opened()
+        {
+            Arc::make_mut(&mut self.opened).add(path, biteverything::opened::now());
+            self.keeper
+                .get_or_insert_with(|| Keeper::new(file))
+                .keep(self.opened.clone());
+        }
+    }
+
+    /// Forget what was opened, here and in its file.
+    fn forget_opened(&mut self) {
+        if !self.opened.is_empty() {
+            self.opened = Arc::default();
+            self.worker.submit(self.asking());
+        }
+        // Waits for a write under way, which would bring the file back.
+        self.keeper = None;
+        if let Some(file) = preferences::Preferences::opened()
+            && let Err(e) = std::fs::remove_file(file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.notify(format!("Could not forget opened items. {e}"));
+        }
+    }
+
+    /// The query to search with: what is typed, and what was opened before.
+    fn asking(&self) -> Query {
+        Query {
+            opened: (!self.opened.is_empty()).then(|| self.opened.clone()),
+            ..self.query.clone()
         }
     }
 
@@ -1033,6 +1075,7 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.keeper = None;
         self.worker.finish();
     }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {

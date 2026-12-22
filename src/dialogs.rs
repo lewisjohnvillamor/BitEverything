@@ -374,6 +374,30 @@ impl App {
                         },
                     );
                 });
+                group_heading(ui, "Search", "", false);
+                group(ui, |ui| {
+                    setting(
+                        ui,
+                        "List what you open first",
+                        "Remembers files and folders you open from here. Kept only on this computer. Off forgets them.",
+                        toggle_width(),
+                        |ui| {
+                            toggle(ui, &mut self.options.remember_opened, "List what you open first");
+                        },
+                    );
+                    if !self.opened.is_empty() {
+                        divider(ui);
+                        let about = match self.opened.len() {
+                            1 => "1 file or folder.".to_owned(),
+                            n => format!("{n} files and folders."),
+                        };
+                        setting(ui, "Remembered", &about, 96., |ui| {
+                            if action_sized(ui, "Forget", false, 96.).clicked() {
+                                self.forget_opened();
+                            }
+                        });
+                    }
+                });
                 #[cfg(target_os = "linux")]
                 self.picked();
                 self.folder_lists(ui);
@@ -742,6 +766,9 @@ impl App {
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
         self.prefs = self.options.clone();
+        if !self.prefs.remember_opened {
+            self.forget_opened();
+        }
         self.prefs.apply_theme(ctx);
         if rebuild {
             self.config = self.draft.clone();

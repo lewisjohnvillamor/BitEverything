@@ -19,6 +19,9 @@ pub struct Preferences {
     /// while a global shortcut is set. Off quits on close.
     pub keep_running: bool,
     pub theme: String,
+    /// Remember what is opened from the app and list it first. Off unless
+    /// asked for: while it is off nothing is written.
+    pub remember_opened: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -40,6 +43,7 @@ impl Default for Preferences {
             startup: false,
             keep_running: true,
             theme: "System".into(),
+            remember_opened: false,
         }
     }
 }
@@ -100,6 +104,10 @@ impl Preferences {
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, p)
+    }
+    /// Where what was opened is remembered, beside the preferences.
+    pub fn opened() -> Option<PathBuf> {
+        Some(platform::config().ok()?.with_file_name("opened.json"))
     }
     pub fn apply_theme(&self, ctx: &Context) {
         ctx.set_theme(match self.theme.as_str() {

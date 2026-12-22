@@ -8,7 +8,7 @@ BitEverything reads the names, sizes and modification dates of files and folders
 
 ## What it keeps
 
-It keeps that index, your locations, exclusions, saved searches and preferences on your computer only, in your user profile's application data and cache folders. Turning off **Keep the index between launches** deletes the saved index. Uninstalling the app removes them when Windows installed it from the Microsoft Store.
+It keeps that index, your locations, exclusions, saved searches and preferences on your computer only, in your user profile's application data and cache folders. Turning off **Keep the index between launches** deletes the saved index. It does not record what you open, unless you turn on **List what you open first** in Settings. Then it remembers at most 500 files and folders you opened from the app, how often and when, in a file of its own on this computer only, so that they come near the top of later searches, below a name that is exactly what you typed. Other programs that search the index cannot see this. **Forget** clears it, and turning the setting off deletes the file and writes nothing more. Uninstalling the app removes them when Windows installed it from the Microsoft Store.
 
 ## What it sends
 

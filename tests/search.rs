@@ -508,6 +508,13 @@ fn shares_fingerprints_and_narrowing_find_exactly_what_a_plain_scan_does() {
     assert!(!q("date:3d a").narrows(&q("date:3d")));
 }
 
+fn q_all(text: &str) -> Query {
+    Query {
+        text: text.into(),
+        ..Query::default()
+    }
+}
+
 // One query after another over folders that keep changing: each answer taken
 // from the one before is the answer a search of everything gives.
 #[test]
@@ -556,6 +563,16 @@ fn following_changes_finds_exactly_what_searching_afresh_does() {
         "size:>498 rep",
         "é",
     ];
+    // Things opened before, some of which go while the searches stand.
+    let mut opened = biteverything::opened::Opened::default();
+    let data = Arc::new(Snapshot::of_view(folders.view()));
+    for (i, text) in ["inv", "rep", "x", "invoice-1"].iter().enumerate() {
+        let found = q_all(text).search(data.clone(), || false).unwrap();
+        for k in 0..6 {
+            opened.add(&found.path(k * 7), 1_000_000 + (i * k) as i64 * 9_000_000);
+        }
+    }
+    let opened = Some(Arc::new(opened));
     let mut earlier: Vec<Option<(Query, biteverything::search::Results)>> = vec![];
     for step in 0..60_u64 {
         for _ in 0..step % 4 * step % 90 {
@@ -597,6 +614,7 @@ fn following_changes_finds_exactly_what_searching_afresh_does() {
                     descending: chain % 2 == 1,
                     scope: scope.map(PathBuf::from),
                     limit: [1, 50, 2000][step as usize / 25],
+                    opened: opened.clone(),
                     ..Query::default()
                 };
                 let full = q.search(data.clone(), || false).unwrap();
