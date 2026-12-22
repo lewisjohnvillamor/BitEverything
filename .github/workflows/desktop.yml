@@ -60,6 +60,31 @@ jobs:
           python bench/ocr.py make pictures 100
           cargo run --locked --release --no-default-features --example ocr -- pictures/*.* > read.jsonl
           python bench/ocr.py score pictures/truth/words.json read.jsonl
+      # What the Mac finds by itself in the same pictures, for comparison.
+      - name: Ask Spotlight for the same words
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          sudo mdutil -i on / || true
+          mkdir -p ~/Pictures/made && cp pictures/*.* ~/Pictures/made/
+          mdimport ~/Pictures/made || true
+          sleep 240
+          mdutil -s /
+          python - <<'EOF'
+          import json, pathlib, re, subprocess
+          home = pathlib.Path.home() / 'Pictures/made'
+          tries = found = 0
+          for line in open('read.jsonl'):
+              one = json.loads(line)
+              name = pathlib.Path(one['file']).name
+              words = [w for w in re.findall('[A-Za-z]{6,}', one.get('text') or '')][:3]
+              for word in words:
+                  out = subprocess.run(['mdfind', '-onlyin', str(home), word], capture_output=True, text=True).stdout
+                  tries += 1
+                  found += name in out
+          named = subprocess.run(['mdfind', '-onlyin', str(home), '-name', 'receipt'], capture_output=True, text=True).stdout
+          print('Spotlight: words', tries, 'found', found, '; receipts known by name', len(named.splitlines()))
+          EOF
   package:
     if: ${{ !inputs.pictures }}
     strategy:
