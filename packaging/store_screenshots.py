@@ -298,16 +298,9 @@ def black(pixels):
     return not pixels.strip(b"\x00\xff")
 
 
-def drawn(hwnd, tries=20):
-    """A capture with something in it. A runner's display sometimes gives
-    back nothing for a while; this waits for it, and gives up loudly."""
-    for _ in range(tries):
-        width, height, crop = grab(hwnd)
-        if not black(crop):
-            return width, height, crop
-        user32.InvalidateRect(hwnd, None, True)
-        time.sleep(1)
-    # What there is to see instead, for whoever looks into it.
+def desktop(name):
+    """The whole screen, to tell a window that draws nothing from a display
+    that shows nothing new."""
     sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(c.c_void_p(screen))
@@ -318,10 +311,49 @@ def drawn(hwnd, tries=20):
     info = c.create_string_buffer(header + b"\x00" * 16)
     pixels = c.create_string_buffer(sw * sh * 4)
     gdi32.GetDIBits(c.c_void_p(memory), c.c_void_p(bitmap), 0, sh, pixels, info, 0)
+    gdi32.DeleteObject(c.c_void_p(bitmap))
+    gdi32.DeleteDC(c.c_void_p(memory))
+    user32.ReleaseDC(None, screen)
     Path("screenshots").mkdir(exist_ok=True)
-    png("screenshots/desktop-when-empty.png", sw, sh, pixels.raw)
-    print(f"screen {sw}x{sh}, window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
+    png(f"screenshots/{name}", sw, sh, pixels.raw)
+
+
+def other(hwnd):
+    """Whether Windows shows and captures a window that is not ours, put
+    where ours should be. If it does not, the display is at fault."""
+    app = subprocess.Popen(["charmap.exe"])
+    try:
+        theirs = window(app.pid)
+        user32.SetWindowPos(theirs, -1, 900, 500, 0, 0, 0x0041)
+        time.sleep(3)
+        width, height, crop = grab(theirs)
+        print(f"another program's window: {width}x{height}, {'empty' if black(crop) else 'drawn'}")
+        desktop("desktop-with-another.png")
+    except RuntimeError as e:
+        print(f"another program's window: {e}")
+    finally:
+        app.kill()
+    # A move without a new size asks nothing of the program that draws it.
+    user32.SetWindowPos(hwnd, -1, 200, 120, 0, 0, 0x0041)
+    time.sleep(2)
+    print(f"ours after a move alone: {'empty' if black(grab(hwnd)[2]) else 'drawn'}")
+    desktop("desktop-after-a-move.png")
+
+
+def drawn(hwnd, tries=20):
+    """A capture with something in it. A runner's display sometimes gives
+    back nothing for a while; this waits for it, and gives up loudly."""
+    for _ in range(tries):
+        width, height, crop = grab(hwnd)
+        if not black(crop):
+            return width, height, crop
+        user32.InvalidateRect(hwnd, None, True)
+        time.sleep(1)
+    # What there is to see instead, for whoever looks into it.
+    print(f"window hung: {bool(user32.IsHungAppWindow(hwnd))}, "
           f"visible: {bool(user32.IsWindowVisible(hwnd))}, iconic: {bool(user32.IsIconic(hwnd))}")
+    desktop("desktop-when-empty.png")
+    other(hwnd)
     raise RuntimeError("every capture of the window came back empty")
 
 
@@ -415,7 +447,10 @@ def tour(hwnd, folder):
 
 def session(exe, out, roots, theme, steps, then=None):
     configure(roots, theme)
-    app = subprocess.Popen([exe])
+    # Its own account of every search and frame, told below if this fails.
+    account = Path("trace.txt")
+    began = time.perf_counter()
+    app = subprocess.Popen([exe], stderr=open(account, "wb"), env={**os.environ, "BIT_TRACE": "1"})
     print(f"started {theme} session, process {app.pid}")
     try:
         hwnd = window(app.pid)
@@ -427,6 +462,10 @@ def session(exe, out, roots, theme, steps, then=None):
             shot(hwnd, out / name)
         if then:
             then(hwnd)
+    except RuntimeError:
+        print(f"the app after {time.perf_counter() - began:.1f} s said last:")
+        print("\n".join(account.read_text("utf-8", "replace").splitlines()[-60:]))
+        raise
     finally:
         subprocess.run(["taskkill", "/F", "/IM", Path(exe).name], capture_output=True)
         app.wait(timeout=30)
