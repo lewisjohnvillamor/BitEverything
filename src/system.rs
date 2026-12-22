@@ -73,23 +73,49 @@ pub fn spread<T: Sync, R: Send>(
 /// Whether the file at `path` was last written, or put there, before `since`,
 /// by the times the system keeps. Allows for the coarse ones of some disks.
 pub fn unchanged(path: &Path, since: SystemTime) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+    let Some((last, since)) = last_change(path).zip(since.checked_sub(Duration::from_secs(3)))
+    else {
         return false;
     };
-    #[cfg(unix)]
-    let last = {
-        use std::os::unix::fs::MetadataExt;
-        // Whatever a program sets the other times to, this one tells.
-        let last = u64::try_from(meta.ctime().max(meta.mtime())).ok();
-        last.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)))
+    last < since
+}
+
+// Whatever a program sets the other times to, as one that unpacks files over
+// older ones does, the time of the last change of any kind tells.
+#[cfg(unix)]
+fn last_change(path: &Path) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let last = u64::try_from(meta.ctime().max(meta.mtime())).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(last))
+}
+
+#[cfg(windows)]
+fn last_change(path: &Path) -> Option<SystemTime> {
+    let file = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT).ok()?;
+    let times = times(&file)?;
+    // FAT keeps no such time, so nothing is sure there.
+    if times.ChangeTime <= EPOCH {
+        return None;
+    }
+    let last = times.ChangeTime.max(times.LastWriteTime);
+    UNIX_EPOCH.checked_add(Duration::from_nanos(u64::try_from(nanos(last)).ok()?))
+}
+
+#[cfg(windows)]
+fn times(file: &std::fs::File) -> Option<FILE_BASIC_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    let mut times = FILE_BASIC_INFO::default();
+    // The handle is open and the structure is writable and sized as stated.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut times).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
     };
-    #[cfg(not(unix))]
-    let last = meta
-        .modified()
-        .ok()
-        .and_then(|m| Some(m.max(meta.created().ok()?)));
-    let since = since.checked_sub(Duration::from_secs(3));
-    last.zip(since).is_some_and(|(last, since)| last < since)
+    (ok != 0).then_some(times)
 }
 
 pub struct Stamp {
@@ -215,17 +241,9 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     let folder = open(path, FILE_READ_ATTRIBUTES, flags).ok()?;
     let handle = folder.as_raw_handle() as HANDLE;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
-    let mut times = FILE_BASIC_INFO::default();
-    // The handle is open and both structures are writable and sized as stated.
-    let ok = unsafe {
-        GetFileInformationByHandle(handle, &mut info) != 0
-            && GetFileInformationByHandleEx(
-                handle,
-                FileBasicInfo,
-                (&raw mut times).cast(),
-                size_of::<FILE_BASIC_INFO>() as u32,
-            ) != 0
-    };
+    // The handle is open and the structure is writable.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) } != 0;
+    let times = times(&folder)?;
     let attributes = info.dwFileAttributes;
     // A junction or symbolic link stands in for another place and is never
     // followed. Any other tag marks an ordinary folder that a driver fills
