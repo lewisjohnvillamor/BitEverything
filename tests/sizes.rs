@@ -293,6 +293,123 @@ fn a_size_is_a_folders_total_only_where_folders_are_asked_for() {
     assert_eq!(paths, want.map(PathBuf::from));
 }
 
+// The biggest first, folders beside files, from a page of any length, is the
+// start of everything put in order, in memory and from a mapped file alike.
+#[test]
+fn a_page_by_size_is_the_start_of_the_whole_order() {
+    let mut r = Random(41);
+    let place = std::env::temp_dir().join(format!("bit-sizes-{}", std::process::id()));
+    std::fs::create_dir_all(&place).unwrap();
+    for round in 0..3 {
+        // Deep and shallow trees, a few folders with most of the files, and
+        // many of one size.
+        let mut lists = vec![(String::from("/r"), vec![], vec![])];
+        for i in 0..5000 {
+            let recent = lists.len().saturating_sub(1 + r.below(40));
+            let above = match round % 3 {
+                0 => r.below(lists.len()),
+                1 => recent,
+                _ => r.below(lists.len().min(30)),
+            };
+            // Names that come before a separator in plain byte order too.
+            let name = format!("{}{i}", ["d", "D-", "e.", "Été "][r.below(4)]);
+            let path = format!("{}/{name}", lists[above].0);
+            if path.len() > 600 {
+                continue;
+            }
+            lists[above].1.push(name);
+            let files = if r.below(3) == 0 { r.below(5) } else { 0 };
+            let sizes = (0..files).map(|_| match r.below(4) {
+                0 => 0,
+                1 => 4096,
+                _ => (r.below(1 << 20) as u64) << r.below(16),
+            });
+            let sizes: Vec<u64> = sizes.collect();
+            lists.push((path, vec![], sizes));
+        }
+        let mut dirs: Vec<Directory> = lists
+            .iter()
+            .map(|(path, folders, files)| {
+                let mut d = Directory::new(Arc::from(Path::new(path)));
+                folders.iter().for_each(|f| d.push(f, true, 4096, 1));
+                for (i, size) in files.iter().enumerate() {
+                    d.push(&format!("file {i}"), false, *size, 1);
+                }
+                d
+            })
+            .collect();
+        dirs.sort_by(|a, b| a.path.cmp(&b.path));
+        // Added up apart from the index: every file to each folder above it.
+        let mut takes: BTreeMap<PathBuf, u64> = BTreeMap::new();
+        for (path, _, files) in &lists {
+            let sum: u64 = files.iter().sum();
+            for above in Path::new(path).ancestors() {
+                *takes.entry(above.to_owned()).or_default() += sum;
+            }
+        }
+        let mut held = biteverything::folders::RunBuilder::default();
+        let map = place.join(format!("{round}.map"));
+        let mut mapped = biteverything::folders::RunBuilder::to_file(&map, 1);
+        for d in &dirs {
+            held.push(d);
+            mapped.push(d);
+        }
+        let some = lists[1 + r.below(20)].0.clone();
+        let mut orders = vec![];
+        for run in [held.finish(), mapped.finish()] {
+            let data = Arc::new(Snapshot::of_run(run));
+            for (text, scope) in [
+                ("", None),
+                ("folder:", None),
+                ("", Some(some.clone())),
+                ("!file 1", None),
+                ("size:>1mb", None),
+            ] {
+                for kind in [None, Some(Kind::Folder)] {
+                    for descending in [true, false] {
+                        let query = |limit| Query {
+                            text: text.into(),
+                            scope: scope.clone().map(PathBuf::from),
+                            kind,
+                            limit,
+                            sort: Sort::Size,
+                            descending,
+                            ..Query::default()
+                        };
+                        let find = |limit| {
+                            let found = query(limit).search(data.clone(), || false).unwrap();
+                            let shown = 0..found.hits.len();
+                            let all: Vec<PathBuf> = shown.map(|i| found.path(i)).collect();
+                            (found.total, all)
+                        };
+                        let (total, whole) = find(usize::MAX);
+                        assert_eq!(total, whole.len());
+                        // Folders among themselves go by what they take.
+                        let folders = whole.iter().filter_map(|p| takes.get(p));
+                        let folders: Vec<u64> = folders.copied().collect();
+                        assert!(folders.is_sorted_by(|a, b| match descending {
+                            true => a >= b,
+                            false => a <= b,
+                        }));
+                        for limit in [1, 60, 700] {
+                            let (count, page) = find(limit);
+                            assert_eq!(count, total);
+                            assert!(
+                                page == whole[..limit.min(total)],
+                                "{round} {text:?} {scope:?} {kind:?} {limit} {descending}"
+                            );
+                        }
+                        orders.push(whole);
+                    }
+                }
+            }
+        }
+        let (memory, file) = orders.split_at(orders.len() / 2);
+        assert!(memory == file);
+    }
+    std::fs::remove_dir_all(&place).unwrap();
+}
+
 #[test]
 fn a_first_scan_shows_no_half_sums() {
     let mut data = Arc::into_inner(sample()).unwrap();

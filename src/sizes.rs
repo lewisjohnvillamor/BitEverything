@@ -433,10 +433,14 @@ fn changes(all: &[Turned<'_>]) -> Vec<Change> {
 pub(crate) struct Listed<'a> {
     totals: &'a Totals,
     block: &'a Block,
-    // The folder last asked about, by its entries, and its hash.
+    // The folder last asked about, by its entries, its hash once that is
+    // needed, and what it takes, or none where that no longer matters.
     entries: std::ops::Range<usize>,
     folder: usize,
-    key: u64,
+    key: Option<u64>,
+    all: Option<u64>,
+    // The path of a folder ruled out with everything beneath it.
+    cut: Option<Vec<u8>>,
     // Its path, and where the next one is read.
     path: Vec<u8>,
     walk: Option<Paths<'a>>,
@@ -450,15 +454,17 @@ impl<'a> Listed<'a> {
             block,
             entries: 0..0,
             folder: 0,
-            key: 0,
+            key: None,
+            all: None,
+            cut: None,
             path: vec![],
             walk: None,
             name: vec![],
         }
     }
 
-    /// What the folder at entry `e` of the block takes.
-    pub(crate) fn of(&mut self, e: usize) -> Option<u64> {
+    // Go to the folder that lists entry `e`.
+    fn enter(&mut self, e: usize) {
         if !self.entries.contains(&e) {
             let before = self.folder;
             self.folder = if e >= self.entries.end {
@@ -476,10 +482,38 @@ impl<'a> Listed<'a> {
                 }
                 walk => *walk = Some(self.block.paths_after(self.folder, &mut self.path)),
             }
-            self.key = hash_of(&self.path);
+            let cut = self.cut.as_ref();
+            if cut.is_some_and(|cut| crate::folders::within(&self.path, cut)) {
+                (self.key, self.all) = (None, Some(0));
+            } else {
+                let key = hash_of(&self.path);
+                (self.key, self.all) = (Some(key), self.totals.get(key));
+            }
         }
+    }
+
+    /// The most the folder at entry `e` can take, which is what the folder
+    /// listing it does.
+    pub(crate) fn most(&mut self, e: usize) -> Option<u64> {
+        self.enter(e);
+        self.all
+    }
+
+    /// Say that nothing in the folder just asked about matters any more, nor
+    /// anything beneath it. `most` is none for all of that from now on.
+    pub(crate) fn rule_out(&mut self) {
+        if self.all != Some(0) {
+            self.all = Some(0);
+            self.cut = Some(self.path.clone());
+        }
+    }
+
+    /// What the folder at entry `e` of the block takes.
+    pub(crate) fn of(&mut self, e: usize) -> Option<u64> {
+        self.enter(e);
+        let key = *self.key.get_or_insert_with(|| hash_of(&self.path));
         let entry: &Entry = &self.block.entries[e];
         crate::index::spell(&self.block.names, entry, &mut self.name);
-        self.totals.get(beneath(self.key, &self.name))
+        self.totals.get(beneath(key, &self.name))
     }
 }

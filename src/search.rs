@@ -601,6 +601,22 @@ impl<'a> Fitted<'a> {
         )
     }
 
+    // Biggest first, whether entry `ei` is a folder that comes after `bar`
+    // because the one it lies in does, whose folders are then all let go. A
+    // bar only ever comes nearer, so what is once after it stays there.
+    fn too_small(&mut self, ei: usize, bar: u64) -> bool {
+        let order = self.fits.order;
+        let folder = self.block.entries[ei].kind() == Kind::Folder;
+        let Some(listed) = self.listed.as_mut().filter(|_| folder && order.descending) else {
+            return false;
+        };
+        let small = listed.most(ei).is_some_and(|b| order.weighed(b) > bar);
+        if small {
+            listed.rule_out();
+        }
+        small
+    }
+
     fn hit(&mut self, ei: usize, rank: u8) -> Hit {
         let (order, e) = (self.fits.order, &self.block.entries[ei]);
         let weighed = match &mut self.listed {
@@ -622,6 +638,9 @@ impl<'a> Fitted<'a> {
     fn offer(&mut self, page: &mut Page<'_>, ei: usize, at: Option<usize>) {
         let fits = self.fits;
         if fits.plain {
+            if self.too_small(ei, page.bar.load(Relaxed)) {
+                return;
+            }
             return page.offer(self.hit(ei, INSIDE));
         }
         let e = &self.block.entries[ei];
@@ -1660,6 +1679,9 @@ impl Query {
                         }
                         let mut wanted = bar.load(Relaxed);
                         for ei in span.clone() {
+                            if fitted.too_small(ei, wanted) {
+                                continue;
+                            }
                             let hit = fitted.hit(ei, INSIDE);
                             if hit.place <= wanted {
                                 page.offer(hit);
