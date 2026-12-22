@@ -2944,19 +2944,28 @@ mod tests {
         });
     }
 
-    // Reading it takes seven seconds, and over 15 with no more than the share
-    // of time that changes get.
+    // As fast as a first scan of it on the same machine, which takes seven
+    // seconds or more. With no more than the share of time that changes get it
+    // takes over twice as long.
     #[test]
     fn a_large_folder_moved_in_is_read_at_full_speed() {
         let tmp = Temp::new("bit-slow-moved-");
         tmp.grow("away", 3450);
         let root = tmp.0.join("tree");
         fs::create_dir(&root).unwrap();
+        let mut first = Duration::ZERO;
+        indexed(tmp.0.join("away"), |now| {
+            first = until("a first scan", 60, || !now().scanning);
+            assert_eq!(now().count, 3519);
+        });
         indexed(root.clone(), |now| {
             until("a scan of nothing", 20, || !now().scanning);
             fs::rename(tmp.0.join("away"), root.join("moved")).unwrap();
             let took = until("the folder", 60, || now().count == 3520 && !now().unread);
-            assert!(took.as_secs_f64() < 11., "{took:.1?}");
+            assert!(
+                took < first.mul_f64(1.6),
+                "{took:.1?}, {first:.1?} at first"
+            );
         });
     }
 
