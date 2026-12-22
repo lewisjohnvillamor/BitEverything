@@ -214,7 +214,8 @@ struct App {
     focus: bool,
     scroll: Option<f32>,
     offset: f32,
-    toast: Option<(String, Instant)>,
+    // A short message, and since when it is on screen.
+    toast: Option<(String, Option<Instant>)>,
     // What came of something done away from the window, such as why an item
     // could not be opened.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
@@ -416,7 +417,7 @@ impl App {
             focus: true,
             scroll: None,
             offset: 0.,
-            toast: message.map(|s| (s, Instant::now())),
+            toast: message.map(|s| (s, None)),
             failed: mpsc::channel(),
             usage: (
                 Instant::now(),
@@ -569,7 +570,7 @@ impl App {
     }
 
     fn notify(&mut self, s: impl Into<String>) {
-        self.toast = Some((s.into(), Instant::now()));
+        self.toast = Some((s.into(), None));
     }
 
     fn launch(&mut self, ctx: &Context, path: &Path, reveal: bool) {
@@ -1271,7 +1272,8 @@ impl eframe::App for App {
             self.dialog = None;
             hide(ctx);
         }
-        self.initial = false;
+        // The first frame comes before a start out of sight has taken effect.
+        let first = std::mem::take(&mut self.initial);
         let away = HIDDEN.load(Ordering::Acquire) || minimized(ctx);
         #[cfg(windows)]
         let away = away || tray::hidden();
@@ -1346,7 +1348,15 @@ impl eframe::App for App {
                 self.ask();
                 self.catch_up(ctx);
 
-                if let Some((msg, start)) = &self.toast
+                // Its time begins when the window can be seen, which it cannot
+                // when the app starts at sign-in.
+                if let Some((_, since)) = &mut self.toast
+                    && !away
+                    && !first
+                {
+                    since.get_or_insert_with(Instant::now);
+                }
+                if let Some((msg, Some(start))) = &self.toast
                     && start.elapsed() < Duration::from_secs(4)
                 {
                     let side = if self.quick { 0. } else { self.sidebar_width() };

@@ -11,6 +11,7 @@ struct Desk {
     folder: PathBuf,
     names: Vec<String>,
     size: Vec2,
+    minimized: bool,
 }
 
 impl Desk {
@@ -44,6 +45,7 @@ impl Desk {
             folder,
             names: names.iter().map(|n| n.to_string()).collect(),
             size: vec2(1080., 720.),
+            minimized: false,
         };
         for name in names {
             std::fs::write(desk.folder.join(name), "1").unwrap();
@@ -65,11 +67,13 @@ impl Desk {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let input = RawInput {
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events,
             ..Default::default()
         };
+        let viewport = input.viewports.entry(input.viewport_id).or_default();
+        viewport.minimized = Some(self.minimized);
         let app = &mut self.app;
         let _ = self.ctx.run(input, |ctx| {
             app.update(ctx, &mut eframe::Frame::_new_kittest());
@@ -267,4 +271,23 @@ fn a_folder_chosen_after_settings_closed_is_not_taken() {
     desk.app.settings(&ctx);
     desk.frame(vec![]);
     assert_eq!(desk.app.draft.roots, [desk.folder.clone()]);
+}
+
+// On a Mac only the app itself knows.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_message_waits_until_the_window_can_be_seen() {
+    let mut desk = Desk::new("told", &["a.sh"]);
+    let since = |desk: &Desk| desk.app.toast.as_ref().unwrap().1;
+    desk.minimized = true;
+    desk.frame(vec![]);
+    desk.app.notify("Something to know");
+    desk.frame(vec![]);
+    assert!(since(&desk).is_none());
+    desk.minimized = false;
+    desk.frame(vec![]);
+    let shown = since(&desk);
+    assert!(shown.is_some());
+    desk.frame(vec![]);
+    assert_eq!(since(&desk), shown);
 }
