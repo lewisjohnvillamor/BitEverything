@@ -123,6 +123,12 @@ fn pass_on_list(old: &Path, new: &Path) -> bool {
     }
 }
 
+/// Its shared storage has no such lists to look at.
+#[cfg(target_os = "android")]
+fn pass_on_list(_: &Path, _: &Path) -> bool {
+    false
+}
+
 /// The access list of a file, as the kernel lays it out.
 #[cfg(target_os = "linux")]
 mod lists {
@@ -246,7 +252,7 @@ fn list(found: &Results, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
+pub(crate) fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
     // The mark Excel needs to read the file as UTF-8.
     out.write_all("\u{feff}Name,Folder,Type,Size in bytes,Modified\r\n".as_bytes())?;
     let totals = found.snapshot.sizes.latest();
@@ -291,7 +297,7 @@ pub fn reason(e: &io::Error) -> String {
 /// Text as a cell of its own. A spreadsheet takes a cell that begins with one
 /// of these signs for a formula and runs it, and anyone can name a file so.
 /// An apostrophe before it makes it text.
-fn cell(text: &str) -> String {
+pub(crate) fn cell(text: &str) -> String {
     let formula = text
         .trim_start_matches([' ', '\u{a0}'])
         .starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠']);
@@ -303,7 +309,7 @@ fn cell(text: &str) -> String {
 }
 
 /// A date spreadsheets read, in local time. Empty when it is not known.
-fn date(seconds: i64) -> String {
+pub(crate) fn date(seconds: i64) -> String {
     let Some(date) = (seconds != 0)
         .then(|| OffsetDateTime::from_unix_timestamp(seconds).ok())
         .flatten()

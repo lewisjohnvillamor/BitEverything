@@ -5,6 +5,8 @@
     <color name="ink">#15181E</color>
     <color name="muted">#5A6270</color>
     <color name="accent">#1259E8</color>
+    <color name="chosen">#DCE8FF</color>
+    <color name="notice_action">#7DB2FF</color>
     <color name="on_accent">#FFFFFF</color>
     <color name="icon_background">#1F74F2</color>
 </resources>

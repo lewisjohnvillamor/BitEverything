@@ -5,13 +5,14 @@
 //! takes no power. What was indexed stays searchable, and `start` checks it
 //! against the disk again.
 use crate::{
-    documents,
+    documents, export,
     texts::{Found, Next, Of, Texts, arrange},
 };
 use biteverything::{
     filters,
     index::{self, Kind, Settings, Snapshot},
     opened::{self, Keeper, Opened},
+    report::{self, Usage},
     search::{Query, Results},
 };
 use std::{
@@ -57,6 +58,7 @@ enum Request {
     Index(u64, Arc<Snapshot>),
 }
 
+#[derive(Clone)]
 struct Ask {
     query: Query,
     // What to look for inside, when not only in names.
@@ -72,6 +74,8 @@ type Held = Arc<Mutex<Option<(u64, Arc<Snapshot>)>>>;
 const PACE: Duration = Duration::from_millis(500);
 /// The longest such a pause gets, for searches that read files.
 const REST: Duration = Duration::from_secs(60);
+/// How many of the largest files `usage` names.
+const LARGEST: usize = 100;
 /// How often to look whether there is a document to read.
 const WAIT: Duration = Duration::from_millis(250);
 
@@ -148,6 +152,8 @@ pub struct Session {
     pictures: Arc<Mutex<Texts>>,
     documents: Arc<Mutex<Texts>>,
     reading: Mutex<Reading>,
+    // What was asked for last, for `export`.
+    asked: Mutex<Option<Ask>>,
 }
 
 #[derive(Default)]
@@ -191,6 +197,7 @@ impl Session {
             pictures,
             documents,
             reading: Mutex::default(),
+            asked: Mutex::default(),
         }
     }
 
@@ -340,6 +347,7 @@ impl Session {
     }
 
     fn ask(&self, query: Ask) -> u64 {
+        *lock(&self.asked) = Some(query.clone());
         let id = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.tx.send(Request::Search(id, query));
         id
@@ -347,6 +355,51 @@ impl Session {
 
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
         lock(&self.held).as_ref().map(|h| h.1.clone())
+    }
+
+    /// The folders indexed.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        lock(&self.state).settings.roots.clone()
+    }
+
+    /// Write everything the latest search finds to `file`, as a table, and
+    /// return how many that are. `loose` when the page shown is of close
+    /// matches.
+    pub fn export(&self, file: &Path, loose: bool) -> Result<usize, String> {
+        let ask = lock(&self.asked).clone();
+        let (Some(mut ask), Some(snapshot)) = (ask, self.snapshot()) else {
+            return Err("The index is not ready yet.".into());
+        };
+        ask.query.limit = usize::MAX;
+        let texts = seen(&ask, &snapshot, [&self.pictures, &self.documents], || false);
+        let files = match &ask.inside {
+            Some(text) if !readable(&ask.query, text) => no_files(&snapshot, Duration::ZERO, false),
+            _ if loose => ask.query.loosely(snapshot, || false).unwrap_or_default(),
+            _ => ask.query.search(snapshot, || false).unwrap_or_default(),
+        };
+        if let Some(problem) = files.problem {
+            return Err(problem);
+        }
+        let mut out = std::fs::File::create(file).map(std::io::BufWriter::new);
+        let done = out.as_mut().map_err(|e| export::reason(e)).and_then(|out| {
+            export::table(&files, out)
+                .and_then(|()| export::more(&texts, out))
+                .and_then(|()| std::io::Write::flush(out))
+                .map_err(|e| export::reason(&e))
+        });
+        done.map(|()| texts.len() + files.hits.len())
+    }
+
+    /// What takes the space in `folder`, or in every folder indexed. None
+    /// while the first index is still being made.
+    pub fn usage(&self, folder: Option<&Path>) -> Option<Usage> {
+        let snapshot = self.snapshot()?;
+        let totals = snapshot.sizes.at(&snapshot)?;
+        let all = report::locations(&snapshot);
+        // The one storage of most phones is no choice to give.
+        let only = all.first().filter(|_| all.len() == 1);
+        let folder = folder.or(only.map(|p| &**p));
+        report::usage(&snapshot, &totals, folder, &all, LARGEST)
     }
 
     /// The next picture whose text is to be recognised.
@@ -409,6 +462,49 @@ fn no_files(snapshot: &Arc<Snapshot>, elapsed: Duration, partial: bool) -> Resul
     none
 }
 
+// Whether files are read for `text`: not for a letter or none, nor among
+// kinds with no plain text in them.
+fn readable(query: &Query, text: &str) -> bool {
+    let reads = matches!(query.kind, None | Some(Kind::Document | Kind::Code));
+    reads && text.chars().count() >= 2
+}
+
+// The pictures and documents with the text asked for in them.
+fn seen(
+    ask: &Ask,
+    snapshot: &Arc<Snapshot>,
+    texts: [&Mutex<Texts>; 2],
+    stale: impl Fn() -> bool + Sync,
+) -> Vec<Found> {
+    let mut found = vec![];
+    let Some(text) = &ask.inside else {
+        return found;
+    };
+    if text.chars().count() < 2 {
+        return found;
+    }
+    let query = &ask.query;
+    for (texts, of) in texts.iter().zip([Kind::Image, Kind::Document]) {
+        if query.kind.is_none_or(|k| k == of) {
+            found.extend(lock(texts).search(text, snapshot));
+        }
+    }
+    let among = (!ask.filters.is_empty() && !found.is_empty()).then(|| {
+        // The filters alone, over files that can be among these.
+        let kinds = documents::KINDS.join(",");
+        let filters = &ask.filters;
+        let all = Query {
+            text: format!("{filters} ext:{kinds},jpg,jpeg,png,webp,heic,bmp,avif,gif"),
+            limit: usize::MAX,
+            ..query.clone()
+        };
+        let files = all.search(snapshot.clone(), stale).unwrap_or_default();
+        (0..files.hits.len()).map(|i| files.path(i)).collect()
+    });
+    arrange(&mut found, query.sort, among.as_ref());
+    found
+}
+
 // Answers what is asked until nobody can ask any more.
 fn answer(
     requests: Receiver<Request>,
@@ -463,49 +559,12 @@ fn answer(
                 Request::Known => known = true,
             }
         }
-        let (
-            Some((_, snapshot)),
-            Some((
-                id,
-                Ask {
-                    query,
-                    inside,
-                    filters,
-                },
-            )),
-        ) = (&held, &wanted)
-        else {
+        let (Some((_, snapshot)), Some((id, ask))) = (&held, &wanted) else {
             continue;
         };
-        let seen = || {
-            let mut found = vec![];
-            let Some(text) = inside else {
-                return found;
-            };
-            if text.chars().count() < 2 {
-                return found;
-            }
-            for (texts, of) in texts.iter().zip([Kind::Image, Kind::Document]) {
-                if query.kind.is_none_or(|k| k == of) {
-                    found.extend(lock(texts).search(text, snapshot));
-                }
-            }
-            let among = (!filters.is_empty() && !found.is_empty()).then(|| {
-                // The filters alone, over files that can be among these.
-                let kinds = documents::KINDS.join(",");
-                let text = format!("{filters} ext:{kinds},jpg,jpeg,png,webp,heic,bmp,avif,gif");
-                let all = Query {
-                    text,
-                    limit: usize::MAX,
-                    ..query.clone()
-                };
-                let files = all.search(snapshot.clone(), || latest.load(Ordering::Relaxed) != *id);
-                let files = files.unwrap_or_default();
-                (0..files.hits.len()).map(|i| files.path(i)).collect()
-            });
-            arrange(&mut found, query.sort, among.as_ref());
-            found
-        };
+        let stale = || latest.load(Ordering::Relaxed) != *id;
+        let seen = || seen(ask, snapshot, [&texts[0], &texts[1]], stale);
+        let Ask { query, inside, .. } = ask;
         if !asked && !(changed && Instant::now() >= next) {
             // One more text is no reason to read every file again.
             if known && Instant::now() >= look {
@@ -530,14 +589,12 @@ fn answer(
             continue;
         }
         let began = Instant::now();
-        let stale = || latest.load(Ordering::Relaxed) != *id;
         let done = |from: Instant| Instant::now() + (from.elapsed() * 10).clamp(PACE, REST);
         // These show at once, before any file is read. Of a letter or
         // none, and of kinds with no text in them, nothing is read.
         if let Some(text) = inside {
             let texts = seen();
-            let reads = matches!(query.kind, None | Some(Kind::Document | Kind::Code));
-            if !reads || text.chars().count() < 2 {
+            if !readable(query, text) {
                 let files = no_files(snapshot, began.elapsed(), false);
                 last = Some((query.clone(), files.basis()));
                 sink.found(*id, Page { texts, files });

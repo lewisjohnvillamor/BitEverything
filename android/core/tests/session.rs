@@ -396,3 +396,35 @@ fn documents_are_read_and_found_with_filters() {
     fs::remove_file(place.files().join("letter.pdf")).unwrap();
     seen.total(id, 1);
 }
+
+#[test]
+fn exports_everything_and_says_what_takes_room() {
+    let p = Place::new("export");
+    for i in 0..30 {
+        fs::write(p.0.join(format!("files/list {i}.txt")), "x".repeat(i)).unwrap();
+    }
+    fs::create_dir(p.0.join("files/big")).unwrap();
+    fs::write(p.0.join("files/big/film.mp4"), vec![0; 5000]).unwrap();
+    let seen = Arc::new(Seen::default());
+    let session = p.session(&seen);
+    session.start();
+    seen.settled(84);
+    let id = session.search(Query {
+        text: "list".into(),
+        limit: 5,
+        ..Query::default()
+    });
+    seen.total(id, 30);
+    let file = p.0.join("out.csv");
+    assert_eq!(session.export(&file, false), Ok(30));
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 31);
+    assert!(text.contains("\"list 7.txt\""));
+    let usage = session.usage(None).unwrap();
+    assert_eq!((usage.files, usage.bytes), (82, 5000 + 435 + 51));
+    assert_eq!((&*usage.items[0].name, usage.items[0].bytes), ("big", 5000));
+    assert_eq!(usage.largest[0].name, "film.mp4");
+    let big = session.usage(Some(&p.0.join("files/big"))).unwrap();
+    assert_eq!(big.items.len(), 1);
+    assert!(session.usage(Some(&p.0.join("files/no"))).is_none());
+}

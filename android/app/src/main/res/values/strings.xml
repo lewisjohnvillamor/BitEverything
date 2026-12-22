@@ -34,8 +34,6 @@
     <string name="sort_newest">Newest first</string>
     <string name="sort_largest">Largest first</string>
     <string name="hidden">Include hidden files</string>
-    <string name="open">Open</string>
-    <string name="look_inside">Search inside</string>
     <string name="share">Share</string>
     <string name="show_folder">Search its folder</string>
     <string name="copy_path">Copy path</string>
@@ -53,4 +51,76 @@
     <string name="grant_title">Let BitEverything see your files</string>
     <string name="grant_why">Android asks for “All files access” before an app can search every folder. The list of names stays on this phone: the app has no internet permission.</string>
     <string name="allow">Open settings</string>
+    <string name="close_choice">Stop selecting</string>
+    <string name="select_all">Select all</string>
+    <string name="chosen">%1$s selected</string>
+    <string name="more_actions">More</string>
+    <string name="move">Move</string>
+    <string name="copy">Copy</string>
+    <string name="rename">Rename</string>
+    <string name="to_trash">Trash</string>
+    <string name="undo">Undo</string>
+    <string name="stop">Stop</string>
+    <string name="back">Back</string>
+    <string name="up">Up</string>
+    <string name="pick">Where to?</string>
+    <string name="phone">Phone storage</string>
+    <string name="move_here">Move here</string>
+    <string name="copy_here">Copy here</string>
+    <string name="new_folder">New folder</string>
+    <string name="create">Create</string>
+    <string name="exists">That name is taken</string>
+    <string name="bad_name">That name does not work here</string>
+    <string name="too_many">Share up to %1$d files at a time</string>
+    <string name="renamed">Renamed to %1$s</string>
+    <string name="trashing">Moving to the trash: %1$d of %2$d</string>
+    <string name="moving">Moving: %1$d of %2$d</string>
+    <string name="copying">Copying: %1$d of %2$d</string>
+    <string name="undoing">Putting back: %1$d of %2$d</string>
+    <string name="deleting">Deleting: %1$d of %2$d</string>
+    <string name="and_more">And %1$d more</string>
+    <plurals name="trashed">
+        <item quantity="one">%1$d item moved to the trash</item>
+        <item quantity="other">%1$d items moved to the trash</item>
+    </plurals>
+    <plurals name="moved">
+        <item quantity="one">%1$d item moved to</item>
+        <item quantity="other">%1$d items moved to</item>
+    </plurals>
+    <plurals name="copied">
+        <item quantity="one">%1$d item copied to</item>
+        <item quantity="other">%1$d items copied to</item>
+    </plurals>
+    <plurals name="restored">
+        <item quantity="one">%1$d item put back</item>
+        <item quantity="other">%1$d items put back</item>
+    </plurals>
+    <plurals name="failed">
+        <item quantity="one">%1$d item was left as it is</item>
+        <item quantity="other">%1$d items were left as they are</item>
+    </plurals>
+    <plurals name="for_good">
+        <item quantity="one">Delete %1$d item for good?</item>
+        <item quantity="other">Delete %1$d items for good?</item>
+    </plurals>
+    <string name="no_way_back">This cannot be undone.</string>
+    <string name="delete">Delete</string>
+    <string name="delete_for_good">Delete for good</string>
+    <string name="restore">Put back</string>
+    <string name="trash">Trash</string>
+    <string name="empty_trash">Empty trash</string>
+    <string name="trash_empty">Nothing in the trash</string>
+    <string name="trash_about">%1$s in the trash. It stays until you delete it here</string>
+    <string name="storage">Storage</string>
+    <string name="by_folder">By folder</string>
+    <string name="largest">Largest files</string>
+    <string name="storage_about">%1$s. Files: %2$s, folders: %3$s</string>
+    <string name="adding_up">Adding up sizes…</string>
+    <string name="export">Export results…</string>
+    <string name="export_name" translatable="false">BitEverything results.csv</string>
+    <plurals name="exported">
+        <item quantity="one">%1$d result saved</item>
+        <item quantity="other">%1$d results saved</item>
+    </plurals>
+    <string name="not_exported">Not saved: %1$s</string>
 </resources>

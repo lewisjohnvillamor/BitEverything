@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import java.io.File;
+import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
@@ -104,6 +105,13 @@ final class Engine {
         }
     }
 
+    /** The next screen may be listening already. */
+    void unlisten(Listener from) {
+        if (listener == from) {
+            listener = null;
+        }
+    }
+
     /** Bring the index up to date, now that someone is looking. */
     void start() {
         // A memory card may have come or gone meanwhile.
@@ -189,6 +197,58 @@ final class Engine {
         return documents(at);
     }
 
+    // What follows is not for the main thread. Each says in an exception, in
+    // words for the person, why it was not done.
+
+    /** Give a file another name, and return its path then. */
+    String rename(String path, String name) throws IOException {
+        return rename(at, path, name);
+    }
+
+    /** Move to the trash, and return where in there. */
+    String trash(String path) throws IOException {
+        return trash(at, path);
+    }
+
+    /** Put back something `trash` returned, and return where that is. */
+    String restore(String path) throws IOException {
+        return restore(at, path);
+    }
+
+    /** Delete something in the trash for good. */
+    void delete(String path) throws IOException {
+        delete(at, path);
+    }
+
+    /** Copy or move into a folder, and return where it is there. */
+    String place(String path, String folder, boolean cut) throws IOException {
+        return place(at, path, folder, cut);
+    }
+
+    /** What is in the trash, as JSON. See core/src/bridge.rs. */
+    String thrown() throws IOException {
+        return thrown(at);
+    }
+
+    /** What takes the space in a folder, or in all, as JSON, or null. */
+    String usage(String folder) throws IOException {
+        return usage(at, folder);
+    }
+
+    /** Write every result of the latest search to a file. */
+    long export(String file, boolean loose) throws IOException {
+        return export(at, file, loose);
+    }
+
+    /** Where something was last moved or copied to, or null. */
+    String lastFolder() {
+        return kept.getString("folder", null);
+    }
+
+    void setLastFolder(String path) {
+        kept.edit().putString("folder", path).apply();
+    }
+
     static boolean allowed(Context context) {
         return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
                 : context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -196,7 +256,7 @@ final class Engine {
     }
 
     // The phone's own storage and any memory card or USB drive.
-    private String[] roots() {
+    String[] roots() {
         Set<String> all = new LinkedHashSet<>();
         all.add(Environment.getExternalStorageDirectory().getPath());
         if (Build.VERSION.SDK_INT >= 30) {
@@ -294,6 +354,25 @@ final class Engine {
     private static native long progress(long at);
 
     private static native long documents(long at);
+
+    private static native String rename(long at, String path, String name) throws IOException;
+
+    private static native String trash(long at, String path) throws IOException;
+
+    private static native String restore(long at, String path) throws IOException;
+
+    private static native void delete(long at, String path) throws IOException;
+
+    /** End the copy under way and those after it, or let them run again. */
+    static native void stop(boolean stop);
+
+    private static native String place(long at, String path, String folder, boolean cut) throws IOException;
+
+    private static native String thrown(long at) throws IOException;
+
+    private static native String usage(long at, String folder) throws IOException;
+
+    private static native long export(long at, String file, boolean loose) throws IOException;
 
     private static native void forgetPictures(long at);
 

@@ -10,6 +10,9 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
     <!-- Keeps the hourly look at new pictures, if turned on, over a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -39,6 +42,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".TrashActivity"
+            android:exported="false"
+            android:label="@string/trash" />
+        <activity
+            android:name=".StorageActivity"
+            android:exported="false"
+            android:label="@string/storage" />
 
         <service
             android:name=".PictureJob"

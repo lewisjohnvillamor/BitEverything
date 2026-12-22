@@ -209,11 +209,26 @@ fn only_case(_: &Path, _: &Path) -> bool {
     false
 }
 
+#[cfg(unix)]
+fn look_and_move(from: &Path, to: &Path) -> io::Result<()> {
+    match to.symlink_metadata() {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
 /// Move `from` to `to` on the same disk, unless there is something at `to`.
 /// The system checks and moves in one step, so nothing is written over even
 /// when another program creates the same name at that moment.
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(unix)]
+    // Android has such a call since version 11, and may end an app that makes
+    // it before that. Its shared storage cannot do both in one step anyway.
+    #[cfg(target_os = "android")]
+    {
+        look_and_move(from, to)
+    }
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         use std::{
             ffi::{CString, c_char, c_int, c_uint},
@@ -259,11 +274,7 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         if !unknown {
             return Err(e);
         }
-        match to.symlink_metadata() {
-            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-            Err(gone) if gone.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-            Err(e) => Err(e),
-        }
+        look_and_move(from, to)
     }
     #[cfg(windows)]
     {

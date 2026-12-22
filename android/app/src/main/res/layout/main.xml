@@ -6,6 +6,41 @@
     android:orientation="vertical">
 
     <LinearLayout
+        android:id="@+id/choosing"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:gravity="center_vertical"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/none"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:background="?android:selectableItemBackgroundBorderless"
+            android:contentDescription="@string/close_choice"
+            android:src="@drawable/clear" />
+
+        <TextView
+            android:id="@+id/chosen"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="@color/ink"
+            android:textSize="20sp" />
+
+        <Button
+            android:id="@+id/every"
+            style="?android:borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/select_all"
+            android:textColor="@color/accent" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/searching"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="12dp"
@@ -180,5 +215,22 @@
             android:textColor="@color/muted"
             android:textSize="16sp"
             android:visibility="gone" />
+
+        <include layout="@layout/notice" />
     </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/deeds"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/field"
+        android:visibility="gone">
+
+        <Button android:id="@+id/share" style="@style/Deed" android:text="@string/share" />
+        <Button android:id="@+id/move" style="@style/Deed" android:text="@string/move" />
+        <Button android:id="@+id/copy" style="@style/Deed" android:text="@string/copy" />
+        <Button android:id="@+id/rename" style="@style/Deed" android:text="@string/rename" />
+        <Button android:id="@+id/trash" style="@style/Deed" android:text="@string/to_trash" />
+        <Button android:id="@+id/others" style="@style/Deed" android:text="@string/more_actions" />
+    </LinearLayout>
 </LinearLayout>

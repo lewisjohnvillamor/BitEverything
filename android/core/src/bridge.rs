@@ -1,11 +1,13 @@
 //! What `Engine.java` calls. A page of results stays here and is read one
 //! row at a time, so a search costs the same however many names it found.
 use crate::{
+    files,
     session::{Page, Session, Sink},
     texts::Next,
 };
 use biteverything::{
     index::{Kind, Settings},
+    report::Taken,
     search::{Query, Sort},
 };
 use jni::{
@@ -16,7 +18,10 @@ use jni::{
 use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
-    sync::Arc,
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 struct Listener {
@@ -100,10 +105,12 @@ fn settings(env: &mut JNIEnv, roots: &JObjectArray, hidden: jboolean) -> Setting
         let root = JString::from(env.get_object_array_element(roots, i).ok()?);
         Some(PathBuf::from(text(env, &root)))
     });
+    let roots: Vec<PathBuf> = roots.collect();
     Settings {
-        roots: roots.collect(),
+        // What is in the trash is not found any more.
+        excluded: roots.iter().map(|r| r.join(files::OWN)).collect(),
+        roots,
         hidden: hidden != 0,
-        excluded: vec![],
     }
 }
 
@@ -322,4 +329,172 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_documen
 ) -> jlong {
     let (read, all) = session(at).documents();
     (read as jlong) << 32 | all as jlong
+}
+
+// Hand over an answer, or throw what went wrong, in words for the person.
+fn give(env: &mut JNIEnv, answer: Result<String, String>) -> jstring {
+    match answer {
+        Ok(text) => env.new_string(text).map_or(null_mut(), |s| s.into_raw()),
+        Err(why) => {
+            let _ = env.throw_new("java/io/IOException", why);
+            null_mut()
+        }
+    }
+}
+
+fn shown(path: PathBuf) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_rename(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+    name: JString,
+) -> jstring {
+    let (path, name) = (text(&mut env, &path), text(&mut env, &name));
+    let done = files::rename(Path::new(&path), &name, &session(at).roots());
+    give(&mut env, done.map(shown))
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_trash(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+) -> jstring {
+    let path = text(&mut env, &path);
+    let done = files::trash(Path::new(&path), &session(at).roots());
+    give(&mut env, done.map(shown))
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_restore(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+) -> jstring {
+    let path = text(&mut env, &path);
+    let done = files::restore(Path::new(&path), &session(at).roots());
+    give(&mut env, done.map(shown))
+}
+
+/// Delete something in the trash for good.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_delete(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+) {
+    let path = text(&mut env, &path);
+    if let Err(why) = files::delete(Path::new(&path), &session(at).roots()) {
+        let _ = env.throw_new("java/io/IOException", why);
+    }
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the copy under way, and any after it, is to stop.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_stop(
+    _: JNIEnv,
+    _: JClass,
+    stop: jboolean,
+) {
+    STOP.store(stop != 0, Ordering::Release);
+}
+
+/// Copy or move into a folder. One at a time.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_place(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+    folder: JString,
+    cut: jboolean,
+) -> jstring {
+    static TIDY: Once = Once::new();
+    let roots = session(at).roots();
+    TIDY.call_once(|| files::tidy(&roots));
+    let (path, folder) = (text(&mut env, &path), text(&mut env, &folder));
+    let stop = || STOP.load(Ordering::Acquire);
+    let (path, folder) = (Path::new(&path), Path::new(&folder));
+    let done = files::place(path, folder, cut != 0, &roots, &stop);
+    give(&mut env, done.map(shown))
+}
+
+/// What is in the trash, as JSON: `[[path, from, time, size, kind], ...]`.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_thrown(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+) -> jstring {
+    let all = files::thrown(&session(at).roots());
+    let all: Vec<_> = all
+        .into_iter()
+        .map(|t| {
+            let kind = match t.folder {
+                true => Kind::Folder,
+                false => Kind::of(&t.from.to_string_lossy()),
+            };
+            (shown(t.path), shown(t.from), t.time, t.size, kind as i32)
+        })
+        .collect();
+    let json = serde_json::to_string(&all).map_err(|e| e.to_string());
+    give(&mut env, json)
+}
+
+/// What takes the space in a folder, or in all, as JSON. Null while there is
+/// no whole index.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_usage(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    folder: JString,
+) -> jstring {
+    let folder = (!folder.is_null()).then(|| PathBuf::from(text(&mut env, &folder)));
+    let Some(usage) = session(at).usage(folder.as_deref()) else {
+        return null_mut();
+    };
+    let rows = |all: Vec<Taken>| -> Vec<_> {
+        let all = all.into_iter();
+        all.map(|t| (shown(t.path), t.bytes, t.kind as i32))
+            .collect()
+    };
+    let json = serde_json::json!({
+        "bytes": usage.bytes,
+        "files": usage.files,
+        "folders": usage.folders,
+        "items": rows(usage.items),
+        "smaller": usage.smaller,
+        "largest": rows(usage.largest),
+    });
+    give(&mut env, Ok(json.to_string()))
+}
+
+/// Write the results of the latest search to a file, and say how many.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_export(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    file: JString,
+    loose: jboolean,
+) -> jlong {
+    let file = text(&mut env, &file);
+    match session(at).export(Path::new(&file), loose != 0) {
+        Ok(count) => count as jlong,
+        Err(why) => {
+            let _ = env.throw_new("java/io/IOException", why);
+            0
+        }
+    }
 }

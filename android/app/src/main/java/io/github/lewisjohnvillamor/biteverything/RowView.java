@@ -24,8 +24,9 @@ final class RowView extends View {
         0xFF6B7280, 0xFFB45309, 0xFF1D4ED8, 0xFF047857, 0xFF7E22CE, 0xFFBE185D, 0xFF92400E, 0xFF0F766E,
     };
     private static final int FOLDER = 1;
-    private static final String HOME = Environment.getExternalStorageDirectory().getPath();
+    static final String HOME = Environment.getExternalStorageDirectory().getPath();
 
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint letters = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -38,6 +39,9 @@ final class RowView extends View {
     private String folder = "";
     private String facts = "";
     private String mark = "";
+    private String said = "";
+    private float share = -1;
+    private final int chosen;
     // As cut to the width there is.
     private CharSequence nameShown = "";
     private CharSequence folderShown = "";
@@ -46,6 +50,8 @@ final class RowView extends View {
         super(context);
         unit = getResources().getDisplayMetrics().density;
         dates = DateFormat.getMediumDateFormat(context);
+        chosen = context.getColor(R.color.chosen);
+        fill.setColor(context.getColor(R.color.accent));
         title.setColor(context.getColor(R.color.ink));
         title.setTextSize(sp(16));
         small.setColor(context.getColor(R.color.muted));
@@ -68,13 +74,28 @@ final class RowView extends View {
         name = path.substring(cut + 1);
         folder = shorten(path.substring(0, Math.max(cut, 0)));
         String date = told[1] == 0 ? "" : dates.format(new Date(told[1] * 1000));
-        facts = kind == FOLDER ? date
-                : Formatter.formatShortFileSize(getContext(), told[0]) + (date.isEmpty() ? "" : " · " + date);
+        // What a folder holds is known only where it was added up.
+        String size = kind == FOLDER && told[0] == 0 ? ""
+                : Formatter.formatShortFileSize(getContext(), told[0]);
+        facts = size.isEmpty() || date.isEmpty() ? size + date : size + " · " + date;
         mark = kind == FOLDER ? "" : extension(name);
         badge.setColor(COLOURS[kind >= 0 && kind < COLOURS.length ? kind : 0]);
         String what = kind == FOLDER ? getContext().getString(R.string.folder) + ", " : "";
-        setContentDescription(what + name + ", " + folder + ", " + facts);
+        said = what + name + ", " + folder + ", " + facts;
+        setContentDescription(said);
         fit();
+        invalidate();
+    }
+
+    /** Mark the row as chosen, after `show`. */
+    void choose(boolean is) {
+        setBackgroundColor(is ? chosen : 0);
+        setContentDescription(is ? getContext().getString(R.string.chosen, said) : said);
+    }
+
+    /** Fill this part of a bar beneath the row. None when less than 0. */
+    void fill(float share) {
+        this.share = share;
         invalidate();
     }
 
@@ -141,5 +162,10 @@ final class RowView extends View {
         line += title.descent() + 2 * unit - small.ascent();
         canvas.drawText(folderShown, 0, folderShown.length(), left(), line, small);
         canvas.drawText(facts, right() - small.measureText(facts), line, small);
+        if (share >= 0) {
+            float end = left() + (right() - left()) * Math.min(share, 1);
+            float base = getHeight() - 3 * unit;
+            canvas.drawRoundRect(left(), base, Math.max(end, left() + 2 * unit), base + 2 * unit, unit, unit, fill);
+        }
     }
 }
