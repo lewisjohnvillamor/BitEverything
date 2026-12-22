@@ -31,6 +31,10 @@ pub fn retry(last: Duration, worked: Duration) -> Duration {
 // A folder rests this many times what taking in its last change took. Any
 // rest shorter than a burst is waited for is none at all.
 const TIMES: u32 = 20;
+// A disk that stalls once makes a small folder look costly, and its last
+// change is not to wait long for that. A folder that is costly each time is
+// held back by the share all changes have together.
+const LONGEST: Duration = Duration::from_secs(5);
 const BURST: Duration = Duration::from_millis(100);
 // With more names than this waiting, the folder is listed whole instead.
 const NAMES: usize = 4096;
@@ -119,8 +123,13 @@ impl Changes {
 
     /// Taking in what changed in `folder` took `cost`.
     pub fn done(&mut self, folder: &Path, cost: Duration) {
-        let rest = rest(cost, TIMES, Duration::ZERO);
+        let rest = rest(cost, TIMES, Duration::ZERO).min(LONGEST);
         if rest >= BURST {
+            if rest >= Duration::from_secs(1) {
+                crate::index::trace(|| {
+                    format!("{} took {cost:.1?}, rests {rest:.1?}", folder.display())
+                });
+            }
             self.resting
                 .insert(folder.to_owned(), Instant::now() + rest);
         }
@@ -190,7 +199,7 @@ mod tests {
         assert_eq!(changes.next(now), Some(Duration::ZERO));
         assert_eq!(changes.due(now), [busy]);
         assert!(changes.take(busy).unwrap().names.is_none());
-        changes.done(busy, SECOND);
+        changes.done(busy, SECOND / 10);
         assert!(changes.next(now).is_none());
 
         // Changed again while it rests, it waits. Another folder does not.
@@ -205,8 +214,19 @@ mod tests {
         assert_eq!(changes.next(now), Some(Duration::ZERO));
         changes.take(quiet);
         let left = changes.next(now).unwrap();
-        assert!(left > SECOND * 19, "{left:?}");
-        assert_eq!(changes.due(now + SECOND * 21), [busy]);
+        assert!(left > SECOND && left < SECOND * 3, "{left:?}");
+        assert_eq!(changes.due(now + SECOND * 3), [busy]);
+    }
+
+    // As when the disk stalls while a small folder is listed.
+    #[test]
+    fn a_folder_slow_to_list_once_does_not_hide_its_last_change_for_long() {
+        let mut changes = Changes::default();
+        let folder = Path::new("small");
+        changes.done(folder, SECOND * 2);
+        changes.whole(folder, 0);
+        let left = changes.next(Instant::now()).unwrap();
+        assert!(left > SECOND * 4 && left <= SECOND * 5, "{left:?}");
     }
 
     #[test]

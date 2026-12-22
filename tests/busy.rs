@@ -243,7 +243,7 @@ fn agrees(engine: &Engine, tree: &Path) -> Duration {
         if held == wanted {
             return began.elapsed();
         }
-        if began.elapsed().as_secs() >= 25 {
+        if began.elapsed().as_secs() >= 15 {
             let missing: Vec<_> = (wanted.iter())
                 .filter(|(p, size)| held.get(*p) != Some(size))
                 .map(|(p, size)| (p, size, held.get(p)))
