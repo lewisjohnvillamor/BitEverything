@@ -162,13 +162,16 @@ impl Selection {
     }
 
     /// Keep to what the new rows still hold. A file that left the list is no
-    /// longer picked, since nobody could see that it was.
-    pub fn follow(&mut self, rows: &impl Rows) {
+    /// longer picked, since nobody could see that it was. When that leaves
+    /// none, the row is returned for the arrow keys to go on from: that of
+    /// the first thing after what was picked.
+    pub fn follow(&mut self, old: &impl Rows, rows: &impl Rows) -> Option<usize> {
         self.sum = None;
         if self.items.is_empty() {
-            return;
+            return None;
         }
         if self.items.len() <= FEW {
+            let was = self.items.clone();
             self.items.retain(|path, size| {
                 let row = rows.position(path);
                 if let Some(row) = row {
@@ -176,7 +179,11 @@ impl Selection {
                 }
                 row.is_some()
             });
-            return;
+            return self
+                .items
+                .is_empty()
+                .then(|| after(&was, old, rows))
+                .flatten();
         }
         let mut kept = HashMap::with_capacity(self.items.len());
         for i in 0..rows.len() {
@@ -187,7 +194,11 @@ impl Selection {
                 }
             }
         }
-        self.items = kept;
+        let gone = std::mem::replace(&mut self.items, kept);
+        self.items
+            .is_empty()
+            .then(|| after(&gone, old, rows))
+            .flatten()
     }
 
     /// The paths picked, in the order they are listed.
@@ -207,6 +218,18 @@ impl Selection {
         }
         found
     }
+}
+
+// Where in the `new` rows the first thing is that came after the first of the
+// `gone` ones: right below what lay above it, whatever else came or went.
+fn after(gone: &HashMap<PathBuf, Option<u64>>, old: &impl Rows, new: &impl Rows) -> Option<usize> {
+    let first = (0..old.len()).find(|&i| gone.contains_key(&old.path(i)))?;
+    let mut above = (0..first).rev().take(50);
+    Some(
+        above
+            .find_map(|i| new.position(&old.path(i)))
+            .map_or(0, |i| i + 1),
+    )
 }
 
 #[cfg(test)]
@@ -319,13 +342,21 @@ mod tests {
             }
             // New files on top, a gone, b gone, the rest in another order.
             let now = rows("x y l k j i h g f e d c");
-            s.follow(&now);
+            assert_eq!(s.follow(&list, &now), None);
             assert!(!s.contains(Path::new("b")) && !s.contains(Path::new("x")));
             let left = if few { "c" } else { "l k j i h g f e d c" };
             assert_eq!(picked(&s, &now), left);
         }
+        // The arrow keys go on right after what went.
+        for (now, at) in [("a e f", 1), ("x a y e f", 2), ("e f", 0)] {
+            s.only(&list, 1);
+            s.reach(&list, 0, 3, false);
+            assert_eq!(s.follow(&list, &rows(now)), Some(at), "{now}");
+        }
+        s.only(&list, 0);
+        s.reach(&list, 0, 11, false);
         // Everything picked is gone: nothing stands in for it.
-        s.follow(&rows("x y z"));
+        assert_eq!(s.follow(&list, &rows("x y z")), Some(0));
         assert!(s.chosen() && s.is_empty());
         assert_eq!(picked(&s, &rows("x y z")), "");
     }

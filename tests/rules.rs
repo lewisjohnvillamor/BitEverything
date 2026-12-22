@@ -258,3 +258,33 @@ fn settings_from_before_patterns_still_load() {
         ["node_modules"]
     );
 }
+
+/// A location inside another is part of that one, so a name left out there is
+/// left out in it as well. The index and what is said of a path agree.
+#[test]
+fn a_location_inside_another_goes_by_the_rules_of_that_one() {
+    let temp = Temp::new("nested");
+    write(
+        &temp.0,
+        &[
+            "work/a.txt",
+            "work/node_modules/kept/a.txt",
+            "far/node_modules/kept/a.txt",
+        ],
+    );
+    let mut settings = settings(&temp.0.join("work"), &["node_modules"]);
+    for more in ["work/node_modules/kept", "far/node_modules/kept"] {
+        settings.roots.push(temp.0.join(more));
+    }
+    let engine = Engine::start(&settings, None);
+    let found = held(&engine.settled(), &temp.0);
+    engine.finish();
+    for (file, there) in [
+        ("work/a.txt", true),
+        ("work/node_modules/kept/a.txt", false),
+        ("far/node_modules/kept/a.txt", true),
+    ] {
+        assert_eq!(settings.allows(&temp.0.join(file)), there, "{file}");
+        assert_eq!(found.contains(file), there, "{file}");
+    }
+}

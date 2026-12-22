@@ -1315,11 +1315,11 @@ impl Run {
     }
 
     /// The live folders whose path `keep` accepts, as a run of their own.
-    pub fn filter(&self, keep: impl Fn(&Path) -> bool) -> Run {
+    pub fn filter(&self, mut keep: impl FnMut(&Path) -> bool) -> Run {
         let mut b = Builder::default();
         let mut all = true;
         self.each(|f, p| {
-            if keep(&path_of(p)) {
+            if keep(path_ref(p)) {
                 b.copy(f.block, f.index, p);
             } else {
                 all = false;
@@ -1339,7 +1339,7 @@ impl Run {
     ) -> Run {
         let mut b = Builder::default();
         let mut same = true;
-        self.each(|f, p| match change(f, &path_of(p)) {
+        self.each(|f, p| match change(f, path_ref(p)) {
             Some(dir) => {
                 b.push(&dir);
                 same = false;

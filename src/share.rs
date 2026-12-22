@@ -397,6 +397,25 @@ impl Line for std::os::unix::net::UnixStream {
     }
 }
 
+/// The answering that `serve` began.
+pub struct Serving {
+    knock: Arc<dyn Fn() + Send + Sync>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Serving {
+    /// Once `stop` is set, wait a moment for the file that says where to ask
+    /// to be taken away. A program that ends sooner leaves it and its secret
+    /// behind, for whoever has the port next.
+    pub fn end(self) {
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        (self.knock)();
+        while !self.thread.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// Answer searches of `latest` until `stop` is set, and say where in
 /// `file`. Returns at once; the answering goes on in the background.
 pub fn serve(
@@ -404,7 +423,7 @@ pub fn serve(
     roots: Vec<PathBuf>,
     latest: Arc<Mutex<Option<Arc<Snapshot>>>>,
     stop: Arc<AtomicBool>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Serving> {
     // A Flatpak sandbox without network access has a loopback of its own,
     // which nothing outside it reaches.
     let local = flatpak().and_then(|_| runtime());
@@ -418,7 +437,7 @@ fn serve_at(
     latest: Arc<Mutex<Option<Arc<Snapshot>>>>,
     stop: Arc<AtomicBool>,
     local: Option<PathBuf>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Serving> {
     let token = secret();
     #[cfg(unix)]
     if let Some(folder) = local {
@@ -441,7 +460,7 @@ fn serve_at(
             let socket = socket.clone();
             move || drop(std::os::unix::net::UnixStream::connect(&socket))
         };
-        listen(
+        return Ok(listen(
             accept,
             knock,
             file,
@@ -450,8 +469,7 @@ fn serve_at(
             stop,
             token,
             Some(socket),
-        );
-        return Ok(());
+        ));
     }
     #[cfg(not(unix))]
     let _ = local;
@@ -471,8 +489,9 @@ fn serve_at(
             Duration::from_millis(500),
         ))
     };
-    listen(accept, knock, file, roots, latest, stop, token, None);
-    Ok(())
+    Ok(listen(
+        accept, knock, file, roots, latest, stop, token, None,
+    ))
 }
 
 // `accept` waits for the next asker however long that takes, so an idle app
@@ -480,14 +499,16 @@ fn serve_at(
 #[allow(clippy::too_many_arguments)]
 fn listen<S: Line>(
     mut accept: impl FnMut() -> std::io::Result<S> + Send + 'static,
-    knock: impl Fn() + Send + 'static,
+    knock: impl Fn() + Send + Sync + 'static,
     file: PathBuf,
     roots: Vec<PathBuf>,
     latest: Arc<Mutex<Option<Arc<Snapshot>>>>,
     stop: Arc<AtomicBool>,
     token: String,
     socket: Option<PathBuf>,
-) {
+) -> Serving {
+    let knock: Arc<dyn Fn() + Send + Sync> = Arc::new(knock);
+    let again = knock.clone();
     let mine = token.clone();
     let roots = Arc::new(roots);
     let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -499,11 +520,11 @@ fn listen<S: Line>(
             == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         {
             if halt.load(Ordering::Relaxed) {
-                knock();
+                again();
             }
         }
     });
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let _ended = ended;
         while !stop.load(Ordering::Relaxed) {
             let Ok(stream) = accept() else {
@@ -582,6 +603,7 @@ fn listen<S: Line>(
             let _ = fs::remove_file(&file);
         }
     });
+    Serving { knock, thread }
 }
 
 /// Ask whichever program holds the live index, if one does.
@@ -811,6 +833,23 @@ mod tests {
         }
         assert!(!file.exists() && !socket.exists());
         assert!(ask_at(&file, &Request::default()).is_none());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_ends_leaves_no_endpoint_behind() {
+        let folder = std::env::temp_dir().join(format!("bit-ends-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let file = folder.join("share.json");
+        // More than once, since it was a matter of timing.
+        for _ in 0..10 {
+            let stop = Arc::new(AtomicBool::new(false));
+            let serving = serve_at(file.clone(), vec![], Arc::default(), stop.clone(), None);
+            assert!(file.exists());
+            stop.store(true, Ordering::Relaxed);
+            serving.unwrap().end();
+            assert!(!file.exists());
+        }
         let _ = fs::remove_dir_all(&folder);
     }
 

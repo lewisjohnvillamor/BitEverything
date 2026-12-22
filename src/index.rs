@@ -2131,14 +2131,11 @@ pub fn run(
     // A file read under other locations or exclusions names folders these
     // settings do not cover, until it is written again.
     let mut owed = saved.roots != settings.roots || saved.excluded != settings.excluded;
-    // Every saved folder was allowed when it was read. Only a location taken
-    // away or an exclusion added since can have changed that.
-    if !saved.roots.iter().all(|r| settings.roots.contains(r))
-        || !settings.excluded.iter().all(|e| saved.excluded.contains(e))
-    {
-        saved.run = saved.run.filter(|p| settings.allows(p));
+    if !saved.covered(&settings) {
+        let mut judge = rules::Judge::new(&settings);
+        saved.run = saved.run.filter(|p| judge.allows(p));
         for run in &mut saved.extra {
-            *run = run.filter(|p| settings.allows(p));
+            *run = run.filter(|p| judge.allows(p));
         }
     }
     // The folders that stay still list what a pattern now leaves out. What

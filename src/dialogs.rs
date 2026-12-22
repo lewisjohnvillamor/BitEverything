@@ -112,13 +112,43 @@ impl App {
             &mut self.draft.roots
         };
         if list.iter().any(|p| path.starts_with(p)) {
-            self.error = "This folder is already covered by a parent location.".into();
+            self.error = if exclude || self.draft.allows(&path) {
+                "This folder is already covered by a parent location."
+            } else {
+                "An excluded name leaves this folder out. Remove that name to search it."
+            }
+            .into();
             return false;
         }
         list.retain(|p| !p.starts_with(&path));
         list.push(path);
         self.error.clear();
         true
+    }
+
+    // Take in the folder typed in one of the two boxes. Whether there was
+    // nothing wrong with it.
+    fn folder_typed(&mut self, exclude: bool) -> bool {
+        let input = if exclude {
+            &mut self.excluding
+        } else {
+            &mut self.input
+        };
+        let text = input.trim().to_owned();
+        // A name alone is meant wherever it is.
+        let done = text.is_empty()
+            || if exclude && !text.contains(['/', '\\', ':']) {
+                self.exclude_name(&text)
+            } else {
+                self.add(text.into(), exclude)
+            };
+        // What went in leaves its box empty for the next.
+        if done && exclude {
+            self.excluding.clear();
+        } else if done {
+            self.input.clear();
+        }
+        done
     }
 
     pub(super) fn dialogs(&mut self, ctx: &Context) {
@@ -458,8 +488,9 @@ impl App {
                     save |= action_sized(ui, "Save", true, 96.).clicked();
                     close |= action_sized(ui, "Cancel", false, 96.).clicked();
                 }
-                // A name typed and not yet added is meant as well.
-                if save && self.name_typed() {
+                // What is typed and not yet added is meant as well.
+                if save && self.folder_typed(false) && self.folder_typed(true) && self.name_typed()
+                {
                     match self.save_options(ctx) {
                         Ok(()) => close = true,
                         Err(e) => self.error = e,
@@ -544,7 +575,7 @@ impl App {
             };
             let mut remove = None;
             let mut drive = None;
-            let mut add = None;
+            let mut add = false;
             let mut browse = false;
             // Whole drives not yet covered by a location, one click each.
             let drives = self.drives.lock().unwrap().clone();
@@ -680,15 +711,13 @@ impl App {
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 let hint = if exclude {
-                    "Type a folder to leave out"
+                    "Type a folder path to leave out"
                 } else {
                     "Type a folder path"
                 };
                 let typed = field(&mut entry, input, hint, place.width() - 2.);
                 let entered = typed.lost_focus() && entry.input(|i| i.key_pressed(Key::Enter));
-                if (pressed || entered) && !input.trim().is_empty() {
-                    add = Some(PathBuf::from(input.trim()));
-                }
+                add = pressed || entered;
             });
             if let Some(i) = remove {
                 let list = if exclude {
@@ -704,15 +733,8 @@ impl App {
             if let Some(path) = drive {
                 self.add(path, false);
             }
-            // A typed path that went in leaves its box empty for the next.
-            if let Some(path) = add
-                && self.add(path, exclude)
-            {
-                if exclude {
-                    self.excluding.clear();
-                } else {
-                    self.input.clear();
-                }
+            if add {
+                self.folder_typed(exclude);
             }
             // The portal can take a while to answer and blocks while its
             // dialog is open, so on Linux it is asked from another thread.

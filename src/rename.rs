@@ -69,7 +69,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     if to == path {
         return Ok(to);
     }
-    if path.symlink_metadata().is_err() {
+    if exact(path).symlink_metadata().is_err() {
         return Err("This item has moved or been deleted.".into());
     }
     let moved = match move_new(path, &to) {
@@ -88,6 +88,55 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         Err(e) => Err(reason(&e)),
     }
 }
+
+/// The path as Windows takes it to the letter. It drops a dot or a space at
+/// the end of any other, and would find `report.txt` for `report.txt.`,
+/// which the index can hold where another system wrote the disk. Such a path
+/// may also be longer than 260 characters.
+fn exact(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut parts = path.components();
+        let mut whole = std::ffi::OsString::from(r"\\?\");
+        match parts.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(_) => whole.push(prefix.as_os_str()),
+                Prefix::UNC(server, share) => {
+                    whole.push(r"UNC\");
+                    whole.push(server);
+                    whole.push(r"\");
+                    whole.push(share);
+                }
+                // To the letter already.
+                _ => return path.into(),
+            },
+            _ => return path.into(),
+        }
+        for part in parts {
+            match part {
+                Component::Normal(name) => {
+                    whole.push(r"\");
+                    whole.push(name);
+                }
+                Component::RootDir => {}
+                _ => return path.into(),
+            }
+        }
+        PathBuf::from(whole).into()
+    }
+    #[cfg(not(windows))]
+    path.into()
+}
+
+/// Whether the system's own windows and other programs find this item by its
+/// path. On Windows not all do, and may take another for it. See `exact`.
+pub fn reachable(path: &Path) -> bool {
+    !cfg!(windows) || std::path::absolute(path).is_ok_and(|p| p == path)
+}
+
+/// Why nothing is done with an item that is not `reachable`.
+pub const UNREACHABLE: &str = "A name in its path ends in a dot or a space, or is reserved.";
 
 /// Why a file could not be moved, in plain words where there are any.
 pub fn reason(e: &io::Error) -> String {
@@ -175,7 +224,9 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         let unknown = matches!(
             e.kind(),
             io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-        );
+        )
+        // ENOTSUP, which a Mac says and the standard library has no word for.
+        || cfg!(target_os = "macos") && e.raw_os_error() == Some(45);
         if !unknown {
             return Err(e);
         }
@@ -189,7 +240,10 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-        let text = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        let text = |p: &Path| -> Vec<u16> {
+            let path = exact(p);
+            path.as_os_str().encode_wide().chain([0]).collect()
+        };
         let (a, b) = (text(from), text(to));
         // Without a flag the call neither replaces a file nor copies one to
         // another disk. Both paths are NUL terminated.
@@ -290,6 +344,30 @@ mod tests {
             assert_eq!(names(&dir), ["Notes.TXT", "notes.txt"]);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On a real Windows. WSL, git and network shares write such names.
+    #[cfg(windows)]
+    #[test]
+    fn a_dot_at_the_end_never_leads_to_the_file_without() {
+        let dir = folder("dot");
+        let (plain, dotted) = (dir.join("report.txt"), dir.join("report.txt."));
+        fs::write(&plain, "plain").unwrap();
+        fs::write(exact(&dotted), "dotted").unwrap();
+        assert!(reachable(&plain) && !reachable(&dotted));
+        assert!(!reachable(&dir.join("a.").join("b.txt")));
+        assert!(crate::trash::trash(&dotted).is_err());
+        assert_eq!(names(&dir), ["report.txt", "report.txt."]);
+        let to = rename(&dotted, "second.txt").unwrap();
+        assert_eq!(fs::read_to_string(to).unwrap(), "dotted");
+        assert_eq!(fs::read_to_string(&plain).unwrap(), "plain");
+        // Nor is a path too long for the plain call.
+        let deep = dir.join("d".repeat(120)).join("e".repeat(120));
+        fs::create_dir_all(exact(&deep)).unwrap();
+        fs::write(exact(&deep.join("a.txt")), "deep").unwrap();
+        let to = rename(&deep.join("a.txt"), "b.txt").unwrap();
+        assert_eq!(fs::read_to_string(exact(&to)).unwrap(), "deep");
+        fs::remove_dir_all(exact(&dir)).unwrap();
     }
 
     #[cfg(unix)]

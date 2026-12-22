@@ -78,15 +78,21 @@ impl App {
 
     // Take in the name in the box. Whether there was nothing wrong with it.
     pub(super) fn name_typed(&mut self) -> bool {
-        if self.naming.trim().is_empty() {
-            return true;
+        let text = self.naming.clone();
+        let done = text.trim().is_empty() || self.exclude_name(&text);
+        if done {
+            self.naming.clear();
         }
-        match pattern(&self.naming) {
+        done
+    }
+
+    // Leave out this name wherever it is, or say what is wrong with it.
+    pub(super) fn exclude_name(&mut self, text: &str) -> bool {
+        match pattern(text) {
             Ok(name) => {
                 if !self.draft.excluded.contains(&name) {
                     self.draft.excluded.push(name);
                 }
-                self.naming.clear();
                 self.error.clear();
                 true
             }

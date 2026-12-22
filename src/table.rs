@@ -184,17 +184,14 @@ impl App {
                 let (raw, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW), Sense::hover());
                 let r = rect(left - 8., raw.top() + 1., width + 16., TABLE_ROW - 2.);
+                let item = self.results.path(i);
+                let id = ui.make_persistent_id(("row", &item));
                 let resp = ui
-                    .interact(
-                        r,
-                        ui.make_persistent_id(("row", i)),
-                        Sense::click_and_drag(),
-                    )
+                    .interact(r, id, Sense::click_and_drag())
                     .on_hover_cursor(CursorIcon::PointingHand);
-                if self.row_input(ui, i, &resp) {
+                if self.row_input(ui, i, &item, &resp) {
                     action = Some(Action::Open);
                 }
-                let item = self.results.path(i);
                 let selected = self.picked_row(i, &item);
                 if selected || resp.contains_pointer() {
                     ui.painter()

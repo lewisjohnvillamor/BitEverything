@@ -158,6 +158,7 @@ struct App {
     // The row the arrow keys go on from.
     selected: usize,
     selection: selection::Selection,
+    clicks: actions::Clicks,
     // Every match is to be picked once they are all here.
     all: bool,
     renaming: Option<actions::Renaming>,
@@ -350,6 +351,7 @@ impl App {
             waiting: true,
             selected: 0,
             selection: Default::default(),
+            clicks: Default::default(),
             all: false,
             renaming: None,
             renamed: None,
@@ -552,10 +554,10 @@ impl App {
                 Some(Kind::Folder) => Some(self.results.path(self.selected)),
                 _ => self.query.scope.clone(),
             };
-            if self.disk.take().is_none() {
+            if self.disk.is_none() {
                 self.show_usage(ctx, at);
             } else {
-                self.focus = true;
+                self.close_usage();
             }
         }
         if self.disk.is_none() && key(Modifiers::NONE, Key::F3)
@@ -586,6 +588,9 @@ impl App {
         }
         if key(Modifiers::NONE, Key::Escape) {
             if self.quick {
+                if MAC {
+                    HIDDEN.store(true, Ordering::Release);
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 return;
             }
@@ -685,7 +690,9 @@ impl App {
         let p = ui.painter().clone();
         let compact = !self.prefs.sidebar_expanded;
         let x = self.sidebar_width() + if compact { 16. } else { 24. };
-        let bar = rect(x, 18., w - x - if compact { 138. } else { 104. }, 42.);
+        // Room for two more buttons, where they are not below the box.
+        let above = compact && self.disk.is_none();
+        let bar = rect(x, 18., w - x - if above { 180. } else { 104. }, 42.);
         let id = Id::new("search");
         let focused = ui.memory(|m| m.has_focus(id)) || self.focus;
         p.rect_filled(bar, 11, surface());
@@ -832,15 +839,14 @@ impl App {
                 self.query.scope = None;
             }
         }
-        if !compact
-            && self.results.total > 0
-            && icon_button(
-                ui,
-                rect(w - 187., 82., 32., 32.),
-                Icon::Download,
-                "Export all results",
-            )
-            .clicked()
+        let export = if compact {
+            rect(w - 167., 23., 32., 32.)
+        } else {
+            rect(w - 187., 82., 32., 32.)
+        };
+        // In the row above it keeps its place while there is nothing yet.
+        if (compact || self.results.total > 0)
+            && icon_button(ui, export, Icon::Download, "Export all results").clicked()
         {
             self.export(ui.ctx());
         }
@@ -1037,10 +1043,7 @@ impl App {
             }
         }
         // Only while someone can see it change.
-        if ui
-            .ctx()
-            .input(|i| i.focused && i.viewport().minimized != Some(true))
-        {
+        if ui.ctx().input(|i| i.focused) && !minimized(ui.ctx()) {
             ui.ctx().request_repaint_after(self.usage.3);
         }
         // Keys drawn as keys, as many as there is room for.
@@ -1081,6 +1084,14 @@ fn minimizes() -> bool {
         || cfg!(target_os = "linux")
             && (std::env::var_os("WAYLAND_DISPLAY").is_some()
                 || std::env::var_os("WAYLAND_SOCKET").is_some())
+}
+
+/// Whether the person has minimized the window. On a Mac egui looks only when
+/// it makes the window and believes ever after that it is as the app last
+/// asked. One brought back from the Dock would pass for minimized for good,
+/// so there `HIDDEN` alone says it.
+fn minimized(ctx: &Context) -> bool {
+    !MAC && ctx.input(|i| i.viewport().minimized == Some(true))
 }
 
 /// Put the window out of sight while the app keeps running.
@@ -1188,6 +1199,19 @@ impl eframe::App for App {
         if self.initial && tray::active() && std::env::args_os().any(|a| a == "--tray") {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
+        // A minimized window can come back without the app's doing, and then
+        // takes the focus. One hidden on X11 is only ever shown by the app,
+        // and may yet be told of a focus and a pointer it has already lost.
+        let back = ctx.input(|i| {
+            i.events.iter().any(|e| match e {
+                Event::PointerButton { pressed: true, .. } => true,
+                Event::WindowFocused(true) => minimizes(),
+                _ => false,
+            })
+        });
+        if back {
+            HIDDEN.store(false, Ordering::Release);
+        }
         // Started at sign-in. The index builds while the window stays out of sight.
         #[cfg(unix)]
         if self.initial && std::env::args_os().any(|a| a == "--background") {
@@ -1204,21 +1228,7 @@ impl eframe::App for App {
             hide(ctx);
         }
         self.initial = false;
-        // A minimized window can come back without the app's doing, and then
-        // takes the focus. One hidden on X11 is only ever shown by the app,
-        // and may yet be told of a focus and a pointer it has already lost.
-        let back = ctx.input(|i| {
-            i.events.iter().any(|e| match e {
-                Event::PointerButton { pressed: true, .. } => true,
-                Event::WindowFocused(true) => minimizes(),
-                _ => false,
-            })
-        });
-        if back {
-            HIDDEN.store(false, Ordering::Release);
-        }
-        let away =
-            HIDDEN.load(Ordering::Acquire) || ctx.input(|i| i.viewport().minimized == Some(true));
+        let away = HIDDEN.load(Ordering::Acquire) || minimized(ctx);
         #[cfg(windows)]
         let away = away || tray::hidden();
         self.worker.show(!away);

@@ -5,6 +5,16 @@ use std::path::{Path, PathBuf};
 pub const OPEN_WITH: bool = cfg!(any(windows, target_os = "linux"));
 pub const PROPERTIES: bool = cfg!(any(windows, target_os = "linux"));
 
+// Why the system could not show an item. Nothing was to be changed, so the
+// words are not those for that.
+#[cfg(not(target_os = "macos"))]
+fn reason(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "You do not have permission to read it.".into(),
+        _ => crate::rename::reason(e),
+    }
+}
+
 /// Let the person choose what to open `path` with. `failed` hears of a
 /// problem found later.
 #[cfg(target_os = "linux")]
@@ -16,7 +26,7 @@ pub fn open_with(path: &Path, failed: impl FnOnce(String) + Send + 'static) {
         // from inside the Flatpak sandbox.
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
-            Err(e) => return failed(crate::rename::reason(&e)),
+            Err(e) => return failed(reason(&e)),
         };
         let answer = pollster::block_on(async {
             OpenFileRequest::default()
@@ -90,9 +100,7 @@ pub fn open_with(path: &Path, failed: impl FnOnce(String) + Send + 'static) {
         };
         // 0x800704C7 says that the person cancelled.
         if status < 0 && status != 0x8007_04c7_u32 as i32 {
-            failed(crate::rename::reason(&std::io::Error::from_raw_os_error(
-                status,
-            )));
+            failed(reason(&std::io::Error::from_raw_os_error(status)));
         }
     });
 }
@@ -118,7 +126,7 @@ pub fn properties(paths: &[PathBuf], failed: impl FnOnce(String) + Send + 'stati
     // The size is the structure's own and the name outlives the call. The
     // shell keeps the window on a thread of its own.
     if unsafe { ShellExecuteExW(&mut ask) } == 0 {
-        failed(crate::rename::reason(&std::io::Error::last_os_error()));
+        failed(reason(&std::io::Error::last_os_error()));
     }
 }
 
@@ -126,3 +134,10 @@ pub fn properties(paths: &[PathBuf], failed: impl FnOnce(String) + Send + 'stati
 pub fn open_with(_: &Path, _: impl FnOnce(String) + Send + 'static) {}
 #[cfg(target_os = "macos")]
 pub fn properties(_: &[PathBuf], _: impl FnOnce(String) + Send + 'static) {}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_cannot_be_read_is_not_about_changing_a_folder() {
+    let denied = std::io::ErrorKind::PermissionDenied.into();
+    assert_eq!(reason(&denied), "You do not have permission to read it.");
+}

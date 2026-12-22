@@ -8,12 +8,13 @@
 //! The walk through the folders, the file table of an NTFS volume, its
 //! journal and the watchers all ask here.
 use crate::{
-    folders::{Folder, Run},
+    folders::{Folder, Run, within},
     index::{Directory, Entry, Kind, ORIGINAL, Settings, canonical},
     wild::{self, TYPED},
 };
 use std::{
     borrow::Cow,
+    collections::HashMap,
     ffi::OsStr,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -103,6 +104,17 @@ fn end_as(pattern: &str, folders: &[Cow<'_, str>]) -> bool {
         .is_some_and(|(name, above)| named(last, name) && rest(above))
 }
 
+// What a pattern has before its last part, that part, and whether it is for
+// folders alone.
+fn split(whole: &str) -> (Option<&str>, &str, bool) {
+    let pattern = whole.strip_suffix(separates).unwrap_or(whole);
+    let only = pattern.len() < whole.len();
+    match pattern.rsplit_once(separates) {
+        Some((before, last)) => (Some(before), last, only),
+        None => (None, pattern, only),
+    }
+}
+
 fn parts(path: &Path) -> Vec<Cow<'_, str>> {
     path.components()
         .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
@@ -128,10 +140,6 @@ impl Leaves<'_> {
                 .iter()
                 .any(|&(p, only)| (folder || !only) && named(p, name))
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty() && self.patterns.is_empty()
-    }
 }
 
 impl Settings {
@@ -146,15 +154,10 @@ impl Settings {
         let mut folders = None;
         self.patterns()
             .filter_map(|whole| {
-                let pattern = whole.strip_suffix(separates).unwrap_or(whole);
-                let only = pattern.len() < whole.len();
-                match pattern.rsplit_once(separates) {
-                    None => Some((pattern, only)),
-                    Some((before, last)) => {
-                        let folders = folders.get_or_insert_with(above);
-                        end_as(before, folders).then_some((last, only))
-                    }
-                }
+                let (before, last, only) = split(whole);
+                before
+                    .is_none_or(|b| end_as(b, folders.get_or_insert_with(above)))
+                    .then_some((last, only))
             })
             .collect()
     }
@@ -172,20 +175,177 @@ impl Settings {
         }
     }
 
-    // Whether a pattern leaves out this item or a folder it lies in. What a
-    // person chose as a location is never left out, nor for where it lies.
+    // Whether a pattern leaves out this item or a folder it lies in. A
+    // location is never left out itself, nor for where it lies. One inside
+    // another is covered by that one and counts as any folder in it.
     pub(crate) fn matched(&self, path: &Path, folder: bool) -> bool {
         if self.patterns().next().is_none() {
             return false;
         }
         let roots = self.roots.iter().filter(|r| path.starts_with(r));
-        let from = roots.map(|r| parts(r).len()).max().unwrap_or(0);
+        let from = roots.map(|r| parts(r).len()).min().unwrap_or(0);
         let all = parts(path);
-        (from..all.len()).any(|i| {
-            let folder = folder || i + 1 < all.len();
-            let mut leaves = self.leaves_in(&|| all[..i].to_vec()).into_iter();
-            leaves.any(|(p, only)| (folder || !only) && named(p, &all[i]))
+        self.patterns().any(|whole| {
+            let (before, last, only) = split(whole);
+            (from..all.len()).any(|i| {
+                (folder || !only || i + 1 < all.len())
+                    && named(last, &all[i])
+                    && before.is_none_or(|b| end_as(b, &all[..i]))
+            })
         })
+    }
+}
+
+// A name as names are compared.
+fn plain(name: &str) -> Cow<'_, str> {
+    if !name.is_ascii() {
+        canonical(name).into()
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        name.to_ascii_lowercase().into()
+    } else {
+        name.into()
+    }
+}
+
+/// The exclusions sorted for going through a whole index. They say the same
+/// as `leaves`, which is made for one folder at a time.
+struct Sieve<'a> {
+    // Patterns that are one plain name, found at once however many there
+    // are, and whether each is for folders alone.
+    names: HashMap<Cow<'a, str>, bool>,
+    // The bytes those begin with. Few names in an index begin with one.
+    firsts: [bool; 256],
+    // Those of one part with signs in it.
+    signs: Vec<(Cow<'a, str>, bool)>,
+    // Those of more parts: what comes before the last, that, and the same.
+    deep: Vec<(&'a str, Cow<'a, str>, bool)>,
+    // The excluded folders.
+    folders: Vec<&'a Path>,
+}
+
+impl<'a> Sieve<'a> {
+    fn new(settings: &'a Settings) -> Self {
+        let folders = settings.excluded.iter().filter(|p| !is_pattern(p));
+        let mut sieve = Self {
+            names: HashMap::new(),
+            firsts: [false; 256],
+            signs: vec![],
+            deep: vec![],
+            folders: folders.map(PathBuf::as_path).collect(),
+        };
+        for whole in settings.patterns() {
+            let (before, last, only) = split(whole);
+            let last = plain(last);
+            if let Some(before) = before {
+                sieve.deep.push((before, last, only));
+            } else if last.contains(['*', '?']) {
+                sieve.signs.push((last, only));
+            } else {
+                if let Some(first) = last.bytes().next() {
+                    sieve.firsts[usize::from(first)] = true;
+                }
+                *sieve.names.entry(last).or_insert(true) &= only;
+            }
+        }
+        sieve
+    }
+
+    // Whether a pattern of one part is for this name, given as compared.
+    fn out(&self, name: &str, folder: bool) -> bool {
+        let first = name
+            .bytes()
+            .next()
+            .is_some_and(|b| self.firsts[usize::from(b)]);
+        first && self.names.get(name).is_some_and(|&only| folder || !only)
+            || self.signs.iter().any(|p| fits(p, name, folder))
+    }
+
+    // The last parts of the longer patterns that hold right inside `path`.
+    fn deep(&self, path: &Path) -> Vec<(&str, bool)> {
+        if self.deep.is_empty() {
+            return vec![];
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut folders = None;
+        let deep = self.deep.iter().filter(|(before, ..)| {
+            // Most folders have the wrong name, which needs no more than that.
+            let last = before.rsplit(separates).next().unwrap_or(before);
+            (last == "**" || named(last, &name))
+                && end_as(before, folders.get_or_insert_with(|| parts(path)))
+        });
+        deep.map(|(_, last, only)| (&**last, *only)).collect()
+    }
+}
+
+fn fits((pattern, only): &(impl AsRef<str>, bool), name: &str, folder: bool) -> bool {
+    let (pattern, name) = (pattern.as_ref().as_bytes(), name.as_bytes());
+    // Most names end otherwise, which says as much as going through them.
+    let end = pattern.last().filter(|b| !TYPED.contains(b));
+    (folder || !only)
+        && end.is_none_or(|_| pattern.last() == name.last())
+        && wild::matches(pattern, name, TYPED, |a, b| a == b)
+}
+
+/// Says of one folder after another what `Settings::allows` does. In path
+/// order most lie in or beside the one before, so that only the last part
+/// of the path is new, and the patterns are gone through once and not again
+/// for every folder above.
+pub struct Judge<'a> {
+    settings: &'a Settings,
+    sieve: Sieve<'a>,
+    // The path judged last, and for it and the folders above it how long
+    // each is there, whether it is in a location and whether it is left out.
+    last: Vec<u8>,
+    above: Vec<(usize, bool, bool)>,
+}
+
+impl<'a> Judge<'a> {
+    pub fn new(settings: &'a Settings) -> Self {
+        Self {
+            settings,
+            sieve: Sieve::new(settings),
+            last: vec![],
+            above: vec![],
+        }
+    }
+
+    pub fn allows(&mut self, path: &Path) -> bool {
+        let bytes = |p: &'_ Path| p.as_os_str().as_encoded_bytes().len();
+        let whole = path.as_os_str().as_encoded_bytes();
+        let last = &self.last;
+        while (self.above.last()).is_some_and(|a| !within(whole, &last[..a.0])) {
+            self.above.pop();
+        }
+        self.last.clear();
+        self.last.extend_from_slice(whole);
+        let known = self.above.last().map_or(0, |a| a.0);
+        let new: Vec<_> = path.ancestors().take_while(|p| bytes(p) > known).collect();
+        for folder in new.into_iter().rev() {
+            let (_, inside, out) = self.above.last().copied().unwrap_or_default();
+            let out = out || self.sieve.folders.contains(&folder) || inside && self.names(folder);
+            let inside = inside || self.settings.roots.iter().any(|r| r == folder);
+            self.above.push((bytes(folder), inside, out));
+        }
+        self.above.last().is_some_and(|a| a.1 && !a.2)
+    }
+
+    // Whether a pattern is for this folder, and not one it lies in.
+    fn names(&self, folder: &Path) -> bool {
+        let Some(name) = folder.file_name() else {
+            return false;
+        };
+        let name = name.to_string_lossy();
+        let name = plain(&name);
+        // The name first, which few folders have.
+        self.sieve.out(&name, true)
+            || self
+                .sieve
+                .deep
+                .iter()
+                .any(|(_, last, _)| fits(&(last, false), &name, true))
+                && (self.sieve.deep(folder.parent().unwrap_or(folder)))
+                    .iter()
+                    .any(|p| fits(p, &name, true))
     }
 }
 
@@ -197,17 +357,23 @@ pub fn fit(run: &Run, settings: &Settings, again: bool) -> Run {
     if !again && settings.patterns().next().is_none() {
         return run.clone();
     }
+    let sieve = Sieve::new(settings);
     run.rewrite(|f, path| {
-        let leaves = settings.leaves(path);
+        let deep = sieve.deep(path);
+        let mut folders = sieve.folders.iter();
+        let shut = folders.any(|p| p.parent() == Some(path));
         let out = |f: &Folder<'_>, e: &Entry| {
-            // Case does not matter, so most need no spelling out.
             let folder = e.kind() == Kind::Folder;
-            match e.case() {
-                ORIGINAL => leaves.out(&f.name(e), folder),
-                _ => leaves.out(f.folded(e), folder),
-            }
+            // Case does not matter, so most need no spelling out.
+            let name = match e.case() {
+                ORIGINAL => canonical(&f.name(e)).into(),
+                _ => Cow::Borrowed(f.folded(e)),
+            };
+            sieve.out(&name, folder)
+                || deep.iter().any(|p| fits(p, &name, folder))
+                || shut && sieve.folders.contains(&&*path.join(&*f.name(e)))
         };
-        let less = !leaves.is_empty() && f.entries().iter().any(|e| out(&f, e));
+        let less = f.entries().iter().any(|e| out(&f, e));
         if !less && !again {
             return None;
         }
@@ -229,7 +395,11 @@ mod tests {
 
     fn settings(excluded: &[&str]) -> Settings {
         Settings {
-            roots: vec!["/data".into(), "/data/a/node_modules/kept".into()],
+            roots: vec![
+                "/data".into(),
+                "/data/a/node_modules/kept".into(),
+                "/far/node_modules/kept".into(),
+            ],
             hidden: true,
             excluded: excluded.iter().map(PathBuf::from).collect(),
         }
@@ -242,14 +412,13 @@ mod tests {
             ("node_modules", "/data/a/node_modules/b/c", true),
             ("node_modules", "/data/a/node_modules2", false),
             ("node_modules", "/data/a/Node_Modules", true),
-            // A location chosen inside one is still wanted.
-            ("node_modules", "/data/a/node_modules/kept", false),
-            ("node_modules", "/data/a/node_modules/kept/x", false),
-            (
-                "node_modules",
-                "/data/a/node_modules/kept/node_modules",
-                true,
-            ),
+            // A location inside another is covered by that one.
+            ("node_modules", "/data/a/node_modules/kept", true),
+            ("node_modules", "/data/a/node_modules/kept/x", true),
+            // On its own one is wanted wherever it lies.
+            ("node_modules", "/far/node_modules/kept", false),
+            ("node_modules", "/far/node_modules/kept/x", false),
+            ("node_modules", "/far/node_modules/kept/node_modules", true),
             // Nor does it matter where the location itself lies.
             ("data", "/data/x", false),
             ("*.tmp", "/data/x.tmp", true),
@@ -284,6 +453,68 @@ mod tests {
                     "{pattern} {path:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn going_through_an_index_says_the_same_as_asking_one_by_one() {
+        let mut seed = 7_u64;
+        let mut below = |n: usize| {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (seed >> 33) as usize % n
+        };
+        let names = [
+            "a", "B", "ab", "É", "e\u{301}", "\u{212a}", "k", "x.Tmp", "x",
+        ];
+        let patterns = [
+            "a", "a/", "K", "é", "a*", "?", "*.tmp", "b/a", "a/**/b/", "**/x", "ab/x", "**/a/*",
+            "x/**", "/r/a/b", "/r/B", "/r/x",
+        ];
+        for _ in 0..400 {
+            let mut settings = Settings {
+                roots: vec!["/r".into()],
+                hidden: true,
+                excluded: (0..below(5)).map(|_| patterns[below(16)].into()).collect(),
+            };
+            let mut paths: Vec<PathBuf> = vec!["/".into(), "/r".into(), "/s/a".into()];
+            for _ in 0..60 {
+                let parent = &paths[1 + below(paths.len() - 1)];
+                paths.push(parent.join(names[below(names.len())]));
+            }
+            if below(2) == 0 {
+                settings.roots.push(paths[below(paths.len())].clone());
+            }
+            // The order makes it quick and not right.
+            if below(4) > 0 {
+                paths.sort();
+            }
+            let mut judge = Judge::new(&settings);
+            for path in &paths {
+                assert_eq!(
+                    judge.allows(path),
+                    settings.allows(path),
+                    "{path:?} {:?} {:?}",
+                    settings.roots,
+                    settings.excluded
+                );
+            }
+            // And of the names in a folder.
+            let at = paths[1 + below(paths.len() - 1)].as_path();
+            let mut dir = Directory::new(Arc::from(at));
+            for (i, name) in names.iter().enumerate() {
+                dir.push(name, i % 2 == 0, 1, 1);
+            }
+            let leaves = settings.leaves(at);
+            let mut want: Vec<_> = (names.iter().enumerate())
+                .filter(|(i, name)| !leaves.out(name, i % 2 == 0))
+                .map(|(_, name)| name.to_string())
+                .collect();
+            let mut left = vec![];
+            fit(&crate::folders::build(vec![dir]), &settings, false)
+                .each(|f, _| left.extend(f.entries().iter().map(|e| f.name(e).into_owned())));
+            left.sort();
+            want.sort();
+            assert_eq!(left, want, "{at:?} {:?}", settings.excluded);
         }
     }
 

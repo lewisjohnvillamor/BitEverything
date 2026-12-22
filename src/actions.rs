@@ -3,7 +3,7 @@
 //! meanwhile cannot put another file in the place of one.
 use super::*;
 use crate::{
-    rename::rename,
+    rename::{self, rename},
     trash::{MOVE_TO_TRASH, TRASH, trash},
 };
 
@@ -22,6 +22,46 @@ pub(super) struct Renaming {
     text: String,
     // Just begun, so the part before the extension is to be selected.
     fresh: bool,
+}
+
+/// What a click on an item is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Click {
+    First,
+    // The second of a double click, on the same item as the first.
+    Second,
+    // One that follows others so soon that it belongs to them, on an item
+    // that has come under the pointer since, or a third on one item.
+    Late,
+}
+
+/// Which item a run of quick clicks began on. The window system counts them
+/// by where the pointer is, and what lies there can change between two.
+#[derive(Default)]
+pub(super) struct Clicks(Option<PathBuf>);
+
+impl Clicks {
+    /// Take in a click on `path`, the `nth` in quick succession.
+    pub(super) fn on(&mut self, path: &Path, nth: usize) -> Click {
+        if nth < 2 {
+            self.0 = Some(path.to_owned());
+            return Click::First;
+        }
+        match nth == 2 && self.0.as_deref() == Some(path) {
+            true => Click::Second,
+            false => Click::Late,
+        }
+    }
+
+    /// The same from what egui says of an item just clicked.
+    pub(super) fn of(&mut self, path: &Path, resp: &Response) -> Click {
+        let nth = match (resp.double_clicked(), resp.triple_clicked()) {
+            (true, _) => 2,
+            (_, true) => 3,
+            _ => 1,
+        };
+        self.on(path, nth)
+    }
 }
 
 /// Paths or names, one a line.
@@ -321,16 +361,19 @@ impl App {
         self.selected = i;
     }
 
-    /// Clicks on row `i`, and whether they ask for it to be opened.
-    pub(super) fn row_input(&mut self, ui: &Ui, i: usize, resp: &Response) -> bool {
+    /// Clicks on row `i`, of the item at `path`, and whether they ask for it
+    /// to be opened. `resp` goes by the path and not the row, so that a press
+    /// and what follows it are for one item though the list moves meanwhile.
+    pub(super) fn row_input(&mut self, ui: &Ui, i: usize, path: &Path, resp: &Response) -> bool {
         let keys = ui.input(|input| input.modifiers);
         let primary = resp.clicked_by(PointerButton::Primary);
-        if resp.clicked() {
+        let click = resp.clicked().then(|| self.clicks.of(path, resp));
+        if click.is_some() {
             self.pick(i, if primary { keys } else { Modifiers::NONE });
         } else if resp.secondary_clicked() || resp.drag_started() {
             // On a row already picked, the menu and a drag are for all of
             // them. On another they are for that one.
-            if self.selection.contains(&self.results.path(i)) {
+            if self.selection.contains(path) {
                 self.row_focus = true;
                 self.selected = i;
             } else {
@@ -338,10 +381,26 @@ impl App {
             }
         }
         if resp.drag_started() && !self.waiting && self.renaming.is_none() {
-            self.drag = self.targets();
+            let paths = self.targets();
+            if self.all_reachable(&paths) {
+                self.drag = paths;
+            }
         }
         let plain = !keys.shift && !keys.command;
-        (resp.double_clicked() && plain) || (resp.clicked() && !primary)
+        (click == Some(Click::Second) && plain) || (click.is_some() && !primary)
+    }
+
+    // Whether the system finds all of these by their paths. Says so if not.
+    fn all_reachable(&mut self, paths: &[PathBuf]) -> bool {
+        let lost = paths.iter().find(|p| !rename::reachable(p));
+        if let Some(path) = lost {
+            self.notify(format!(
+                "Windows cannot reach {}. {}",
+                quoted(path),
+                rename::UNREACHABLE
+            ));
+        }
+        lost.is_none()
     }
 
     /// Move the selection by `delta` rows, or with `reach` its near end.
@@ -389,8 +448,8 @@ impl App {
     pub(super) fn follow(&mut self, new: &Results) {
         let old = &self.results;
         let row = (self.selected < old.hits.len()).then(|| old.path(self.selected));
-        self.selection.follow(new);
-        let mut at = row.and_then(|p| new.position(&p));
+        let left = self.selection.follow(old, new);
+        let mut at = left.or_else(|| row.and_then(|p| new.position(&p)));
         // A file renamed from here is still the one picked.
         if let Some((from, to)) = &self.renamed {
             if !self.selection.is_empty() {
@@ -404,7 +463,9 @@ impl App {
                 self.renamed = None;
             }
         }
-        self.selected = at.unwrap_or(self.selected.min(new.hits.len().saturating_sub(1)));
+        self.selected = at
+            .unwrap_or(self.selected)
+            .min(new.hits.len().saturating_sub(1));
         if self
             .renaming
             .as_ref()
@@ -538,6 +599,13 @@ impl App {
                 "{} holds a search location. Remove that in Settings first.",
                 quoted(path)
             ));
+            return;
+        }
+        let by_name = matches!(
+            action,
+            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage
+        );
+        if !by_name && !self.all_reachable(&paths) {
             return;
         }
         match action {
@@ -816,7 +884,7 @@ impl App {
             say(match export::export(&file, query, snapshot, loose) {
                 Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
                 Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
-                Err(e) => format!("Could not export. {}", rename::reason(&e)),
+                Err(e) => format!("Could not export. {}", export::reason(&e)),
             });
         };
         // On Linux the dialog holds up its thread, elsewhere it has to be
@@ -880,6 +948,21 @@ mod tests {
             outermost(paths(&["/a/b/c", "/a/b", "/a/bc", "/a/b/d/e", "/x"])),
             paths(&["/a/b", "/a/bc", "/x"])
         );
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_on_one_item() {
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        let mut clicks = Clicks::default();
+        assert_eq!(clicks.on(a, 1), Click::First);
+        assert_eq!(clicks.on(a, 2), Click::Second);
+        assert_eq!(clicks.on(a, 3), Click::Late);
+        // Another item under the pointer by the second click, or the third.
+        assert_eq!(clicks.on(a, 1), Click::First);
+        assert_eq!(clicks.on(b, 2), Click::Late);
+        assert_eq!(clicks.on(b, 3), Click::Late);
+        assert_eq!(clicks.on(b, 1), Click::First);
+        assert_eq!(clicks.on(b, 2), Click::Second);
     }
 
     #[test]

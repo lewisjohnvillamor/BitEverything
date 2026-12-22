@@ -134,17 +134,14 @@ fn saved(settings: &Settings) -> Option<(Arc<Snapshot>, SystemTime)> {
     let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let when = time(&file).max(time(&store::log_path(&file)))?;
     let saved = store::load(&file, settings.hidden)?;
-    // Patterns set since it was saved, as by a hand in the settings file.
-    let kept = |p: &str| saved.excluded.iter().any(|e| e.as_os_str() == p);
-    let runs = saved
-        .runs()
-        .iter()
-        .map(|r| r.filter(|p| settings.allows(p)))
-        .map(|r| match settings.patterns().all(kept) {
-            true => r,
-            false => rules::fit(&r, settings, false),
-        })
-        .collect();
+    let mut runs = saved.runs();
+    // Settings changed since it was saved, as by a hand in their file.
+    if !saved.covered(settings) {
+        let mut judge = rules::Judge::new(settings);
+        for run in &mut runs {
+            *run = rules::fit(&run.filter(|p| judge.allows(p)), settings, false);
+        }
+    }
     Some((Arc::new(Snapshot::of_runs(runs)), when))
 }
 

@@ -7,7 +7,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{RecvTimeoutError, Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -77,7 +77,8 @@ enum Near {
     // Close matches, looked for again when the index changes.
     Loose,
     // A spelling to try, or none. Looking for one takes longest of all, so
-    // it is kept while the query stands, however the disk changes.
+    // it is kept while the query stands, however the disk changes. Close
+    // matches are looked for again all the same.
     Hint(Option<String>),
 }
 
@@ -202,6 +203,156 @@ impl Sums {
     }
 }
 
+/// Answers what is asked of the index, on a thread of its own.
+struct Searches {
+    requests: Receiver<Request>,
+    window: Arc<OnceLock<Context>>,
+    output: Arc<Tray>,
+    // The number of the search wanted now.
+    current: Arc<AtomicU64>,
+    quit: Arc<AtomicBool>,
+    seen: Arc<AtomicBool>,
+}
+
+impl Searches {
+    /// Until `quit` is set or nobody can ask any more.
+    fn keep(self, mut query: Query) {
+        let Self {
+            requests,
+            window,
+            output,
+            current,
+            quit,
+            seen,
+        } = self;
+        let mut data: Option<Arc<Snapshot>> = None;
+        let mut id = 0;
+        // The last finished search, for the next keystroke to narrow and
+        // for a change on disk to be taken in without searching afresh.
+        let mut last: Option<(Query, Results)> = None;
+        // What came of looking for what was meant when it found nothing.
+        let mut tried: Option<Near> = None;
+        // Whether close matches were the last thing handed over.
+        let mut loose = false;
+        // The query given at the start is as good as typed.
+        let mut pace = Pace {
+            asked: true,
+            ..Pace::default()
+        };
+        loop {
+            let due = |pace: &Pace| pace.due(seen.load(Ordering::Relaxed));
+            // Before there is an index there is nothing to search.
+            let first = match due(&pace).filter(|_| data.is_some()) {
+                Some(wait) => requests.recv_timeout(wait),
+                None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let first = match first {
+                Ok(req) => Some(req),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            for req in first.into_iter().chain(requests.try_iter()) {
+                match req {
+                    Request::Index(s) => {
+                        data = Some(s);
+                        pace.changed = true;
+                    }
+                    Request::Search(n, q) => {
+                        id = n;
+                        query = q;
+                        pace.asked = true;
+                    }
+                    Request::Look => pace.last = None,
+                }
+            }
+            if quit.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(snapshot) = data.clone() else {
+                continue;
+            };
+            if due(&pace) != Some(Duration::ZERO) {
+                continue;
+            }
+            let began = Instant::now();
+            index::trace(|| format!("search: begins for {:?}", query.text));
+            let cancel = || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
+            let mut query = query.clone();
+            if query.reads_contents() {
+                query.limit = query.limit.max(KEPT);
+            }
+            // Made again for a change, it leaves the whole page there
+            // until it is done.
+            let mut show = |page: Results| {
+                if pace.asked && output.put(id, page, cancel) {
+                    repaint(&window);
+                }
+            };
+            let before = last.as_ref().map(|(q, r)| (q, r));
+            let found = query.search_live(before, snapshot, cancel, &mut show);
+            // Given up for a newer one, which is on its way here.
+            let Some(mut results) = found else {
+                continue;
+            };
+            pace.done(began);
+            index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
+            let nothing =
+                results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
+            if !nothing
+                || matches!(tried, Some(Near::Loose))
+                || last.as_ref().is_none_or(|(q, _)| *q != query)
+            {
+                tried = None;
+            }
+            if let Some(Near::Hint(hint)) = &tried {
+                results.suggestion = hint.clone();
+            }
+            last = Some((query.clone(), results.basis()));
+            let page = nothing.then(|| {
+                let mut page = results.basis();
+                page.elapsed = results.elapsed;
+                page
+            });
+            // Nothing found shows at once, and what may have been meant
+            // follows. Close matches on screen stay until then, rather
+            // than blink with every letter.
+            if !(nothing && loose) {
+                loose = false;
+                if output.put(id, results, || false) {
+                    repaint(&window);
+                }
+            }
+            let Some(mut page) = page else {
+                continue;
+            };
+            let found = query.loosely(page.snapshot.clone(), cancel);
+            // Shown above already, if there was one.
+            let known = matches!(tried, Some(Near::Hint(_)));
+            let hint = match (&found, &tried) {
+                (Some(_), _) => None,
+                (None, Some(Near::Hint(hint))) => hint.clone(),
+                _ => biteverything::filters::suggest(&page.snapshot, &query, cancel),
+            };
+            // Unless a newer search has begun meanwhile.
+            if cancel() {
+                continue;
+            }
+            pace.done(began);
+            tried = Some(match &found {
+                Some(_) => Near::Loose,
+                None => Near::Hint(hint.clone()),
+            });
+            if loose || found.is_some() || (hint.is_some() && !known) {
+                loose = found.is_some();
+                page.suggestion = hint;
+                if output.put(id, found.unwrap_or(page), cancel) {
+                    repaint(&window);
+                }
+            }
+        }
+    }
+}
+
 pub struct Worker {
     tx: Sender<Request>,
     latest: Arc<Tray>,
@@ -220,7 +371,7 @@ impl Worker {
     pub fn new(
         window: Arc<OnceLock<Context>>,
         mut settings: Settings,
-        mut query: Query,
+        query: Query,
         keep: bool,
         low_memory: bool,
         fresh: bool,
@@ -283,23 +434,23 @@ impl Worker {
             // The command line and Pro search this index instead of their own.
             let live = Arc::new(Mutex::new(None));
             let shared = live.clone();
-            if let Some(file) = biteverything::share::places("share.json", false)
+            let serving = biteverything::share::places("share.json", false)
                 .into_iter()
                 .next()
-            {
-                let _ =
-                    biteverything::share::serve(file, settings.roots.clone(), live, done.clone());
-            }
+                .and_then(|file| {
+                    biteverything::share::serve(file, settings.roots.clone(), live, done.clone())
+                        .ok()
+                });
             index::run(settings, cache, done, move |s| {
                 *shared.lock().unwrap() = Some(s.clone());
                 added.put(s.clone());
                 let _ = updates.send(Request::Index(s));
-            })
+            });
+            if let Some(serving) = serving {
+                serving.end();
+            }
         });
-        let current = revision.clone();
-        let quit = stop.clone();
         let seen = Arc::new(AtomicBool::new(true));
-        let watched = seen.clone();
         {
             let (sums, quit, seen) = (sums.clone(), stop.clone(), seen.clone());
             let window = window.clone();
@@ -311,132 +462,15 @@ impl Worker {
                 });
             });
         }
-        thread::spawn(move || {
-            let mut data: Option<Arc<Snapshot>> = None;
-            let mut id = 0;
-            // The last finished search, for the next keystroke to narrow and
-            // for a change on disk to be taken in without searching afresh.
-            let mut last: Option<(Query, Results)> = None;
-            // What came of looking for what was meant when it found nothing.
-            let mut tried: Option<Near> = None;
-            // Whether close matches were the last thing handed over.
-            let mut loose = false;
-            // The query given at the start is as good as typed.
-            let mut pace = Pace {
-                asked: true,
-                ..Pace::default()
-            };
-            loop {
-                let due = |pace: &Pace| pace.due(watched.load(Ordering::Relaxed));
-                // Before there is an index there is nothing to search.
-                let first = match due(&pace).filter(|_| data.is_some()) {
-                    Some(wait) => requests.recv_timeout(wait),
-                    None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                let first = match first {
-                    Ok(req) => Some(req),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                };
-                for req in first.into_iter().chain(requests.try_iter()) {
-                    match req {
-                        Request::Index(s) => {
-                            data = Some(s);
-                            pace.changed = true;
-                        }
-                        Request::Search(n, q) => {
-                            id = n;
-                            query = q;
-                            pace.asked = true;
-                        }
-                        Request::Look => pace.last = None,
-                    }
-                }
-                if quit.load(Ordering::Acquire) {
-                    break;
-                }
-                let Some(snapshot) = data.clone() else {
-                    continue;
-                };
-                if due(&pace) != Some(Duration::ZERO) {
-                    continue;
-                }
-                let began = Instant::now();
-                index::trace(|| format!("search: begins for {:?}", query.text));
-                let cancel =
-                    || current.load(Ordering::Relaxed) != id || quit.load(Ordering::Relaxed);
-                let mut query = query.clone();
-                if query.reads_contents() {
-                    query.limit = query.limit.max(KEPT);
-                }
-                // Made again for a change, it leaves the whole page there
-                // until it is done.
-                let mut show = |page: Results| {
-                    if pace.asked && output.put(id, page, cancel) {
-                        repaint(&window);
-                    }
-                };
-                let before = last.as_ref().map(|(q, r)| (q, r));
-                let found = query.search_live(before, snapshot, cancel, &mut show);
-                // Given up for a newer one, which is on its way here.
-                let Some(mut results) = found else {
-                    continue;
-                };
-                pace.done(began);
-                index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
-                let nothing =
-                    results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
-                if !nothing
-                    || matches!(tried, Some(Near::Loose))
-                    || last.as_ref().is_none_or(|(q, _)| *q != query)
-                {
-                    tried = None;
-                }
-                if let Some(Near::Hint(hint)) = &tried {
-                    results.suggestion = hint.clone();
-                }
-                last = Some((query.clone(), results.basis()));
-                let near = nothing && tried.is_none();
-                let page = near.then(|| {
-                    let mut page = results.basis();
-                    page.elapsed = results.elapsed;
-                    page
-                });
-                // Nothing found shows at once, and what may have been meant
-                // follows. Close matches on screen stay until then, rather
-                // than blink with every letter.
-                if !(near && loose) {
-                    loose = false;
-                    if output.put(id, results, || false) {
-                        repaint(&window);
-                    }
-                }
-                let Some(mut page) = page else {
-                    continue;
-                };
-                let found = query.loosely(page.snapshot.clone(), cancel);
-                let hint = match &found {
-                    Some(_) => None,
-                    None => biteverything::filters::suggest(&page.snapshot, &query, cancel),
-                };
-                // Unless a newer search has begun meanwhile.
-                if cancel() {
-                    continue;
-                }
-                pace.done(began);
-                tried = Some(match &found {
-                    Some(_) => Near::Loose,
-                    None => Near::Hint(hint.clone()),
-                });
-                if loose || found.is_some() || hint.is_some() {
-                    loose = found.is_some();
-                    page.suggestion = hint;
-                    if output.put(id, found.unwrap_or(page), cancel) {
-                        repaint(&window);
-                    }
-                }
-            }
-        });
+        let searches = Searches {
+            requests,
+            window,
+            output,
+            current: revision.clone(),
+            quit: stop.clone(),
+            seen: seen.clone(),
+        };
+        thread::spawn(move || searches.keep(query));
         Self {
             tx,
             latest,
@@ -522,6 +556,56 @@ mod tests {
         assert!(soon(pace.due(true), Duration::from_secs(10)));
         pace.asked = true;
         assert_eq!((pace.due(true), pace.due(false)), (now, now));
+    }
+
+    #[test]
+    fn a_file_saved_later_is_found_as_a_close_match() {
+        use biteverything::index::Directory;
+        let (tx, requests) = channel();
+        let output = Arc::new(Tray::default());
+        let searches = Searches {
+            requests,
+            window: Arc::default(),
+            output: output.clone(),
+            current: Arc::default(),
+            quit: Arc::default(),
+            seen: Arc::new(AtomicBool::new(true)),
+        };
+        let query = Query {
+            text: "qr26".into(),
+            ..Query::default()
+        };
+        let thread = thread::spawn(move || searches.keep(query));
+        let index = |names: &[&str]| {
+            let mut dir = Directory::new(Arc::from(std::path::Path::new("/a")));
+            for name in names {
+                dir.push(name, false, 1, 1);
+            }
+            tx.send(Request::Index(Arc::new(Snapshot::from_dirs(vec![dir]))))
+                .unwrap();
+        };
+        let until = |test: &dyn Fn(&Results) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                let found = output.page.lock().unwrap().found.take();
+                if found.is_some_and(|f| test(&f.1)) {
+                    return;
+                }
+                assert!(Instant::now() < end, "it never came");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        index(&["notes.txt"]);
+        until(&|r| r.total == 0 && !r.loose);
+        // Time for the look at close matches and spellings that follows.
+        thread::sleep(Duration::from_millis(200));
+        index(&["notes.txt", "Quarterly Report 2026.pdf"]);
+        until(&|r| r.total == 1 && r.loose);
+        // And gone again with the file.
+        index(&["notes.txt"]);
+        until(&|r| r.total == 0 && !r.loose);
+        drop(tx);
+        thread.join().unwrap();
     }
 
     #[test]

@@ -67,10 +67,12 @@ impl App {
             next = rows.end + 24 >= self.results.hits.len()
                 && self.results.hits.len() < self.results.total;
             for i in rows {
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                open |= self.row_input(ui, i, &resp);
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                 let item = self.results.path(i);
+                let id = ui.make_persistent_id(("row", &item));
+                let resp = ui.interact(r, id, Sense::click());
+                open |= self.row_input(ui, i, &item, &resp);
                 let selected = self.picked_row(i, &item);
                 if selected || resp.hovered() {
                     ui.painter().rect_filled(

@@ -21,6 +21,10 @@ pub const MOVE_TO_TRASH: &str = if cfg!(windows) {
 
 /// Move `path` to the trash. A link goes there itself, not what it leads to.
 pub fn trash(path: &Path) -> Result<(), String> {
+    // The shell would take the file beside it.
+    if !crate::rename::reachable(path) {
+        return Err(crate::rename::UNREACHABLE.into());
+    }
     if path.symlink_metadata().is_err() {
         return Err("It has moved or been deleted.".into());
     }

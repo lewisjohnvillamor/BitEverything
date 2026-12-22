@@ -35,6 +35,9 @@ pub fn export(
     let plain = file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    // A link is written through: the file it leads to gets the list, and the
+    // link stays.
+    let file = &*fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
     // Beside the file first, so that a full disk leaves an older export as it
     // was. Where nothing can be made beside it, as in a folder a sandbox was
     // lent one file of, it is written in place.
@@ -50,9 +53,25 @@ pub fn export(
         }
         out.into_inner()?.sync_all()
     };
-    match fs::File::create_new(beside) {
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    // Whoever may not read the file it replaces may not read this one.
+    #[cfg(unix)]
+    let rights = fs::metadata(file).ok().map(|m| m.permissions());
+    #[cfg(unix)]
+    if rights.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    }
+    match open.open(beside) {
         Ok(out) => {
-            if let Err(e) = fill(out).and_then(|()| fs::rename(beside, file)) {
+            let done = fill(out);
+            #[cfg(unix)]
+            if let (Ok(()), Some(rights)) = (&done, rights) {
+                // Some disks keep no rights and refuse. What is there then is
+                // no more open than it was.
+                let _ = fs::set_permissions(beside, rights);
+            }
+            if let Err(e) = done.and_then(|()| fs::rename(beside, file)) {
                 let _ = fs::remove_file(beside);
                 return Err(e);
             }
@@ -101,6 +120,14 @@ fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Why nothing was written, in plain words where there are any.
+pub fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "You do not have permission to write there.".into(),
+        _ => crate::rename::reason(e),
+    }
 }
 
 /// Text as a cell of its own. A spreadsheet takes a cell that begins with one
@@ -214,6 +241,26 @@ mod tests {
             assert!(text.contains(&format!(",Folder,{size},\r\n")), "{text}");
             sized.sizes.at(&sized);
         }
+        // A file written over keeps who may read it, and a link its file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let link = folder.join("link.csv");
+            symlink("a.csv", &link).unwrap();
+            fs::write(&file, "old").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            export(&link, folders, sized, false).unwrap();
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("a.csv"));
+            assert!(fs::read_to_string(&file).unwrap().contains(",Folder,"));
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            fs::remove_file(link).unwrap();
+        }
+        let denied = io::ErrorKind::PermissionDenied.into();
+        assert_eq!(
+            reason(&denied),
+            "You do not have permission to write there."
+        );
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         assert!(export(&folder.join("no/a.csv"), query, snapshot, false).is_err());

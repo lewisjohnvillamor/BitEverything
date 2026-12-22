@@ -63,6 +63,14 @@ impl Saved {
         all
     }
 
+    /// Whether every saved folder is one these settings allow. Each was
+    /// allowed when it was read, and only a location taken away or an
+    /// exclusion added since can have changed that.
+    pub fn covered(&self, settings: &Settings) -> bool {
+        self.roots.iter().all(|r| settings.roots.contains(r))
+            && settings.excluded.iter().all(|e| self.excluded.contains(e))
+    }
+
     /// The copy and the changes after it, oldest first.
     pub fn runs(&self) -> Vec<Run> {
         std::iter::once(self.run.clone())

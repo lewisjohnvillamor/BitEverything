@@ -3,6 +3,7 @@
 //! the biggest files beside them. All of it comes from the index, so it
 //! opens at once and nothing is read from the disk.
 use super::*;
+use crate::actions::{Click, Clicks};
 use biteverything::{
     index::Snapshot,
     report::{self, Taken, Usage},
@@ -39,6 +40,7 @@ pub struct Disk {
     last: Instant,
     answers: (mpsc::Sender<Made>, mpsc::Receiver<Made>),
     chosen: Option<PathBuf>,
+    clicks: Clicks,
     // The areas as last drawn, for the arrow keys.
     areas: Vec<(Rect, PathBuf, bool)>,
 }
@@ -272,6 +274,23 @@ fn tint(kind: Option<Kind>, strength: f32) -> Color32 {
     surface().lerp_to_gamma(color(kind), strength)
 }
 
+/// How much stronger the area under the pointer is tinted.
+const OVER: f32 = 0.06;
+
+fn strength(folder: bool, dark: bool) -> f32 {
+    match (folder, dark) {
+        (true, false) => 0.11,
+        (true, true) => 0.17,
+        (false, false) => 0.27,
+        (false, true) => 0.36,
+    }
+}
+
+// The size on an area. Secondary text is too faint on the tint of a file.
+fn size_color(folder: bool) -> Color32 {
+    if folder { muted() } else { text_color() }
+}
+
 fn plural(kind: Kind) -> &'static str {
     match kind {
         Kind::Folder => "Folders",
@@ -299,6 +318,7 @@ enum Wish {
     Act(Action, PathBuf),
     // Every file of a kind here, biggest first.
     Kind(Kind),
+    Settings,
     Close,
 }
 
@@ -328,6 +348,7 @@ impl App {
             last: Instant::now(),
             answers: mpsc::channel(),
             chosen: None,
+            clicks: Clicks::default(),
             areas: vec![],
         });
         self.focus = false;
@@ -339,6 +360,14 @@ impl App {
         });
     }
 
+    /// Close the view. What was picked in the list still is, and the keys
+    /// are for that again. Without it they are for the search box.
+    pub(super) fn close_usage(&mut self) {
+        self.disk = None;
+        self.row_focus = !self.selection.is_empty();
+        self.focus = !self.row_focus;
+    }
+
     /// The keys of the view. Whatever the search box is given stays its own.
     pub(super) fn usage_keys(&mut self, ctx: &Context) {
         let Some(disk) = &mut self.disk else {
@@ -346,11 +375,16 @@ impl App {
         };
         let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if key(Key::Escape) {
-            self.disk = None;
-            self.focus = true;
+            self.close_usage();
             return;
         }
         if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        // Typing starts a search, as it does in the list. The space previews.
+        if ctx.input(|i| (i.events.iter()).any(|e| matches!(e, Event::Text(t) if t != " "))) {
+            self.disk = None;
+            ctx.memory_mut(|m| m.request_focus(Id::new("search")));
             return;
         }
         for (code, way) in [
@@ -448,23 +482,39 @@ impl App {
                     whole,
                     area,
                     &mut disk.chosen,
+                    &mut disk.clicks,
                     &mut areas,
                     &mut wish,
                 );
                 disk.areas = areas;
                 if list {
                     let r = Rect::from_min_max(pos2(right - LIST, y), pos2(right, bottom - 38.));
-                    self.largest(ui, usage, r, &disk.at, &mut disk.chosen, &mut wish);
+                    self.largest(
+                        ui,
+                        usage,
+                        r,
+                        &disk.at,
+                        &mut disk.chosen,
+                        &mut disk.clicks,
+                        &mut wish,
+                    );
                 }
             }
             got => {
                 disk.areas.clear();
                 let scanning = self.loading || (snapshot.scanning && !snapshot.restored);
+                let nowhere = self.config.roots.is_empty();
+                let empty = !scanning && (nowhere || snapshot.count == 0);
                 // A blink before the first answer is not worth a word.
                 let text = match (got, made) {
                     _ if scanning => Some((
                         "Still indexing",
                         "Sizes are added up when the first scan is done.",
+                    )),
+                    _ if nowhere => Some(("Choose a location", "Add a folder in Settings.")),
+                    _ if empty => Some((
+                        "No files indexed",
+                        "Check your locations and folder permissions in Settings.",
                     )),
                     (Some(_), _) => Some((
                         "Nothing here takes any space",
@@ -489,6 +539,17 @@ impl App {
                         FontId::proportional(14.),
                         muted(),
                     );
+                    if empty {
+                        let place = Rect::from_center_size(center + vec2(0., 74.), vec2(135., 32.));
+                        let mut button = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(place)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        if action_sized(&mut button, "Open settings", true, 135.).clicked() {
+                            wish = Some(Wish::Settings);
+                        }
+                    }
                 }
             }
         }
@@ -496,9 +557,10 @@ impl App {
         let ctx = ui.ctx().clone();
         match wish {
             Some(Wish::Close) => {
-                self.focus = true;
+                self.close_usage();
                 return;
             }
+            Some(Wish::Settings) => self.settings(&ctx),
             Some(Wish::Into(to)) => {
                 disk.go(to);
                 ctx.request_repaint();
@@ -654,6 +716,7 @@ impl App {
         whole: &str,
         area: Rect,
         chosen: &mut Option<PathBuf>,
+        clicks: &mut Clicks,
         areas: &mut Vec<(Rect, PathBuf, bool)>,
         wish: &mut Option<Wish>,
     ) {
@@ -687,7 +750,7 @@ impl App {
             } else {
                 format!("{} smaller items", number(count as usize))
             };
-            caption(&p, r, &text, &platform::bytes(bytes), muted());
+            caption(&p, r, &text, &platform::bytes(bytes), muted(), muted());
             let resp = ui.interact(r, Id::new("usage smaller"), Sense::hover());
             resp.on_hover_text(format!("{text}\n{}", platform::bytes(bytes)));
         }
@@ -699,13 +762,8 @@ impl App {
                 .on_hover_cursor(CursorIcon::PointingHand);
             let over = resp.contains_pointer();
             let c = color(item.mostly);
-            let base = match (folder, dark) {
-                (true, false) => 0.11,
-                (true, true) => 0.17,
-                (false, false) => 0.27,
-                (false, true) => 0.36,
-            };
-            p.rect_filled(r, 7, tint(item.mostly, base + if over { 0.06 } else { 0. }));
+            let base = strength(folder, dark);
+            p.rect_filled(r, 7, tint(item.mostly, base + if over { OVER } else { 0. }));
             let mut tip = item;
             // What a folder holds, where there is room to tell it apart.
             let inner = Rect::from_min_max(r.min + vec2(5., 27.), r.max - vec2(5., 5.));
@@ -763,6 +821,7 @@ impl App {
                     &self.item_name(item),
                     &platform::bytes(item.bytes),
                     ink(),
+                    size_color(folder),
                 );
             } else {
                 caption(
@@ -771,6 +830,7 @@ impl App {
                     &self.item_name(item),
                     &platform::bytes(item.bytes),
                     ink(),
+                    size_color(folder),
                 );
             }
             let picked = chosen.as_ref() == Some(&item.path);
@@ -786,7 +846,10 @@ impl App {
                 share(item.bytes, usage.bytes)
             );
             accessible(ui, &resp, &says, Some(picked));
-            if resp.clicked() {
+            let click = resp.clicked().then(|| clicks.of(&item.path, &resp));
+            // Going into a folder puts other items under the pointer, which
+            // the rest of a double click is not for.
+            if click.is_some_and(|c| c != Click::Late) {
                 if folder {
                     *wish = Some(Wish::Into(Some(item.path.clone())));
                 } else if resp.clicked_by(PointerButton::Primary) {
@@ -795,7 +858,7 @@ impl App {
                     *wish = Some(Wish::Act(Action::Open, item.path.clone()));
                 }
             }
-            if resp.double_clicked() && !folder {
+            if click == Some(Click::Second) && !folder {
                 *wish = Some(Wish::Act(Action::Open, item.path.clone()));
             }
             if resp.secondary_clicked() {
@@ -836,6 +899,7 @@ impl App {
     }
 
     // The biggest files at any depth, each with where it is.
+    #[allow(clippy::too_many_arguments)]
     fn largest(
         &self,
         ui: &mut Ui,
@@ -843,6 +907,7 @@ impl App {
         area: Rect,
         root: &Option<PathBuf>,
         chosen: &mut Option<PathBuf>,
+        clicks: &mut Clicks,
         wish: &mut Option<Wish>,
     ) {
         label(
@@ -921,7 +986,8 @@ impl App {
                     if resp.clicked() || resp.secondary_clicked() {
                         *chosen = Some(item.path.clone());
                     }
-                    if resp.double_clicked()
+                    let click = resp.clicked().then(|| clicks.of(&item.path, &resp));
+                    if click == Some(Click::Second)
                         || (resp.clicked() && !resp.clicked_by(PointerButton::Primary))
                     {
                         *wish = Some(Wish::Act(Action::Open, item.path.clone()));
@@ -934,12 +1000,12 @@ impl App {
 }
 
 // The name of an area and its size after it, or beneath where it is narrow.
-fn caption(p: &Painter, r: Rect, name: &str, size: &str, c: Color32) {
+fn caption(p: &Painter, r: Rect, name: &str, size: &str, c: Color32, faint: Color32) {
     if r.width() < 40. || r.height() < 18. {
         return;
     }
     let font = FontId::proportional(12.);
-    let size = p.layout_no_wrap(size.to_owned(), font.clone(), muted());
+    let size = p.layout_no_wrap(size.to_owned(), font.clone(), faint);
     let room = r.width() - 18.;
     let low = r.height() < 44.;
     let y = if low { r.center().y } else { r.top() + 15. };
@@ -954,9 +1020,9 @@ fn caption(p: &Painter, r: Rect, name: &str, size: &str, c: Color32) {
     let after = pos2(r.left() + 9. + name.size().x + 8., y - size.size().y / 2.);
     p.galley(pos2(r.left() + 9., y - name.size().y / 2.), name, c);
     if beside {
-        p.galley(after, size, muted());
+        p.galley(after, size, faint);
     } else if !low && size.size().x <= room {
-        p.galley(pos2(r.left() + 9., y + 9.), size, muted());
+        p.galley(pos2(r.left() + 9., y + 9.), size, faint);
     }
 }
 
@@ -1042,4 +1108,34 @@ fn areas_keep_their_proportions_and_fill_the_whole() {
     assert_eq!(divide(&[0., 0.], area).len(), 2);
     let (places, rest) = divide_with(vec![5., 1.], 3., area);
     assert!(places[0].area() > rest.unwrap().area() && rest.unwrap().area() > places[1].area());
+}
+
+#[test]
+fn sizes_on_areas_can_be_read() {
+    let light = |c: Color32| {
+        let of = |v: u8| {
+            let v = f64::from(v) / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * of(c.r()) + 0.7152 * of(c.g()) + 0.0722 * of(c.b())
+    };
+    for dark in [false, true] {
+        palette(dark);
+        for kind in LIBRARY.map(|l| l.2).into_iter().chain([Some(Kind::Other)]) {
+            for (folder, more) in [(false, 0.), (false, OVER), (true, 0.), (true, OVER)] {
+                let area = light(tint(kind, strength(folder, dark) + more));
+                let text = light(size_color(folder));
+                let ratio = (area.max(text) + 0.05) / (area.min(text) + 0.05);
+                assert!(
+                    ratio >= 4.5,
+                    "{ratio:.2} dark {dark} {kind:?} folder {folder} {more}"
+                );
+            }
+        }
+    }
+    palette(false);
 }
