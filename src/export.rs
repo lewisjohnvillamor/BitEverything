@@ -14,20 +14,24 @@ use time::{OffsetDateTime, UtcOffset};
 
 /// Search again without a page limit and write what is found to `file`:
 /// paths alone, one a line, when it ends in .txt, and a table otherwise.
-/// Returns how many were written.
+/// Returns how many were written. `shown` is what the window has of it.
 pub fn export(
     file: &Path,
-    query: Query,
+    asked: Query,
     snapshot: Arc<Snapshot>,
-    loose: bool,
+    shown: &Results,
 ) -> io::Result<usize> {
     let query = Query {
         limit: usize::MAX,
-        ..query
+        ..asked.clone()
     };
     // Close matches are what the window shows when nothing has the words.
-    let found = if loose {
+    let found = if shown.loose {
         query.loosely(snapshot, || false)
+    } else if query.inside || query.pictures {
+        // What was found inside files is what the window lists, and not what
+        // looking into them once more would find by now.
+        query.follow(&asked, shown, snapshot, || false)
     } else {
         query.search(snapshot, || false)
     };
@@ -377,7 +381,7 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         let old = fs::metadata(&file).unwrap();
         let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
-        export(&file, Query::default(), snapshot, false).unwrap();
+        export(&file, Query::default(), snapshot, &Results::default()).unwrap();
         let new = fs::metadata(&file).unwrap();
         assert_ne!((new.ino(), new.len()), (old.ino(), old.len()));
         assert_eq!(new.mode(), old.mode());
@@ -463,7 +467,7 @@ mod tests {
             println!("Export: no lists of rights on this disk, so none to take");
         }
         let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
-        export(&file, Query::default(), snapshot, false).unwrap();
+        export(&file, Query::default(), snapshot, &Results::default()).unwrap();
         assert!(lists::get(&file).unwrap().is_none());
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
         fs::remove_dir_all(&folder).unwrap();
@@ -495,7 +499,7 @@ mod tests {
         assert!(shown(&other).contains("everyone"), "{}", shown(&other));
         for file in [&plain, &listed] {
             let snapshot = Arc::new(Snapshot::from_dirs(vec![]));
-            export(file, Query::default(), snapshot, false).unwrap();
+            export(file, Query::default(), snapshot, &Results::default()).unwrap();
             assert!(!shown(file).contains("everyone"), "{}", shown(file));
             assert_eq!(
                 shown(file).contains("staff allow read"),
@@ -504,6 +508,40 @@ mod tests {
                 shown(file)
             );
         }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_was_found_inside_files_is_written_as_it_is_shown() {
+        // Windows keeps its temporary folder where no file is looked into.
+        let place = match cfg!(windows) {
+            true => Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            false => std::env::temp_dir(),
+        };
+        let folder = place.join(format!("bit-export-inside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let mut dir = Directory::new(Arc::from(&*folder));
+        for i in 0..30 {
+            dir.push(&format!("report {i}.txt"), false, 7, i);
+        }
+        dir.push("other.txt", false, 7, 1);
+        fs::write(folder.join("other.txt"), "a report").unwrap();
+        let snapshot = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let asked = Query {
+            text: "report".into(),
+            limit: 10,
+            inside: true,
+            ..Query::default()
+        };
+        let shown = asked.search(snapshot.clone(), || false).unwrap();
+        assert_eq!((shown.total, shown.hits.len()), (31, 10));
+        // What the window counted is written, whatever is in the file by now.
+        fs::write(folder.join("other.txt"), "").unwrap();
+        let file = folder.join("list.txt");
+        assert_eq!(export(&file, asked, snapshot, &shown).unwrap(), 31);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.trim_end().ends_with("other.txt"), "{text}");
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -527,7 +565,7 @@ mod tests {
         for name in ["a.csv", "a.TXT"] {
             let file = folder.join(name);
             fs::write(&file, "older").unwrap();
-            let n = export(&file, query.clone(), snapshot.clone(), false).unwrap();
+            let n = export(&file, query.clone(), snapshot.clone(), &Results::default()).unwrap();
             assert_eq!(n, 5001);
             let text = fs::read_to_string(&file).unwrap();
             assert_eq!(
@@ -555,7 +593,7 @@ mod tests {
             ..Query::default()
         };
         for size in ["", "42"] {
-            export(&file, folders.clone(), sized.clone(), false).unwrap();
+            export(&file, folders.clone(), sized.clone(), &Results::default()).unwrap();
             let text = fs::read_to_string(&file).unwrap();
             assert!(text.contains(&format!(",Folder,{size},\r\n")), "{text}");
             sized.sizes.at(&sized);
@@ -568,7 +606,7 @@ mod tests {
             symlink("a.csv", &link).unwrap();
             fs::write(&file, "old").unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-            export(&link, folders, sized, false).unwrap();
+            export(&link, folders, sized, &Results::default()).unwrap();
             assert_eq!(fs::read_link(&link).unwrap(), Path::new("a.csv"));
             assert!(fs::read_to_string(&file).unwrap().contains(",Folder,"));
             let mode = fs::metadata(&file).unwrap().permissions().mode();
@@ -582,7 +620,15 @@ mod tests {
         );
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-        assert!(export(&folder.join("no/a.csv"), query, snapshot, false).is_err());
+        assert!(
+            export(
+                &folder.join("no/a.csv"),
+                query,
+                snapshot,
+                &Results::default()
+            )
+            .is_err()
+        );
         fs::remove_dir_all(&folder).unwrap();
     }
 }

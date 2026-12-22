@@ -917,7 +917,8 @@ impl App {
             return;
         }
         let (query, snapshot) = (self.asking(), self.results.snapshot.clone());
-        let (loose, send, ctx) = (self.results.loose, self.failed.0.clone(), ctx.clone());
+        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
+        let shown = self.results.basis();
         let work = move |file: Result<Option<PathBuf>, String>| {
             let say = |text: String| {
                 let _ = send.send(text);
@@ -929,7 +930,7 @@ impl App {
                 Err(e) => return say(e),
             };
             say("Exporting…".into());
-            say(match export::export(&file, query, snapshot, loose) {
+            say(match export::export(&file, query, snapshot, &shown) {
                 Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
                 Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
                 Err(e) => format!("Could not export. {}", export::reason(&e)),

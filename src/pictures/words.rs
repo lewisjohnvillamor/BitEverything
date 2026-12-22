@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -333,6 +333,14 @@ pub struct Words {
     writing: Mutex<()>,
     held: RwLock<Held>,
     stop: AtomicBool,
+    revision: AtomicU64,
+}
+
+// The very same ones, and not only as many words.
+impl PartialEq for Words {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
 }
 
 impl Words {
@@ -345,6 +353,7 @@ impl Words {
             writing: Mutex::new(()),
             held: RwLock::default(),
             stop: AtomicBool::new(false),
+            revision: AtomicU64::new(1),
         };
         words.begin()?;
         Ok(words)
@@ -395,6 +404,12 @@ impl Words {
         let held = self.read();
         let at = held.find(key).ok()?;
         Some(held.rows[at].kind() != UNREADABLE)
+    }
+
+    /// Goes up with every change to the words. While it stays, they are what
+    /// they were.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Relaxed)
     }
 
     /// How many pictures were read.
@@ -763,7 +778,11 @@ impl Words {
         self.held.read().unwrap_or_else(PoisonError::into_inner)
     }
     fn change(&self) -> RwLockWriteGuard<'_, Held> {
-        self.held.write().unwrap_or_else(PoisonError::into_inner)
+        let held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        // Before the change, so whoever reads the words after it has seen this
+        // too, and whoever saw less looks again.
+        self.revision.fetch_add(1, Relaxed);
+        held
     }
     fn write_to_file(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap_or_else(PoisonError::into_inner)

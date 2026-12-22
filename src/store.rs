@@ -16,7 +16,7 @@ use std::{
     },
 };
 
-const MAGIC: &[u8; 8] = b"BitEvIdx";
+pub(crate) const MAGIC: &[u8; 8] = b"BitEvIdx";
 // Goes up with every change to the layout, so no build misreads another's file.
 // 5 writes each run behind its own length, so a file can be written and
 // read without holding it whole. 6 keeps a name's own spelling as a case

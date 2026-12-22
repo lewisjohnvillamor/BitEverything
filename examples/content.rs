@@ -3,7 +3,10 @@
 //! `COLD=1` empties the system's file caches before each search (Linux, as
 //! root). `RUNS=n` repeats each. `BLANK=n` adds that many made-up names, so
 //! the folder is a small part of a large index. `STOP=ms` gives each search up
-//! after that long and prints how long it took to end.
+//! after that long and prints how long it took to end. `INSIDE=1` looks for
+//! plain words inside files as well, and `PICTURES=file` in the words saved
+//! there: after the whole time comes the time to the first row found inside,
+//! which counts the pause for a person who types on, and to the names.
 use biteverything::{
     index::{self, Directory, Settings, Snapshot},
     search::Query,
@@ -72,6 +75,10 @@ fn main() {
         }
         data = Arc::new(Snapshot::from_dirs(dirs));
     }
+    let words = std::env::var_os("PICTURES").map(|file| {
+        let words = biteverything::pictures::words::Words::open(file.as_ref());
+        Arc::new(words.unwrap())
+    });
     eprintln!("{} entries in {} folders", data.count, data.folders());
     for text in &args[split + 1..] {
         for _ in 0..number("RUNS").unwrap_or(1) {
@@ -81,12 +88,16 @@ fn main() {
             }
             let query = Query {
                 text: text.clone(),
+                inside: number("INSIDE").is_some(),
+                pictures: words.is_some(),
+                words: words.clone(),
                 ..Query::default()
             };
             if let Some(ms) = number("STOP") {
                 let wait = std::time::Duration::from_millis(ms as u64);
                 let begun = std::time::Instant::now();
-                let end = query.search(data.clone(), || begun.elapsed() > wait);
+                let stop = || begun.elapsed() > wait;
+                let end = query.search_live(None, data.clone(), stop, &mut |_| {});
                 let took = begun.elapsed().saturating_sub(wait);
                 println!(
                     "{text}\t{}\t{:.3}",
@@ -96,18 +107,25 @@ fn main() {
                 continue;
             }
             // When the first match was there to show.
-            let mut first = None;
+            let (mut first, mut names) = (None, None);
+            let begun = std::time::Instant::now();
             let page = query
                 .search_live(None, data.clone(), || false, &mut |r| {
-                    first.get_or_insert(r.elapsed);
+                    names.get_or_insert(begun.elapsed());
+                    if !query.inside && !query.pictures || r.found_inside() > 0 {
+                        first.get_or_insert(begun.elapsed());
+                    }
                 })
                 .unwrap();
+            let took = begun.elapsed();
             let ms = |t: std::time::Duration| t.as_secs_f64() * 1000.;
             println!(
-                "{text}\t{}\t{:.3}\t{:.3}",
+                "{text}\t{}\t{:.3}\t{:.3}\t{:.3}\t{}",
                 page.total,
-                ms(page.elapsed),
-                ms(first.unwrap_or(page.elapsed))
+                ms(took),
+                ms(first.unwrap_or(took)),
+                ms(names.unwrap_or(took)),
+                if page.cut_short() { "cut short" } else { "" }
             );
         }
     }

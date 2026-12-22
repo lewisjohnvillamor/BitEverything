@@ -210,7 +210,8 @@ impl<'a> Source<'a> {
     }
 }
 
-fn read_at(mut file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> {
+/// Read at `at` until `into` is full or the file ends.
+pub fn read_at(mut file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> {
     file.seek(SeekFrom::Start(at))?;
     let mut n = 0;
     while n < into.len() {

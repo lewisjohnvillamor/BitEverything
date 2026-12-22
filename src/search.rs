@@ -2,6 +2,7 @@ use crate::{
     content::{Needle, Reader, media},
     folders::{Block, Folder, Needs, Paths, Vendors, order},
     index::{Entry, Kind, Snapshot},
+    pictures::words::Words,
     sizes::{Listed, Totals},
     syntax::{self, Field, Term, Under, parse},
 };
@@ -13,10 +14,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::{Duration, Instant, SystemTime},
 };
+
+mod inside;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Sort {
@@ -42,6 +45,14 @@ pub struct Query {
     /// What the person opened before, which comes first among the best, after
     /// only a name that is exactly what was typed.
     pub opened: Option<Arc<crate::opened::Opened>>,
+    /// The words read in pictures, by which `content:` judges a picture that
+    /// has some. Private to the person, so never given for another program.
+    pub words: Option<Arc<Words>>,
+    /// Plain words are looked for inside documents, text and code too. What is
+    /// found only there comes after the names.
+    pub inside: bool,
+    /// Plain words are looked for in `words` too, and listed the same way.
+    pub pictures: bool,
 }
 
 pub const PAGE: usize = 2000;
@@ -57,6 +68,9 @@ impl Default for Query {
             descending: false,
             limit: PAGE,
             opened: None,
+            words: None,
+            inside: false,
+            pictures: false,
         }
     }
 }
@@ -237,8 +251,14 @@ fn agrees(field: &Field, block: &Block, e: &Entry, takes: impl Fn() -> Option<u6
         ),
         Field::Regex(r) => r.is_match(&block.names[start..start + e.len()]),
         Field::Folder => e.kind() == Kind::Folder,
-        Field::Path(..) | Field::Content(_) | Field::Any(_) => unreachable!(),
+        Field::Path(..) | Field::Content(_) | Field::Word(..) | Field::Any(_) => unreachable!(),
     }
+}
+
+fn named(text: &Finder<'_>, block: &Block, e: &Entry) -> bool {
+    let start = e.start as usize;
+    text.find(&block.names.as_bytes()[start..start + e.len()])
+        .is_some()
 }
 
 // The same for terms with alternatives among them, in a folder whose path
@@ -255,6 +275,11 @@ fn all_agree(
     terms.iter().all(|t| {
         let found = match &t.field {
             Field::Content(needle) => match reads(needle) {
+                Some(found) => found,
+                None => return true,
+            },
+            Field::Word(name, _) if named(name, block, e) => true,
+            Field::Word(_, needle) => match reads(needle) {
                 Some(found) => found,
                 None => return true,
             },
@@ -813,7 +838,11 @@ pub struct Results {
     pub suggestion: Option<String>,
     /// No name has what was typed. These are what it may have meant.
     pub loose: bool,
+    /// The page. What was found inside files comes last and once all names are
+    /// on it, however many that makes.
     pub hits: Vec<Hit>,
+    /// How long it took. Where plain words are looked for inside files, only
+    /// the names, which are shown by then.
     pub elapsed: Duration,
     /// Still reading files: `total` and `hits` are what has been found so far.
     pub partial: bool,
@@ -828,28 +857,50 @@ pub struct Results {
     // The blocks holding at least one match, in index order, and how many
     // each holds.
     folders: Vec<(u32, u32)>,
-    // After reading inside files: when that began, and the files of which it
-    // is not known what they hold.
-    read: Option<(SystemTime, Vec<Hit>)>,
+    // After reading inside files: when that began, the files of which it is
+    // not known what they hold, and the `revision` of the words in pictures.
+    read: Option<(SystemTime, Vec<Hit>, u64)>,
+    // How many of `total` were found only inside files.
+    deep: usize,
+    // All of those, and what else is known of files, once that is done.
+    inside: Option<Arc<inside::Inside>>,
 }
 
 const SPARE: usize = 256;
 
 impl Results {
     /// What a later search can start from, whether narrower or the same one
-    /// over a later snapshot.
+    /// over a later snapshot. Of what was found inside files by plain words
+    /// only the record is in it, not the rows.
     pub fn basis(&self) -> Results {
+        let names = self.total - self.deep;
         Results {
             snapshot: self.snapshot.clone(),
-            total: self.total,
-            hits: self.hits.clone(),
+            total: names,
+            hits: self.hits[..self.hits.len().min(names)].to_vec(),
             spare: self.spare.clone(),
             folders: self.folders.clone(),
+            loose: self.loose,
             problem: self.problem.clone(),
             totals: self.totals.clone(),
             read: self.read.clone(),
+            inside: self.inside.clone(),
             ..Results::default()
         }
+    }
+    /// Whether the row was found only inside the file, or in the words of a
+    /// picture, and not by its name.
+    pub fn is_inside(&self, index: usize) -> bool {
+        index >= self.total - self.deep
+    }
+    /// How many of `total` were found only inside files.
+    pub fn found_inside(&self) -> usize {
+        self.deep
+    }
+    /// Whether plain words were not looked for in every file they could be
+    /// in: there were too many, or it took too long.
+    pub fn cut_short(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.cut)
     }
     pub fn row(&self, index: usize) -> (Folder<'_>, &Entry) {
         self.snapshot.resolve(self.hits[index])
@@ -916,7 +967,10 @@ impl Query {
             return false;
         };
         // Naming one of these has more of such files read.
-        let media = |q: &Query| q.reads_contents().then(|| q.names_media());
+        let media = |q: &Query| {
+            q.reads_contents()
+                .then(|| (q.names_media(), q.words.clone()))
+        };
         !was.is_empty()
             && was.iter().all(|w| syntax::implies(&now, w))
             && media(earlier).is_none_or(|m| Some(m) == media(self))
@@ -1102,11 +1156,12 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
-        self.search_within(snapshot, None, cancel, None, None)
+        self.answer(None, snapshot, cancel, None)
     }
 
     /// Search again where an earlier search over the same snapshot found
     /// matches, for a query that `narrows` it: no other folder can match.
+    /// Plain words are looked for in names alone.
     pub fn refine(&self, earlier: &Results, cancel: impl Fn() -> bool + Sync) -> Option<Results> {
         self.refine_live(earlier, cancel, None)
     }
@@ -1136,12 +1191,14 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
-        self.follow_live(Some((was, earlier)), snapshot, cancel, None)
+        self.answer(Some((was, earlier)), snapshot, cancel, None)
     }
 
     /// The same as `follow`, or as `search` with no search before it, but a
     /// search that reads inside files hands `show` what it has found so far
-    /// a few times a second until it is done.
+    /// a few times a second until it is done. Where plain words are looked for
+    /// inside files, the names come first, and files are opened only after a
+    /// short pause, for a person who types on.
     pub fn search_live(
         &self,
         before: Option<(&Query, &Results)>,
@@ -1149,7 +1206,23 @@ impl Query {
         cancel: impl Fn() -> bool + Sync,
         show: &mut dyn FnMut(Results),
     ) -> Option<Results> {
-        self.follow_live(before, snapshot, cancel, Some(show))
+        self.answer(before, snapshot, cancel, Some(show))
+    }
+
+    fn answer(
+        &self,
+        before: Option<(&Query, &Results)>,
+        snapshot: Arc<Snapshot>,
+        cancel: impl Fn() -> bool + Sync,
+        show: Show<'_>,
+    ) -> Option<Results> {
+        if let Some(terms) = self.inside_terms() {
+            return self.with_inside(&terms, before, snapshot, &cancel, show, &inside::BOUNDS);
+        }
+        // Rows found inside files are nothing a search of names can go by.
+        let names = before.filter(|b| b.1.deep > 0).map(|b| b.1.basis());
+        let before = before.map(|(was, earlier)| (was, names.as_ref().unwrap_or(earlier)));
+        self.follow_live(before, snapshot, cancel, show)
     }
 
     fn follow_live(
@@ -1284,6 +1357,8 @@ impl Query {
             elapsed: start.elapsed(),
             folders,
             read: None,
+            deep: 0,
+            inside: None,
         })
     }
 
@@ -1455,34 +1530,7 @@ impl Query {
         if let Some(all) = &self.opened {
             fits.recall(all);
         }
-        // Folders a scope or the caller's limits allow: a range of each run,
-        // since everything beneath a folder directly follows it.
-        let mut roots: Vec<&Path> = self.within.iter().map(PathBuf::as_path).collect();
-        let scoped = self.scope.is_some() || !roots.is_empty();
-        if let Some(scope) = &self.scope {
-            if roots.is_empty() {
-                roots.push(scope);
-            } else {
-                // Inside both the caller's limits and the scope.
-                roots = roots
-                    .into_iter()
-                    .filter_map(|r| {
-                        if r.starts_with(scope) {
-                            Some(r)
-                        } else if scope.starts_with(r) {
-                            Some(scope.as_path())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-            }
-        }
-        let allowed: Vec<Vec<std::ops::Range<usize>>> = snapshot
-            .runs
-            .iter()
-            .map(|run| roots.iter().map(|r| run.subtree_of(r)).collect())
-            .collect();
+        let (scoped, allowed) = self.allowed(&snapshot);
         // A few more than the page, unless only the count is asked for.
         let limit = match self.limit {
             0 => 0,
@@ -1790,7 +1838,7 @@ impl Query {
         let mut read = None;
         if reads {
             let named = self.names_media();
-            let began = SystemTime::now();
+            let (began, revision) = (SystemTime::now(), self.revision());
             let reading = Reading {
                 snapshot: &snapshot,
                 terms: &terms,
@@ -1801,11 +1849,15 @@ impl Query {
                 start,
                 order: &order,
                 named: named.as_deref(),
+                words: self.words.as_deref(),
                 known,
                 unsure: Mutex::default(),
+                until: None,
+                late: AtomicBool::new(false),
+                compose: None,
             };
             (total, hits, folders) = reading.run(&shares, &scan, &cancel, show)?;
-            read = Some((began, reading.unsure.into_inner().unwrap()));
+            read = Some((began, reading.unsure.into_inner().unwrap(), revision));
         } else {
             for part in crate::system::spread(&shares, threads, |share| scan(share.clone())) {
                 let (n, found, held) = part?;
@@ -1838,7 +1890,46 @@ impl Query {
             elapsed: start.elapsed(),
             folders,
             read,
+            deep: 0,
+            inside: None,
         })
+    }
+
+    // The folders of each run that the scope and the caller's limits allow: a
+    // range for each, since everything beneath a folder directly follows it.
+    // The first says whether there is any limit.
+    fn allowed(&self, snapshot: &Snapshot) -> (bool, Vec<Vec<std::ops::Range<usize>>>) {
+        let mut roots: Vec<&Path> = self.within.iter().map(PathBuf::as_path).collect();
+        let scoped = self.scope.is_some() || !roots.is_empty();
+        if let Some(scope) = &self.scope {
+            if roots.is_empty() {
+                roots.push(scope);
+            } else {
+                // Inside both the caller's limits and the scope.
+                roots = roots
+                    .into_iter()
+                    .filter_map(|r| {
+                        if r.starts_with(scope) {
+                            Some(r)
+                        } else if scope.starts_with(r) {
+                            Some(scope.as_path())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+            }
+        }
+        let allowed: Vec<Vec<std::ops::Range<usize>>> = snapshot
+            .runs
+            .iter()
+            .map(|run| roots.iter().map(|r| run.subtree_of(r)).collect())
+            .collect();
+        (scoped, allowed)
+    }
+
+    fn revision(&self) -> u64 {
+        self.words.as_ref().map_or(0, |w| w.revision())
     }
 
     // The extensions of pictures, video and sound this search names in any
@@ -1864,11 +1955,15 @@ struct Known {
     since: SystemTime,
     // The very same search, so a file found then is found now.
     same: bool,
+    // The words of pictures are what they were.
+    pictures: bool,
+    // The only files anything is known of, in order. None for all.
+    seen: Option<Arc<inside::Inside>>,
 }
 
 impl Known {
     fn of(now: &Query, was: &Query, earlier: &Results) -> Option<Self> {
-        let (since, unsure) = earlier.read.as_ref()?;
+        let (since, unsure, revision) = earlier.read.as_ref()?;
         // Counting back from now, another day may have begun.
         let same = now == was && !now.asks(|f| matches!(f, Field::Date(..)));
         let whole = earlier.total == earlier.hits.len() + earlier.spare.len();
@@ -1886,6 +1981,8 @@ impl Known {
             unsure: all(&mut unsure.iter()),
             since: *since,
             same,
+            pictures: *revision == now.revision(),
+            seen: None,
         })
     }
 
@@ -1893,10 +1990,17 @@ impl Known {
     fn tells(&self, block: &Block, entry: u32, path: &Path) -> Option<bool> {
         let at = (*self.blocks.get(&std::ptr::from_ref(block).addr())?, entry);
         let found = self.found.contains(&at);
-        if found && !self.same || self.unsure.contains(&at) {
+        if found && !self.same
+            || self.unsure.contains(&at)
+            || self.seen.as_ref().is_some_and(|i| !i.saw(at))
+            || !self.pictures && block.entries[entry as usize].kind() == Kind::Image
+        {
             return None;
         }
-        crate::system::unchanged(path, self.since).then_some(found)
+        // The words a picture had go by what the index says of it, which is
+        // the same as long as its block is.
+        let words = self.seen.is_some() && block.entries[entry as usize].kind() == Kind::Image;
+        (words || crate::system::unchanged(path, self.since)).then_some(found)
     }
 }
 
@@ -1915,9 +2019,24 @@ struct Reading<'a> {
     start: Instant,
     order: &'a Order<'a>,
     named: Option<&'a [String]>,
+    words: Option<&'a Words>,
     known: Option<Known>,
     // Files that could not be read.
     unsure: Mutex<Vec<Hit>>,
+    // When to stop, and whether a file was given up on for that.
+    until: Option<Instant>,
+    late: AtomicBool,
+    // For plain words, the page with what was found put after the names.
+    compose: Option<&'a (dyn Fn(Vec<Hit>) -> Results + Sync)>,
+}
+
+// Whether the file is one that takes work to read.
+fn is_document(snapshot: &Snapshot, hit: &Hit) -> bool {
+    let block = &snapshot.shelves[hit.dir as usize].block;
+    let e = &block.entries[hit.entry as usize];
+    let name = &block.names[e.start as usize..][..e.len()];
+    name.rsplit_once('.')
+        .is_some_and(|n| crate::documents::known(n.1))
 }
 
 // Files gathered before they are read: enough to keep every thread busy,
@@ -1943,7 +2062,8 @@ impl Reading<'_> {
                 continue;
             }
             let quick = self.line_up(&mut waiting);
-            let found = self.read(waiting.split_at(quick), cancel, (total, &hits), &mut show)?;
+            let files = waiting.split_at(quick);
+            let (found, _) = self.read(files, cancel, (total, &hits), &mut show)?;
             waiting.clear();
             total += found.len();
             for hit in &found {
@@ -1958,14 +2078,8 @@ impl Reading<'_> {
     // Files only to be read, and after them the documents, which take work as
     // well. Returns how many are of the first.
     fn line_up(&self, files: &mut [Hit]) -> usize {
-        let document = |hit: &Hit| {
-            let block = &self.snapshot.shelves[hit.dir as usize].block;
-            let e = &block.entries[hit.entry as usize];
-            let name = &block.names[e.start as usize..][..e.len()];
-            name.rsplit_once('.')
-                .is_some_and(|n| crate::documents::known(n.1))
-        };
         let some: Vec<_> = files.chunks(files.len() / self.threads + 1).collect();
+        let document = |hit: &Hit| is_document(self.snapshot, hit);
         let work = |some: &&[Hit]| some.iter().map(document).collect::<Vec<_>>();
         let which = crate::system::spread(&some, self.threads, work).concat();
         let mut quick = 0;
@@ -1994,14 +2108,15 @@ impl Reading<'_> {
     }
 
     // Those of the files and `documents` that hold what is looked for.
-    // `before` is the count and the best hits of the files read earlier.
+    // `before` is the count and the best hits of the files read earlier. Also
+    // gives how many of the files and of the documents were begun with.
     fn read(
         &self,
         (files, documents): (&[Hit], &[Hit]),
         cancel: &(dyn Fn() -> bool + Sync),
         before: (usize, &[Hit]),
         show: &mut Show<'_>,
-    ) -> Option<Vec<Hit>> {
+    ) -> Option<(Vec<Hit>, [usize; 2])> {
         let next = [AtomicUsize::new(0), AtomicUsize::new(0)];
         let found = Mutex::new((vec![], 0));
         let done = Condvar::new();
@@ -2020,7 +2135,9 @@ impl Reading<'_> {
             let mut reader = Reader::new(self.named);
             // The folder of the last file, which most often has the next.
             let mut folder: Option<(u32, usize, PathBuf)> = None;
-            while !cancel() {
+            let late = || self.until.is_some_and(|until| Instant::now() > until);
+            let stop = || cancel() || late();
+            while !stop() {
                 let first = || documents.get(next[0].fetch_add(1, Relaxed));
                 let hit = (thread < busy).then(first).flatten();
                 let Some(hit) = hit.or_else(|| files.get(next[1].fetch_add(1, Relaxed))) else {
@@ -2035,10 +2152,18 @@ impl Reading<'_> {
                 }
                 let path = folder.as_ref().map(|f| f.2.join(&*d.name(e)));
                 let mut holds = |needle: &Needle| {
-                    e.kind() != Kind::Folder
-                        && path
-                            .as_ref()
-                            .is_some_and(|p| reader.holds(p, needle, &cancel))
+                    let Some(path) = path.as_ref().filter(|_| e.kind() != Kind::Folder) else {
+                        return false;
+                    };
+                    if e.kind() == Kind::Image {
+                        let shown = self.words;
+                        let shown = shown.and_then(|w| reader.shows(w, path, e, needle, cancel));
+                        // No picture is opened for a plain word.
+                        if let Some(found) = shown.or(self.compose.map(|_| false)) {
+                            return found;
+                        }
+                    }
+                    reader.holds(path, needle, &stop)
                 };
                 let told = match (&self.known, &path) {
                     (Some(known), Some(path)) if e.kind() != Kind::Folder => {
@@ -2048,6 +2173,7 @@ impl Reading<'_> {
                 };
                 let mut agrees = |t: &Term| match &t.field {
                     Field::Content(needle) => holds(needle) != t.negate,
+                    Field::Word(name, needle) => named(name, d.block, e) || holds(needle),
                     Field::Any(ways) => {
                         let above = match self.texts {
                             [] => vec![],
@@ -2066,7 +2192,11 @@ impl Reading<'_> {
                 if fits && !cancel() {
                     found.lock().unwrap().0.push(*hit);
                 }
-                if std::mem::take(&mut reader.unsure) {
+                let late = !fits && late();
+                if late {
+                    self.late.store(true, Relaxed);
+                }
+                if std::mem::take(&mut reader.unsure) || late {
                     self.unsure.lock().unwrap().push(*hit);
                 }
             }
@@ -2094,6 +2224,12 @@ impl Reading<'_> {
                 drop(held);
                 shown = new.len();
                 let mut hits = [before.1, &new].concat();
+                if let Some(compose) = self.compose {
+                    show(compose(hits));
+                    pause = (pause * 2).min(Duration::from_millis(320));
+                    held = found.lock().unwrap();
+                    continue;
+                }
                 trim(&mut hits, self.page, self.order);
                 hits.sort_unstable_by(|a, b| self.order.compare(a, b));
                 show(Results {
@@ -2111,6 +2247,8 @@ impl Reading<'_> {
         if cancel() {
             return None;
         }
-        Some(found.into_inner().unwrap().0)
+        let lens = [documents.len(), files.len()];
+        let [documents, files] = [0, 1].map(|i| next[i].load(Relaxed).min(lens[i]));
+        Some((found.into_inner().unwrap().0, [files, documents]))
     }
 }

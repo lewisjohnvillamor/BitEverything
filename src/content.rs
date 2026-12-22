@@ -1,5 +1,10 @@
 //! Searching inside files.
-use crate::documents::{self, Format, Scratch, Stop};
+use crate::{
+    documents::{self, Format, Scratch, Stop},
+    index::Entry,
+    pictures::words::{self, Words},
+    store,
+};
 use memchr::memmem::Finder;
 use std::{
     fs::File,
@@ -25,6 +30,12 @@ const MEDIA_START: u64 = 256 << 10;
 /// sound.
 pub fn media(extension: &str) -> bool {
     MEDIA.binary_search(&extension).is_ok()
+}
+
+// The app's own index and words of pictures, wherever a copy of them lies.
+// Every name and every word would be found in them.
+fn ours(start: &[u8]) -> bool {
+    start.starts_with(words::MAGIC) || start.starts_with(store::MAGIC)
 }
 
 /// Text to find inside files.
@@ -66,6 +77,22 @@ impl Needle {
             || now.iter().all(u8::is_ascii_alphanumeric)
                 && !was.is_empty()
                 && other.plain.find(now).is_some()
+    }
+
+    /// Whether it is long enough to tell a file by: three characters, or two
+    /// where one is Chinese, Japanese or Korean, which have words that short.
+    pub fn tells(&self) -> bool {
+        let text = String::from_utf8_lossy(self.plain.needle());
+        let text = self.folded.as_deref().unwrap_or(&text);
+        let short = |c| {
+            matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'
+                | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+        };
+        let long = if text.contains(short) { 2 } else { 3 };
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .nth(long - 1)
+            .is_some()
     }
 
     fn exact(text: &str) -> Self {
@@ -121,6 +148,8 @@ pub(crate) fn online_only(file: &std::fs::Metadata) -> bool {
 pub struct Reader<'a> {
     buffer: Vec<u8>,
     scratch: Scratch,
+    // The words of the last picture.
+    picture: Vec<u8>,
     // The extensions named by the search, or none if it is about pictures,
     // video or sound of any.
     named: Option<&'a [String]>,
@@ -139,9 +168,30 @@ impl<'a> Reader<'a> {
         Self {
             buffer: vec![0; PIECE],
             scratch: Scratch::default(),
+            picture: vec![],
             named,
             unsure: false,
         }
+    }
+
+    /// Whether the words read in the picture at `path` hold `needle`, as a
+    /// document's text would. None if it was not read as it is now.
+    pub fn shows(
+        &mut self,
+        words: &Words,
+        path: &Path,
+        e: &Entry,
+        needle: &Needle,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        let needle = needle.tidy.as_deref().unwrap_or(needle);
+        let (buffer, picture) = (&mut self.buffer, &mut self.picture);
+        words.holds(path, e.size(), e.modified(), picture, cancel, |text| {
+            let mut search = Search::new(needle, buffer);
+            // It ends early only once it is found.
+            let _ = search.push(text.as_bytes());
+            search.finish()
+        })
     }
 
     /// Whether the file at `path` holds `needle`, with ASCII letters in any case.
@@ -198,6 +248,13 @@ impl<'a> Reader<'a> {
         let extension = extension.unwrap_or_default().to_ascii_lowercase();
         let format = documents::format(&extension, &file);
         let html = matches!(format, Some(Format::Html));
+        if format.is_some() {
+            let mut start = [0; 8];
+            let n = documents::read_at(&file, 0, &mut start).unwrap_or(0);
+            if ours(&start[..n]) || file.rewind().is_err() {
+                return false;
+            }
+        }
         if !html && let Some(format) = format {
             return self.reads(format, &file, now.len(), needle, cancel);
         }
@@ -305,6 +362,9 @@ impl<'a> Reader<'a> {
                 self.unsure = true;
                 return false;
             };
+            if at == 0 && ours(&search.room()[..n]) {
+                return false;
+            }
             at += n as u64;
             if let Some(found) = search.take(n) {
                 return found;

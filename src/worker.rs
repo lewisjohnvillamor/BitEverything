@@ -283,8 +283,9 @@ impl Searches {
             }
             // Made again for a change, it leaves the whole page there
             // until it is done.
+            // Nor do close matches make room for nothing found yet.
             let mut show = |page: Results| {
-                if pace.asked && output.put(id, page, cancel) {
+                if pace.asked && !(loose && page.total == 0) && output.put(id, page, cancel) {
                     repaint(&window);
                 }
             };
@@ -606,6 +607,51 @@ mod tests {
         until(&|r| r.total == 0 && !r.loose);
         drop(tx);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn names_are_shown_while_files_are_looked_into() {
+        use biteverything::index::Directory;
+        let place = match cfg!(windows) {
+            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            false => std::env::temp_dir(),
+        };
+        let folder = place.join(format!("bit-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "the budget").unwrap();
+        let mut dir = Directory::new(Arc::from(&*folder));
+        dir.push("a.txt", false, 10, 1);
+        dir.push("budget.txt", false, 10, 1);
+        let (tx, requests) = channel();
+        let output = Arc::new(Tray::default());
+        let searches = Searches {
+            requests,
+            window: Arc::default(),
+            output: output.clone(),
+            current: Arc::default(),
+            quit: Arc::default(),
+            seen: Arc::new(AtomicBool::new(true)),
+        };
+        let query = Query {
+            text: "budget".into(),
+            inside: true,
+            ..Query::default()
+        };
+        let thread = thread::spawn(move || searches.keep(query));
+        tx.send(Request::Index(Arc::new(Snapshot::from_dirs(vec![dir]))))
+            .unwrap();
+        let mut pages = vec![];
+        let end = Instant::now() + Duration::from_secs(20);
+        while pages.last().is_none_or(|p: &(bool, usize)| p.0) {
+            assert!(Instant::now() < end, "it never came: {pages:?}");
+            let found = output.page.lock().unwrap().found.take();
+            pages.extend(found.map(|(_, r)| (r.partial, r.total)));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!((pages[0], *pages.last().unwrap()), ((true, 1), (false, 2)));
+        drop(tx);
+        thread.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
