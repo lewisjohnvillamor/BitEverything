@@ -107,7 +107,7 @@ public final class BenchActivity extends Activity implements Engine.Listener {
     }
 
     private Engine.Page ask(String text) throws Exception {
-        runOnUiThread(() -> wanted = engine.search(text, 0, 0, PAGE));
+        runOnUiThread(() -> wanted = engine.search(text, 0, 0, PAGE, false));
         return pages.take();
     }
 

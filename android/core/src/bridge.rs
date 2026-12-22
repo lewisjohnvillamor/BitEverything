@@ -1,9 +1,12 @@
 //! What `Engine.java` calls. A page of results stays here and is read one
 //! row at a time, so a search costs the same however many names it found.
-use crate::session::{Session, Sink};
+use crate::{
+    pictures::Next,
+    session::{Page, Session, Sink},
+};
 use biteverything::{
     index::{Kind, Settings},
-    search::{Query, Results, Sort},
+    search::{Query, Sort},
 };
 use jni::{
     JNIEnv, JavaVM,
@@ -39,13 +42,17 @@ impl Listener {
 }
 
 impl Sink for Listener {
-    fn found(&self, id: u64, results: Results) {
+    fn found(&self, id: u64, page: Page) {
+        let (seen, results) = (page.pictures.len(), &page.files);
         let state = i32::from(results.loose) | i32::from(results.partial) << 1;
-        let (total, rows) = (results.total as jlong, results.hits.len() as jint);
+        let (total, rows) = (
+            (results.total + seen) as jlong,
+            (results.hits.len() + seen) as jint,
+        );
         let micros = results.elapsed.as_micros() as jlong;
         let note = results.problem.clone().or(results.suggestion.clone());
         let wrong = results.problem.is_some();
-        let page = Box::into_raw(Box::new(results));
+        let page = Box::into_raw(Box::new(page));
         let taken = self.call(|env, engine| {
             let note = match note {
                 Some(note) => JObject::from(env.new_string(note)?),
@@ -162,6 +169,7 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_search(
     kind: jint,
     sort: jint,
     limit: jint,
+    inside: jboolean,
 ) -> jlong {
     // The order of the chips and of the sort menu in MainActivity.java.
     let kind = match kind {
@@ -179,14 +187,20 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_search(
         3 => (Sort::Size, true),
         _ => (Sort::Best, false),
     };
-    session(at).search(Query {
+    let query = Query {
         text: text(&mut env, &words),
         kind,
         sort,
         descending,
         limit: limit.max(1) as usize,
         ..Query::default()
-    }) as jlong
+    };
+    let session = session(at);
+    let id = match inside {
+        0 => session.search(query),
+        _ => session.search_inside(query),
+    };
+    id as jlong
 }
 
 #[unsafe(no_mangle)]
@@ -211,18 +225,23 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_row(
     facts: JLongArray,
 ) -> jstring {
     // A page `found` handed over and `free` has not taken back.
-    let page = unsafe { &*(page as *const Results) };
-    if row < 0 || row as usize >= page.hits.len() {
+    let page = unsafe { &*(page as *const Page) };
+    let row = row.max(0) as usize;
+    let (path, told) = if let Some(p) = page.pictures.get(row) {
+        let told = [p.size as jlong, p.modified, Kind::Image as jlong];
+        (p.path.clone(), told)
+    } else if row - page.pictures.len() < page.files.hits.len() {
+        let (folder, entry) = page.files.row(row - page.pictures.len());
+        let told = [
+            entry.size() as jlong,
+            entry.modified(),
+            entry.kind() as jlong,
+        ];
+        (folder.path().join(&*folder.name(entry)), told)
+    } else {
         return null_mut();
-    }
-    let (folder, entry) = page.row(row as usize);
-    let told = [
-        entry.size() as jlong,
-        entry.modified(),
-        entry.kind() as jlong,
-    ];
+    };
     let _ = env.set_long_array_region(&facts, 0, &told);
-    let path = folder.path().join(&*folder.name(entry));
     env.new_string(path.to_string_lossy())
         .map_or(null_mut(), |s| s.into_raw())
 }
@@ -234,5 +253,62 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_free(
     page: jlong,
 ) {
     // A page `found` handed over, which Java gives back once.
-    drop(unsafe { Box::from_raw(page as *mut Results) });
+    drop(unsafe { Box::from_raw(page as *mut Page) });
+}
+
+/// The path of the next picture to read, nothing at all when every one is
+/// read, or an empty path while the index is not ready to say.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_nextPicture(
+    env: JNIEnv,
+    _: JClass,
+    at: jlong,
+) -> jstring {
+    let path = match session(at).next_picture() {
+        Next::Read(picture) => picture.path.to_string_lossy().into_owned(),
+        Next::Wait => String::new(),
+        Next::Done => return null_mut(),
+    };
+    env.new_string(path).map_or(null_mut(), |s| s.into_raw())
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_pictured(
+    mut env: JNIEnv,
+    _: JClass,
+    at: jlong,
+    path: JString,
+    words: JString,
+) {
+    let (path, words) = (text(&mut env, &path), text(&mut env, &words));
+    session(at).pictured(Path::new(&path), &words);
+}
+
+/// How many pictures are read, in the upper half, of how many.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_progress(
+    _: JNIEnv,
+    _: JClass,
+    at: jlong,
+) -> jlong {
+    let (read, all) = session(at).progress();
+    (read as jlong) << 32 | all as jlong
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_forgetPictures(
+    _: JNIEnv,
+    _: JClass,
+    at: jlong,
+) {
+    session(at).forget_pictures();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_leavePicture(
+    _: JNIEnv,
+    _: JClass,
+    at: jlong,
+) {
+    session(at).leave_picture();
 }

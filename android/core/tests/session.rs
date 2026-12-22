@@ -1,9 +1,9 @@
 //! The session without Java: search, follow the disk, pause and start again.
-use bite::session::{Session, Sink};
-use biteverything::{
-    index::Settings,
-    search::{Query, Results},
+use bite::{
+    pictures::Next,
+    session::{Page, Session, Sink},
 };
+use biteverything::{index::Settings, search::Query};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -21,9 +21,15 @@ struct Seen {
 }
 
 impl Sink for Seen {
-    fn found(&self, id: u64, r: Results) {
-        let first = (!r.hits.is_empty()).then(|| r.path(0));
-        *self.page.lock().unwrap() = Some((id, r.total, first));
+    fn found(&self, id: u64, page: Page) {
+        // Only what is final counts.
+        if page.files.partial {
+            return;
+        }
+        let seen = page.pictures.first().map(|p| p.path.clone());
+        let file = (!page.files.hits.is_empty()).then(|| page.files.path(0));
+        let total = page.pictures.len() + page.files.total;
+        *self.page.lock().unwrap() = Some((id, total, seen.or(file)));
     }
     fn indexed(&self, count: usize, scanning: bool) {
         self.counts.lock().unwrap().push((count, scanning));
@@ -204,4 +210,123 @@ fn what_was_opened_comes_first() {
     seen.total(id, 50);
     let first = seen.page.lock().unwrap().as_ref().unwrap().2.clone();
     assert_eq!(first, Some(one));
+}
+
+#[test]
+fn inside_reads_text_and_leaves_photos_alone() {
+    let place = Place::new("inside");
+    fs::write(place.files().join("notes.txt"), "The Quarterly budget").unwrap();
+    // The same words in a file that only looks at them as pixels.
+    fs::write(place.files().join("Pictures/a.jpg"), "quarterly budget").unwrap();
+    let seen = Arc::new(Seen::default());
+    let session = place.session(&seen);
+    session.start();
+    seen.settled(54);
+    let id = session.search_inside(query("quarterly BUDGET"));
+    seen.total(id, 1);
+    let id = session.search_inside(query("say \"budget"));
+    seen.total(id, 0);
+    let id = session.search_inside(query(""));
+    seen.total(id, 0);
+}
+
+fn picture(place: &Place, name: &str) -> PathBuf {
+    let path = place.files().join(name);
+    fs::write(&path, vec![1; 5000]).unwrap();
+    path
+}
+
+fn read_all(session: &Session, text: impl Fn(&Path) -> String) -> usize {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut count = 0;
+    loop {
+        assert!(Instant::now() < end);
+        match session.next_picture() {
+            Next::Read(p) => {
+                session.pictured(&p.path, &text(&p.path));
+                count += 1;
+            }
+            Next::Wait => sleep(Duration::from_millis(5)),
+            Next::Done => return count,
+        }
+    }
+}
+
+#[test]
+fn text_in_pictures_is_found_kept_and_dropped_with_them() {
+    let place = Place::new("pictures");
+    let one = picture(&place, "receipt.png");
+    picture(&place, "cat.webp");
+    let seen = Arc::new(Seen::default());
+    let words = |p: &Path| match p.ends_with("receipt.png") {
+        true => "Caf\u{e9} Luna\n  TOTAL 12.5O ".into(),
+        false => String::new(),
+    };
+    {
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(54);
+        // An answer is on screen while the pictures are read.
+        let id = session.search_inside(query("total cafe"));
+        seen.total(id, 0);
+        assert_eq!(session.progress(), (0, 2));
+        assert_eq!(read_all(&session, words), 2);
+        assert_eq!(session.progress(), (2, 2));
+        seen.total(id, 1);
+        assert_eq!(
+            seen.page.lock().unwrap().as_ref().unwrap().2,
+            Some(one.clone())
+        );
+    }
+    // The last line cut short, as when the phone runs out of power.
+    let file = place.0.join("own/pictures.jsonl");
+    let mut text = fs::read(&file).unwrap();
+    text.extend_from_slice(b"[\"/half");
+    fs::write(&file, text).unwrap();
+    let seen = Arc::new(Seen::default());
+    let session = place.session(&seen);
+    session.start();
+    seen.settled(54);
+    assert_eq!(read_all(&session, words), 0);
+    let id = session.search_inside(query("luna 12.50"));
+    seen.total(id, 1);
+    fs::remove_file(&one).unwrap();
+    seen.total(id, 0);
+    picture(&place, "new.jpg");
+    seen.settled(54);
+    assert_eq!(read_all(&session, |_| "luna 12.50".into()), 1);
+    seen.total(id, 1);
+    session.forget_pictures();
+    seen.total(id, 0);
+    assert_eq!(session.progress(), (0, 2));
+}
+
+#[test]
+fn a_picture_that_ends_the_app_is_given_up() {
+    let place = Place::new("strikes");
+    let one = picture(&place, "bad.png");
+    {
+        let seen = Arc::new(Seen::default());
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(53);
+        // Paused by choice, however often, it is no fault of the picture.
+        for _ in 0..5 {
+            assert!(matches!(session.next_picture(), Next::Read(_)));
+            session.leave_picture();
+        }
+    }
+    for launch in 0..4 {
+        let seen = Arc::new(Seen::default());
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(53);
+        // Taken, and never given back.
+        let next = session.next_picture();
+        match next {
+            Next::Read(p) if launch < 3 => assert_eq!(p.path, one),
+            Next::Done if launch == 3 => {}
+            other => panic!("launch {launch}: {other:?}"),
+        }
+    }
 }

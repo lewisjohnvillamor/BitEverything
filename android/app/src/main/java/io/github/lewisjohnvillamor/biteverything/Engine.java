@@ -1,7 +1,10 @@
 package io.github.lewisjohnvillamor.biteverything;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,7 +14,10 @@ import java.io.File;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** The Rust engine. Everything but the two callbacks is for the main thread. */
+/**
+ * The Rust engine. For the main thread, but for its two callbacks and what
+ * PictureReader calls.
+ */
 final class Engine {
     static {
         System.loadLibrary("bite");
@@ -71,6 +77,8 @@ final class Engine {
     private final long at;
     private Listener listener;
     private Page page;
+    // The screen and the picture job each need the engine for a while.
+    private int users;
 
     // Between the engine's threads and the main one. Only the latest page
     // waits, so results never queue up behind a busy screen.
@@ -99,17 +107,21 @@ final class Engine {
     /** Bring the index up to date, now that someone is looking. */
     void start() {
         // A memory card may have come or gone meanwhile.
+        users++;
         configure(at, roots(), hidden());
         start(at);
     }
 
-    /** Write the index and stop working. */
+    /** Write the index and stop working, unless someone else still needs it. */
     void pause() {
-        pause(at);
+        users--;
+        if (users == 0) {
+            pause(at);
+        }
     }
 
-    long search(String text, int kind, int sort, int limit) {
-        return search(at, text, kind, sort, limit);
+    long search(String text, int kind, int sort, int limit, boolean inside) {
+        return search(at, text, kind, sort, limit, inside);
     }
 
     /** Remember that a file was opened, so that it comes first next time. */
@@ -126,11 +138,63 @@ final class Engine {
         configure(at, roots(), hidden);
     }
 
+    /** Whether the person asked for text in pictures to be read. */
+    boolean readsPictures() {
+        return kept.getBoolean("pictures", false);
+    }
+
+    void setReadsPictures(boolean reads) {
+        kept.edit().putBoolean("pictures", reads).apply();
+        if (!reads) {
+            forgetPictures(at);
+        }
+    }
+
+    private static boolean prepared;
+
+    /** Load the text recognition library, once in the app's life. */
+    void prepareReading() {
+        synchronized (Engine.class) {
+            if (!prepared) {
+                com.google.mlkit.common.MlKit.initialize(context);
+                prepared = true;
+            }
+        }
+    }
+
+    /** The next picture to read, null when none is left, empty to wait. */
+    String nextPicture() {
+        return nextPicture(at);
+    }
+
+    void pictured(String path, String text) {
+        pictured(at, path, text);
+    }
+
+    /** The picture under way is left for another time. */
+    void leavePicture() {
+        leavePicture(at);
+    }
+
+    /**
+     * How many pictures are read, in the upper half, of how many. Not
+     * for the main thread: it may list every picture.
+     */
+    long progress() {
+        return progress(at);
+    }
+
+    static boolean allowed(Context context) {
+        return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
+                : context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
     // The phone's own storage and any memory card or USB drive.
     private String[] roots() {
         Set<String> all = new LinkedHashSet<>();
         all.add(Environment.getExternalStorageDirectory().getPath());
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30) {
             for (StorageVolume v : context.getSystemService(StorageManager.class).getStorageVolumes()) {
                 File folder = v.getDirectory();
                 if (folder != null) {
@@ -212,9 +276,19 @@ final class Engine {
 
     private static native void configure(long at, String[] roots, boolean hidden);
 
-    private static native long search(long at, String text, int kind, int sort, int limit);
+    private static native long search(long at, String text, int kind, int sort, int limit, boolean inside);
 
     private static native void opened(long at, String path);
+
+    private static native String nextPicture(long at);
+
+    private static native void pictured(long at, String path, String text);
+
+    private static native void leavePicture(long at);
+
+    private static native long progress(long at);
+
+    private static native void forgetPictures(long at);
 
     private static native String row(long page, int row, long[] facts);
 

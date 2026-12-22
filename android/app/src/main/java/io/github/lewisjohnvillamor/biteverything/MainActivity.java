@@ -2,15 +2,16 @@ package io.github.lewisjohnvillamor.biteverything;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -31,11 +32,16 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.text.NumberFormat;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements Engine.Listener {
     /** How many rows the first page holds. Scrolling to its end asks for more. */
     private static final int FIRST = 2000;
     private static final int FOLDER = 1;
+    // Looking inside files waits for a pause in typing: it reads them.
+    private static final int PAUSE = 250;
+    private static final int BEAT = 1000;
     // In the order `search` in core/src/bridge.rs numbers them.
     private static final int[] KINDS = {
         R.id.all, R.id.folders, R.id.documents, R.id.images, R.id.videos, R.id.audio, R.id.archives,
@@ -54,6 +60,15 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private final Rows rows = new Rows();
     private final NumberFormat numbers = NumberFormat.getIntegerInstance();
 
+    private final Handler later = new Handler(Looper.getMainLooper());
+    private final Runnable search = this::search;
+    private final Runnable beat = this::pictures;
+    private final ExecutorService counting = Executors.newSingleThreadExecutor();
+    private TextView offer;
+    private PictureReader reader;
+    private boolean started;
+
+    private boolean inside;
     private int kind;
     private int sort;
     private int limit = FIRST;
@@ -74,9 +89,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         status = findViewById(R.id.status);
         empty = findViewById(R.id.empty);
         list = findViewById(R.id.list);
+        offer = findViewById(R.id.pictures);
         if (saved != null) {
             kind = saved.getInt("kind");
             sort = saved.getInt("sort");
+            inside = saved.getBoolean("inside");
         }
         keepClear(findViewById(R.id.root));
 
@@ -110,7 +127,12 @@ public final class MainActivity extends Activity implements Engine.Listener {
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 clear.setVisibility(s.length() == 0 ? View.INVISIBLE : View.VISIBLE);
-                search();
+                later.removeCallbacks(search);
+                if (inside && s.length() > 0) {
+                    later.postDelayed(search, PAUSE);
+                } else {
+                    search();
+                }
             }
 
             @Override
@@ -143,29 +165,61 @@ public final class MainActivity extends Activity implements Engine.Listener {
             }
             search();
         });
+        RadioGroup where = findViewById(R.id.where);
+        where.check(inside ? R.id.inside : R.id.names);
+        where.setOnCheckedChangeListener((group, id) -> {
+            inside = id == R.id.inside;
+            fit(chips);
+            search();
+            pictures();
+        });
+        fit(chips);
+        offer.setOnClickListener(v -> askAboutPictures());
         query.requestFocus();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
+        show();
+    }
+
+    private void show() {
         boolean allowed = allowed();
         grant.setVisibility(allowed ? View.GONE : View.VISIBLE);
         list.setVisibility(allowed ? View.VISIBLE : View.GONE);
         status.setVisibility(allowed ? View.VISIBLE : View.GONE);
         engine.listen(this);
         if (allowed) {
-            engine.start();
+            if (!started) {
+                started = true;
+                engine.start();
+            }
             search();
+            if (engine.readsPictures()) {
+                PictureJob.schedule(this);
+            }
         }
+        pictures();
         tell();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        engine.pause();
+        later.removeCallbacksAndMessages(null);
+        stopReading();
+        if (started) {
+            started = false;
+            engine.pause();
+        }
         engine.listen(null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        counting.shutdown();
     }
 
     @Override
@@ -173,6 +227,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         super.onSaveInstanceState(out);
         out.putInt("kind", kind);
         out.putInt("sort", sort);
+        out.putBoolean("inside", inside);
     }
 
     // The app draws beneath the system's bars from Android 15 on.
@@ -190,13 +245,106 @@ public final class MainActivity extends Activity implements Engine.Listener {
         });
     }
 
+    // Folders, sound and film have no text inside to look for.
+    private void fit(RadioGroup chips) {
+        for (int id : new int[] {R.id.folders, R.id.videos, R.id.audio, R.id.archives}) {
+            findViewById(id).setVisibility(inside ? View.GONE : View.VISIBLE);
+            if (inside && chips.getCheckedRadioButtonId() == id) {
+                chips.check(R.id.all);
+            }
+        }
+        query.setHint(inside ? R.string.hint_inside : R.string.hint);
+    }
+
+    // The line that offers to read pictures, or says how far that has come.
+    private void pictures() {
+        later.removeCallbacks(beat);
+        offer.setVisibility(inside && allowed() ? View.VISIBLE : View.GONE);
+        if (offer.getVisibility() == View.GONE) {
+            return;
+        }
+        if (!engine.readsPictures()) {
+            offer.setText(R.string.pictures_offer);
+            return;
+        }
+        if (offer.length() == 0 || getString(R.string.pictures_offer).contentEquals(offer.getText())) {
+            offer.setText(R.string.pictures_title);
+        }
+        counting.execute(() -> {
+            long progress = engine.progress();
+            later.post(() -> count(progress >>> 32, progress & 0xFFFFFFFFL));
+        });
+    }
+
+    private void count(long read, long all) {
+        if (!started || !inside || !engine.readsPictures()) {
+            return;
+        }
+        later.removeCallbacks(beat);
+        offer.setText(getString(read == all ? R.string.pictures_all
+                : reader != null ? R.string.pictures_now : R.string.pictures_some,
+                numbers.format(read), numbers.format(all)));
+        later.postDelayed(beat, BEAT);
+    }
+
+    private void askAboutPictures() {
+        boolean on = engine.readsPictures();
+        AlertDialog.Builder ask = new AlertDialog.Builder(this)
+                .setTitle(R.string.pictures_title)
+                .setMessage(on ? R.string.pictures_on : R.string.pictures_why);
+        if (on) {
+            ask.setNegativeButton(R.string.turn_off, (d, w) -> {
+                stopReading();
+                PictureJob.cancel(this);
+                engine.setReadsPictures(false);
+                pictures();
+            });
+        } else {
+            ask.setNegativeButton(R.string.cancel, null);
+            ask.setNeutralButton(R.string.when_charging, (d, w) -> readPictures(false));
+        }
+        if (reader == null) {
+            ask.setPositiveButton(R.string.read_now, (d, w) -> readPictures(true));
+        } else {
+            ask.setPositiveButton(R.string.pause, (d, w) -> {
+                stopReading();
+                pictures();
+            });
+        }
+        ask.show();
+    }
+
+    private void readPictures(boolean now) {
+        engine.setReadsPictures(true);
+        PictureJob.schedule(this);
+        if (now && started && reader == null) {
+            PictureReader[] mine = new PictureReader[1];
+            mine[0] = new PictureReader(engine, all -> later.post(() -> {
+                if (reader == mine[0]) {
+                    reader = null;
+                    pictures();
+                }
+            }));
+            reader = mine[0];
+            reader.start();
+        }
+        pictures();
+    }
+
+    private void stopReading() {
+        if (reader != null) {
+            reader.end();
+            reader = null;
+        }
+    }
+
     private void search() {
         limit = FIRST;
         fresh = ask();
     }
 
     private long ask() {
-        return allowed() ? engine.search(query.getText().toString(), kind, sort, limit) : 0;
+        return allowed() ? engine.search(query.getText().toString(), kind, sort, limit, inside) : 0;
     }
 
     @Override
@@ -234,11 +382,17 @@ public final class MainActivity extends Activity implements Engine.Listener {
             status.setText(getString(R.string.close, numbers.format(page.total)));
         } else {
             NumberFormat time = NumberFormat.getInstance();
-            time.setMaximumFractionDigits(page.micros < 10_000 ? 1 : 0);
-            status.setText(getString(page.partial ? R.string.reading : R.string.found,
-                    numbers.format(page.total), all, time.format(page.micros / 1000.)));
+            boolean slow = page.micros >= 1_000_000;
+            time.setMaximumFractionDigits(slow || page.micros < 10_000 ? 1 : 0);
+            status.setText(getString(page.partial ? R.string.reading : slow ? R.string.found_slow : R.string.found,
+                    numbers.format(page.total), all, time.format(page.micros / (slow ? 1_000_000. : 1000.))));
         }
-        empty.setVisibility(none && !scanning && page != null ? View.VISIBLE : View.GONE);
+        // Inside files, two letters are the least to look for.
+        boolean brief = inside && query.getText().toString().trim().length() < 2;
+        if (brief && !scanning) {
+            status.setText(R.string.inside_help);
+        }
+        empty.setVisibility(none && !scanning && !brief && page != null && !page.partial ? View.VISIBLE : View.GONE);
         if (none && page != null) {
             empty.setText(page.wrong ? page.note
                     : page.note != null ? getString(R.string.did_you_mean, page.note)
@@ -247,8 +401,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
 
     private boolean allowed() {
-        return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
-                : checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        return Engine.allowed(this);
     }
 
     private void askForAccess() {
@@ -268,7 +421,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         // The question does not stop the activity, so nothing else starts it.
-        onStart();
+        show();
     }
 
     private void options(View from) {
@@ -348,6 +501,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     // Search inside a folder. What to look for is typed after it.
     private void lookIn(String folder) {
+        this.<RadioGroup>findViewById(R.id.where).check(R.id.names);
         query.setText(getString(R.string.path_filter, folder));
         query.setSelection(query.length());
     }

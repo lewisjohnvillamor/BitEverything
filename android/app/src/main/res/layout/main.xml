@@ -56,6 +56,18 @@
             android:src="@drawable/sort" />
     </LinearLayout>
 
+    <RadioGroup
+        android:id="@+id/where"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:orientation="horizontal">
+
+        <RadioButton android:id="@+id/names" style="@style/Half" android:text="@string/names" />
+        <RadioButton android:id="@+id/inside" style="@style/Half" android:text="@string/inside" />
+    </RadioGroup>
+
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -90,6 +102,19 @@
         android:paddingBottom="6dp"
         android:textColor="@color/muted"
         android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/pictures"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?android:selectableItemBackground"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:textColor="@color/accent"
+        android:textSize="14sp"
+        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/grant"
