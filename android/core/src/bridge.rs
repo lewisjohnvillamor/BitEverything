@@ -1,8 +1,8 @@
 //! What `Engine.java` calls. A page of results stays here and is read one
 //! row at a time, so a search costs the same however many names it found.
 use crate::{
-    pictures::Next,
     session::{Page, Session, Sink},
+    texts::Next,
 };
 use biteverything::{
     index::{Kind, Settings},
@@ -43,7 +43,7 @@ impl Listener {
 
 impl Sink for Listener {
     fn found(&self, id: u64, page: Page) {
-        let (seen, results) = (page.pictures.len(), &page.files);
+        let (seen, results) = (page.texts.len(), &page.files);
         let state = i32::from(results.loose) | i32::from(results.partial) << 1;
         let (total, rows) = (
             (results.total + seen) as jlong,
@@ -227,11 +227,11 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_row(
     // A page `found` handed over and `free` has not taken back.
     let page = unsafe { &*(page as *const Page) };
     let row = row.max(0) as usize;
-    let (path, told) = if let Some(p) = page.pictures.get(row) {
-        let told = [p.size as jlong, p.modified, Kind::Image as jlong];
+    let (path, told) = if let Some(p) = page.texts.get(row) {
+        let told = [p.size as jlong, p.modified, p.kind as jlong];
         (p.path.clone(), told)
-    } else if row - page.pictures.len() < page.files.hits.len() {
-        let (folder, entry) = page.files.row(row - page.pictures.len());
+    } else if row - page.texts.len() < page.files.hits.len() {
+        let (folder, entry) = page.files.row(row - page.texts.len());
         let told = [
             entry.size() as jlong,
             entry.modified(),
@@ -311,4 +311,15 @@ extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_leavePi
     at: jlong,
 ) {
     session(at).leave_picture();
+}
+
+/// The same as `progress`, of documents.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_lewisjohnvillamor_biteverything_Engine_documents(
+    _: JNIEnv,
+    _: JClass,
+    at: jlong,
+) -> jlong {
+    let (read, all) = session(at).documents();
+    (read as jlong) << 32 | all as jlong
 }

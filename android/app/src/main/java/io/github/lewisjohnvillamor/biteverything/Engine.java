@@ -184,6 +184,11 @@ final class Engine {
         return progress(at);
     }
 
+    /** The same of PDF, Word and other documents. */
+    long documents() {
+        return documents(at);
+    }
+
     static boolean allowed(Context context) {
         return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
                 : context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -287,6 +292,8 @@ final class Engine {
     private static native void leavePicture(long at);
 
     private static native long progress(long at);
+
+    private static native long documents(long at);
 
     private static native void forgetPictures(long at);
 

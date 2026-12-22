@@ -5,7 +5,8 @@
     <string name="hint_inside">Search text inside files</string>
     <string name="names">Names</string>
     <string name="inside">Inside files</string>
-    <string name="inside_help">Type at least two letters. Finds text files, not PDF or Word.</string>
+    <string name="inside_help">Type at least two letters. Looks in text files, PDF, Word, Excel, PowerPoint and more. Filters work too, such as ext:pdf</string>
+    <string name="documents_now">Reading documents: %1$s of %2$s. More results may come</string>
     <string name="pictures_offer">Also find text in images…</string>
     <string name="pictures_some">Images read: %1$s of %2$s. Goes on while charging</string>
     <string name="pictures_now">Reading images: %1$s of %2$s</string>

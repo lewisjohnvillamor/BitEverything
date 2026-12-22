@@ -1,7 +1,7 @@
 //! The session without Java: search, follow the disk, pause and start again.
 use bite::{
-    pictures::Next,
     session::{Page, Session, Sink},
+    texts::Next,
 };
 use biteverything::{index::Settings, search::Query};
 use std::{
@@ -26,9 +26,9 @@ impl Sink for Seen {
         if page.files.partial {
             return;
         }
-        let seen = page.pictures.first().map(|p| p.path.clone());
+        let seen = page.texts.first().map(|p| p.path.clone());
         let file = (!page.files.hits.is_empty()).then(|| page.files.path(0));
-        let total = page.pictures.len() + page.files.total;
+        let total = page.texts.len() + page.files.total;
         *self.page.lock().unwrap() = Some((id, total, seen.or(file)));
     }
     fn indexed(&self, count: usize, scanning: bool) {
@@ -329,4 +329,70 @@ fn a_picture_that_ends_the_app_is_given_up() {
             other => panic!("launch {launch}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn documents_are_read_and_found_with_filters() {
+    let place = Place::new("documents");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/documents");
+    let names = ["letter.docx", "letter.pdf", "letter.xlsx", "secret.pdf"];
+    for name in names {
+        fs::copy(from.join(name), place.files().join(name)).unwrap();
+    }
+    fs::write(
+        place.files().join("notes.txt"),
+        "Lease agreement, due on 1 March",
+    )
+    .unwrap();
+    let all = |session: &Session| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while session.documents() != (5, 5) {
+            assert!(Instant::now() < end, "{:?}", session.documents());
+            sleep(Duration::from_millis(20));
+        }
+    };
+    let seen = Arc::new(Seen::default());
+    {
+        let session = place.session(&seen);
+        session.start();
+        seen.settled(57);
+        // Not before somebody looks inside files.
+        sleep(Duration::from_millis(400));
+        assert_eq!(session.documents(), (0, 5));
+        let id = session.search_inside(query("lease agreement"));
+        all(&session);
+        // On screen already, and grown as they were read.
+        seen.total(id, 4);
+        for (typed, count) in [
+            ("LEASE ext:pdf", 1),
+            ("ext:pdf,docx lease agreement", 2),
+            ("lease !ext:pdf", 3),
+            ("*.docx lease", 1),
+            ("lease size:>1gb", 0),
+            ("lease path:nowhere", 0),
+            ("content:\"lease agreement\" ext:txt", 1),
+            // One after the other, as in any file.
+            ("agreement lease", 0),
+            ("25,000 pesos", 3),
+            ("cafe on the ground", 3),
+        ] {
+            let id = session.search_inside(query(typed));
+            seen.total(id, count);
+        }
+        let mut images = query("lease");
+        images.kind = Some(biteverything::index::Kind::Image);
+        let id = session.search_inside(images);
+        seen.total(id, 0);
+        session.pause();
+    }
+    // Kept over a launch, and gone with the file.
+    let seen = Arc::new(Seen::default());
+    let session = place.session(&seen);
+    session.start();
+    seen.settled(57);
+    assert_eq!(session.documents(), (5, 5));
+    let id = session.search_inside(query("lease ext:pdf,docx"));
+    seen.total(id, 2);
+    fs::remove_file(place.files().join("letter.pdf")).unwrap();
+    seen.total(id, 1);
 }

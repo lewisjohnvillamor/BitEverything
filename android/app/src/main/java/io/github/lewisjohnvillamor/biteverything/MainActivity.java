@@ -65,6 +65,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private final Runnable beat = this::pictures;
     private final ExecutorService counting = Executors.newSingleThreadExecutor();
     private TextView offer;
+    private TextView documents;
     private PictureReader reader;
     private boolean started;
 
@@ -90,6 +91,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         empty = findViewById(R.id.empty);
         list = findViewById(R.id.list);
         offer = findViewById(R.id.pictures);
+        documents = findViewById(R.id.reading);
         if (saved != null) {
             kind = saved.getInt("kind");
             sort = saved.getInt("sort");
@@ -261,30 +263,38 @@ public final class MainActivity extends Activity implements Engine.Listener {
         later.removeCallbacks(beat);
         offer.setVisibility(inside && allowed() ? View.VISIBLE : View.GONE);
         if (offer.getVisibility() == View.GONE) {
+            documents.setVisibility(View.GONE);
             return;
         }
         if (!engine.readsPictures()) {
             offer.setText(R.string.pictures_offer);
-            return;
-        }
-        if (offer.length() == 0 || getString(R.string.pictures_offer).contentEquals(offer.getText())) {
+        } else if (offer.length() == 0 || getString(R.string.pictures_offer).contentEquals(offer.getText())) {
             offer.setText(R.string.pictures_title);
         }
         counting.execute(() -> {
-            long progress = engine.progress();
-            later.post(() -> count(progress >>> 32, progress & 0xFFFFFFFFL));
+            long images = engine.readsPictures() ? engine.progress() : 0;
+            long papers = engine.documents();
+            later.post(() -> {
+                if (started && inside) {
+                    later.removeCallbacks(beat);
+                    later.postDelayed(beat, BEAT);
+                    count(images >>> 32, images & 0xFFFFFFFFL);
+                    long read = papers >>> 32;
+                    long all = papers & 0xFFFFFFFFL;
+                    documents.setVisibility(read < all ? View.VISIBLE : View.GONE);
+                    documents.setText(getString(R.string.documents_now, numbers.format(read), numbers.format(all)));
+                }
+            });
         });
     }
 
     private void count(long read, long all) {
-        if (!started || !inside || !engine.readsPictures()) {
+        if (!engine.readsPictures()) {
             return;
         }
-        later.removeCallbacks(beat);
         offer.setText(getString(read == all ? R.string.pictures_all
                 : reader != null ? R.string.pictures_now : R.string.pictures_some,
                 numbers.format(read), numbers.format(all)));
-        later.postDelayed(beat, BEAT);
     }
 
     private void askAboutPictures() {

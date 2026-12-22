@@ -1,8 +1,8 @@
 # BitEverything for Android
 
-Early version (0.2.0). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
+Early version (0.3.0). The desktop app's search engine, unchanged in how it searches, behind a small native Android screen. Android 8.0 and newer, on arm64, 32-bit ARM and x86_64.
 
-- `core/` is the engine as a library. `session.rs` runs the index and the searches, `pictures.rs` keeps the text found in images, `bridge.rs` is the JNI side.
+- `core/` is the engine as a library. `session.rs` runs the index and the searches, `documents.rs` reads PDF and Office files, `texts.rs` keeps the text of documents and images, `bridge.rs` is the JNI side.
 - `app/` is the app, in plain Java. Its one library is Google's ML Kit text recognition, used only for text in images.
 
 Results stay in Rust and the list reads only the rows on screen. When the app leaves the screen, indexing stops and the index is saved. Unless reading images is turned on, nothing runs in the background. On return the saved index is searchable at once and is checked against the disk.
@@ -13,10 +13,12 @@ The app needs "All files access" (`MANAGE_EXTERNAL_STORAGE`), which Google Play 
 
 **Names / Inside files** under the search box switches what is searched. Inside files:
 
-- Text files up to 64 MB are read while you search, for the exact phrase, from two letters on. PDF, Word, Excel, media and archives are skipped by their extension: they hold no plain text, and reading them would mean reading every photo and video on the phone.
+- Text files up to 64 MB are read while you search, for the exact phrase, from two letters on. Media and archives are skipped by their extension.
+- **Documents** up to 64 MB are read once, and again when they change: PDF, Word (`docx`, `docm`, `dotx`, `doc`), Excel (`xlsx`, `xlsm`, `xls`), PowerPoint (`pptx`, `pptm`, `ppsx`, `ppt`), OpenDocument (`odt`, `ods`, `odp`), EPUB and RTF. Reading starts with the first search inside files and goes on while the app is open, so early results can be incomplete; the app says how far it is. Up to 4 MB of text is kept of each. Not read: documents behind a password, scanned PDFs (they are pictures), and formulas and dates in sheets, which are kept as numbers. In the older `doc`, `xls` and `ppt`, text is picked out of the raw file, so some of it may be missed.
+- Filters work beside the words, as on the desktop: `rent ext:pdf date:thisyear`, `!ext:txt`, `size:`, `path:`, `regex:` on the name.
 - **Text in images** is off until turned on. Then each JPEG, PNG, WebP, HEIC, AVIF, BMP or GIF of 4 KB or more is read once, and again when it changes. "Read now" works while the app is open; otherwise a job looks for new images about once an hour, only while charging. A search finds images with every word in them, in any order.
 
-ML Kit runs on the phone with its Latin-script model inside the APK. It is free but not open source. It also asks for network access to send Google usage reports; the manifest takes out those permissions and the services that would send them. The text found is saved unencrypted in the app's private storage, out of backups, and deleted when the feature is turned off. The library adds roughly 14 MB to an APK.
+ML Kit runs on the phone with its Latin-script model inside the APK. It is free but not open source. It also asks for network access to send Google usage reports; the manifest takes out those permissions and the services that would send them. The text found is saved unencrypted in the app's private storage, out of backups, and deleted when the feature is turned off. The text of documents is saved the same way, and goes with the app's storage. The library adds roughly 14 MB to an APK.
 
 ## Build
 
@@ -29,6 +31,8 @@ cd android
 ./gradlew assembleDebug -Pabis=arm64-v8a     # for one phone
 cd core && cargo test                        # the session, without a phone
 ```
+
+PDF text comes from [pdf-extract](https://crates.io/crates/pdf-extract) (MIT). Against `pdftotext` on eight public PDFs (papers, tax forms, standards), it found 93.5% to 100% of the words.
 
 ## Measured
 

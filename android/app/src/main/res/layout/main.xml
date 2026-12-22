@@ -104,6 +104,16 @@
         android:textSize="13sp" />
 
     <TextView
+        android:id="@+id/reading"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:textColor="@color/muted"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/pictures"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

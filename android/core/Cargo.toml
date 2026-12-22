@@ -18,6 +18,9 @@ crate-type = ["cdylib", "rlib"]
 biteverything = { path = "../..", default-features = false }
 memchr = "2.7"
 serde_json = "1"
+pdf-extract = "0.12.1"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }
@@ -26,4 +29,5 @@ jni = { version = "0.21", default-features = false }
 strip = true
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# No abort on a panic: the PDF library panics over damaged files, which
+# documents.rs catches.

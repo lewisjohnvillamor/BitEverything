@@ -1,0 +1,148 @@
+//! One letter, saved by LibreOffice, Python's office libraries and
+//! ReportLab in every format there is a reader for.
+use bite::{
+    documents,
+    texts::{Next, Of, Texts},
+};
+use std::{fs, io::Read, path::PathBuf};
+
+fn file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/documents")
+        .join(name)
+}
+
+fn text(path: &std::path::Path) -> String {
+    let text = documents::text(path, &|| false).unwrap();
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.join(" ").replace('\u{2019}', "'")
+}
+
+fn has(name: &str, wanted: &[&str]) {
+    let text = text(&file(name));
+    for w in wanted {
+        assert!(text.contains(w), "{name} lacks {w:?}: {text:?}");
+    }
+}
+
+const LETTER: [&str; 3] = [
+    "Lease agreement",
+    "The tenant's deposit is 25,000 pesos & due on 1 March.",
+    "Peña Residences, café on the ground floor.",
+];
+
+#[test]
+fn every_format_gives_its_text() {
+    let mut poor = vec![];
+    for end in documents::KINDS {
+        let name = format!("letter.{end}");
+        if *end == "ppt" || !file(&name).exists() {
+            poor.push(*end);
+            continue;
+        }
+        has(&name, &LETTER);
+    }
+    // The same as others here, but for .ppt, tried below.
+    assert_eq!(poor, ["docm", "dotx", "xlsm", "pptm", "ppsx", "ppt"]);
+}
+
+#[test]
+fn more_than_the_body_is_read() {
+    has("letter.docx", &["Unit Fourteen", "Footer mark sampaguita"]);
+    has("letter.odt", &["Unit Fourteen"]);
+    has("letter.doc", &["Footer mark sampaguita"]);
+    has("letter.pptx", &["Spoken sampaguita"]);
+    for name in ["letter.xlsx", "letter.xls", "letter.ods"] {
+        has(name, &["Unit", "Fourteen"]);
+    }
+    // Numbers of a sheet are in the file as numbers.
+    has("letter.xlsx", &["184.5"]);
+    has("letter.ods", &["184.5"]);
+}
+
+#[test]
+fn an_old_presentation_gives_its_text() {
+    let path = std::env::temp_dir().join(format!("bite-{}.ppt", std::process::id()));
+    let mut data = vec![];
+    let packed = fs::File::open(file("letter.ppt.gz")).unwrap();
+    flate2::read::GzDecoder::new(packed)
+        .read_to_end(&mut data)
+        .unwrap();
+    fs::write(&path, data).unwrap();
+    let text = text(&path);
+    fs::remove_file(path).unwrap();
+    for w in LETTER {
+        assert!(
+            text.contains(w),
+            "{w:?} is not in {:?}",
+            &text[..2000.min(text.len())]
+        );
+    }
+}
+
+#[test]
+fn pdfs_of_all_sorts() {
+    let all = [
+        LETTER[0],
+        LETTER[1],
+        "long agreement between",
+        "Second page sampaguita",
+    ];
+    has("plain.pdf", &all);
+    // Only printing is locked.
+    has("locked.pdf", &all);
+    assert_eq!(text(&file("secret.pdf")), "");
+    // Cut off: whatever comes of it, it comes back.
+    text(&file("damaged.pdf"));
+}
+
+#[test]
+fn nonsense_does_no_harm() {
+    let folder = std::env::temp_dir().join(format!("bite-nonsense-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let mut seed = 7_u32;
+    let mut any = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 16
+    };
+    for of in fs::read_dir(file("")).unwrap() {
+        let of = of.unwrap().path();
+        let whole = fs::read(&of).unwrap();
+        for round in 0..12 {
+            let mut data = whole.clone();
+            for _ in 0..=round * 4 {
+                let at = any() as usize * 7 % data.len();
+                data[at] = any() as u8;
+            }
+            if round % 3 == 0 {
+                data.truncate(any() as usize % whole.len());
+            }
+            let path = folder.join(of.file_name().unwrap());
+            fs::write(&path, data).unwrap();
+            assert!(documents::text(&path, &|| false).unwrap().len() <= documents::MOST);
+        }
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn stopped_when_told() {
+    assert_eq!(documents::text(&file("plain.pdf"), &|| true), None);
+}
+
+#[test]
+fn a_store_from_an_earlier_version_starts_afresh() {
+    let folder = std::env::temp_dir().join(format!("bite-store-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("pictures.jsonl"),
+        "[\"/a.png\",1,2,\"old words\"]\n",
+    )
+    .unwrap();
+    let mut texts = Texts::load(&folder, Of::Pictures);
+    assert_eq!(texts.progress(None), (0, 0));
+    assert_eq!(texts.next(None), Next::Wait);
+    let list = fs::read_to_string(folder.join("pictures.jsonl")).unwrap();
+    assert_eq!(list, "1\n");
+    fs::remove_dir_all(folder).unwrap();
+}

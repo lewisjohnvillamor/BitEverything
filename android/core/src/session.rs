@@ -4,7 +4,10 @@
 //! that wakes up by itself and writes the index, so an app in the background
 //! takes no power. What was indexed stays searchable, and `start` checks it
 //! against the disk again.
-use crate::pictures::{Next, Picture, Pictures};
+use crate::{
+    documents,
+    texts::{Found, Next, Of, Texts, arrange},
+};
 use biteverything::{
     filters,
     index::{self, Kind, Settings, Snapshot},
@@ -22,19 +25,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What a search found: pictures by the text in them, then files.
+/// What a search found: pictures and documents by the text in them, then
+/// files.
 #[derive(Default)]
 pub struct Page {
-    pub pictures: Vec<Picture>,
+    pub texts: Vec<Found>,
     pub files: Results,
 }
 
 /// What inside a file is never plain text. Without this, looking inside
-/// files would read every photo and video on the phone.
+/// files would read every photo and video on the phone. Documents are here
+/// too, as they are searched by the text read from them before.
 const SEALED: &str = "!ext:jpg,jpeg,png,gif,webp,heic,heif,avif,bmp,tif,tiff,psd,raw,dng,ico,\
 mp4,mov,mkv,webm,avi,wmv,m4v,mpeg,3gp,ts,mp3,wav,flac,aac,m4a,ogg,opus,amr,aiff,wma,\
 zip,tar,gz,xz,bz2,7z,rar,zst,tgz,apk,apks,xapk,aab,jar,obb,iso,bin,so,dex,\
-pdf,doc,docx,xls,xlsx,ppt,pptx,odt,ods,odp,epub,mobi,db,sqlite,crypt14,crypt15,ttf,otf";
+pdf,doc,docx,docm,dotx,xls,xlsx,xlsm,ppt,pptx,pptm,ppsx,odt,ods,odp,epub,rtf,mobi,db,sqlite,crypt14,crypt15,ttf,otf";
 
 /// Who is told what was found. Called from the session's threads.
 pub trait Sink: Send + Sync + 'static {
@@ -46,8 +51,8 @@ pub trait Sink: Send + Sync + 'static {
 
 enum Request {
     Search(u64, Ask),
-    // The text of one more picture is known.
-    Pictured,
+    // The text of one more picture or document is known.
+    Known,
     // The number of the indexer it comes from, and what that one has.
     Index(u64, Arc<Snapshot>),
 }
@@ -56,6 +61,8 @@ struct Ask {
     query: Query,
     // What to look for inside, when not only in names.
     inside: Option<String>,
+    // The filters typed beside that, for what is found by its text.
+    filters: String,
 }
 
 type Held = Arc<Mutex<Option<(u64, Arc<Snapshot>)>>>;
@@ -65,6 +72,57 @@ type Held = Arc<Mutex<Option<(u64, Arc<Snapshot>)>>>;
 const PACE: Duration = Duration::from_millis(500);
 /// The longest such a pause gets, for searches that read files.
 const REST: Duration = Duration::from_secs(60);
+/// How often to look whether there is a document to read.
+const WAIT: Duration = Duration::from_millis(250);
+
+// What is typed on the screen comes before this thread.
+fn yield_to_others() {
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+    }
+    // SAFETY: a system call that takes three numbers. 0 is the thread itself.
+    unsafe { setpriority(0, 0, 10) };
+}
+
+/// The text to look for, and the filters typed beside it.
+fn part(typed: &str) -> (String, String) {
+    const FILTERS: &[&str] = &[
+        "ext",
+        "size",
+        "date",
+        "dm",
+        "datemodified",
+        "path",
+        "regex",
+        "file",
+        "files",
+    ];
+    let (mut text, mut filters) = (vec![], vec![]);
+    let mut quoted = false;
+    // White space in quotes parts nothing.
+    let words = typed.split(|c: char| {
+        quoted ^= c == '"';
+        c.is_whitespace() && !quoted
+    });
+    for word in words.filter(|w| !w.is_empty()) {
+        let bare = word.trim_start_matches(['!', '-']);
+        match bare.split_once(':') {
+            Some((name, rest)) if !rest.is_empty() => {
+                let name = name.to_ascii_lowercase();
+                if FILTERS.contains(&&*name) {
+                    filters.push(word);
+                    continue;
+                }
+                // As on the desktop, where it says what is meant here anyway.
+                text.push(if name == "content" { rest } else { word });
+            }
+            _ if bare.starts_with("*.") && bare.len() > 2 => filters.push(word),
+            _ => text.push(word),
+        }
+    }
+    let text = text.join(" ").replace('"', " ");
+    (text.trim().to_owned(), filters.join(" "))
+}
 
 struct Indexer {
     stop: Arc<AtomicBool>,
@@ -87,7 +145,17 @@ pub struct Session {
     opened: Mutex<Arc<Opened>>,
     keeper: Keeper,
     held: Held,
-    pictures: Arc<Mutex<Pictures>>,
+    pictures: Arc<Mutex<Texts>>,
+    documents: Arc<Mutex<Texts>>,
+    reading: Mutex<Reading>,
+}
+
+#[derive(Default)]
+struct Reading {
+    // Asked for by the first search inside files.
+    wanted: bool,
+    active: bool,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -102,10 +170,10 @@ impl Session {
         let latest = Arc::new(AtomicU64::new(0));
         let current = latest.clone();
         let held = Held::default();
-        let file = folder.join("pictures.jsonl");
         let _ = std::fs::create_dir_all(folder);
-        let pictures = Arc::new(Mutex::new(Pictures::load(file)));
-        let (index, texts) = (held.clone(), pictures.clone());
+        let pictures = Arc::new(Mutex::new(Texts::load(folder, Of::Pictures)));
+        let documents = Arc::new(Mutex::new(Texts::load(folder, Of::Documents)));
+        let (index, texts) = (held.clone(), [pictures.clone(), documents.clone()]);
         thread::spawn(move || answer(requests, current, sink, index, texts));
         let history = folder.join("opened.json");
         Self {
@@ -121,11 +189,23 @@ impl Session {
             keeper: Keeper::new(history),
             held,
             pictures,
+            documents,
+            reading: Mutex::default(),
         }
     }
 
     /// Bring the index up to date and keep it so, until `pause`.
     pub fn start(&self) {
+        {
+            let mut reading = lock(&self.reading);
+            reading.active = true;
+            self.read_documents(&mut reading);
+        }
+        self.run();
+    }
+
+    // Start the index alone.
+    fn run(&self) {
         let mut state = lock(&self.state);
         let running = state.running.as_ref();
         if running.is_some_and(|r| !r.stop.load(Ordering::Acquire)) {
@@ -153,6 +233,21 @@ impl Session {
 
     /// Write the index and stop. Returns at once.
     pub fn pause(&self) {
+        self.halt();
+        {
+            let mut reading = lock(&self.reading);
+            reading.active = false;
+            if let Some(stop) = reading.stop.take() {
+                stop.store(true, Ordering::Release);
+                // Should the app end before that one does, it is no fault of
+                // the document.
+                lock(&self.documents).leave();
+            }
+        }
+    }
+
+    // Stop the index alone.
+    fn halt(&self) {
         if let Some(running) = &lock(&self.state).running {
             running.stop.store(true, Ordering::Release);
         }
@@ -171,8 +266,8 @@ impl Session {
             running.is_some_and(|r| !r.stop.load(Ordering::Acquire))
         };
         if running {
-            self.pause();
-            self.start();
+            self.halt();
+            self.run();
         }
     }
 
@@ -183,18 +278,65 @@ impl Session {
         self.ask(Ask {
             query,
             inside: None,
+            filters: String::new(),
         })
     }
 
-    /// The same for what is inside files, and in the text of pictures. The
-    /// query's kind says which of the two, or both.
+    /// The same for what is inside files: plain ones, documents and pictures.
+    /// The query's kind may say which. Filters among the words, such as
+    /// `ext:pdf` or `date:thisyear`, hold for the files themselves.
     pub fn search_inside(&self, mut query: Query) -> u64 {
-        let text = query.text.replace('"', " ").trim().to_owned();
-        query.text = format!("content:\"{text}\" {SEALED}");
+        let (text, filters) = part(&query.text);
+        query.text = format!("content:\"{text}\" {SEALED} {filters}");
+        {
+            let mut reading = lock(&self.reading);
+            reading.wanted = true;
+            self.read_documents(&mut reading);
+        }
         self.ask(Ask {
             query,
             inside: Some(text),
+            filters,
         })
+    }
+
+    // Read documents one after another, until `pause`.
+    fn read_documents(&self, reading: &mut Reading) {
+        if !reading.wanted || !reading.active || reading.stop.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        reading.stop = Some(stop.clone());
+        let (texts, held, tx) = (self.documents.clone(), self.held.clone(), self.tx.clone());
+        // Documents can be nested deeply, which takes room.
+        let thread = thread::Builder::new()
+            .name("documents".into())
+            .stack_size(16 << 20);
+        let _ = thread.spawn(move || {
+            yield_to_others();
+            let ended = || stop.load(Ordering::Acquire);
+            while !ended() {
+                let snapshot = lock(&held).as_ref().map(|h| h.1.clone());
+                let next = lock(&texts).next(snapshot.as_ref());
+                match next {
+                    Next::Read(file) => {
+                        if let Some(text) = documents::text(&file.path, &ended) {
+                            lock(&texts).put(&file.path, &text);
+                            let _ = tx.send(Request::Known);
+                        }
+                    }
+                    Next::Wait => thread::sleep(WAIT),
+                    // New ones are read as they come.
+                    Next::Done => thread::sleep(WAIT * 4),
+                }
+            }
+        });
+    }
+
+    /// How many documents are read, of how many.
+    pub fn documents(&self) -> (usize, usize) {
+        let snapshot = self.snapshot();
+        lock(&self.documents).progress(snapshot.as_ref())
     }
 
     fn ask(&self, query: Ask) -> u64 {
@@ -215,7 +357,7 @@ impl Session {
     /// The text in the picture `next_picture` gave.
     pub fn pictured(&self, path: &Path, text: &str) {
         lock(&self.pictures).put(path, text);
-        let _ = self.tx.send(Request::Pictured);
+        let _ = self.tx.send(Request::Known);
     }
 
     /// The picture `next_picture` gave is left for another time.
@@ -231,7 +373,7 @@ impl Session {
     /// Forget the text of every picture.
     pub fn forget_pictures(&self) {
         lock(&self.pictures).clear();
-        let _ = self.tx.send(Request::Pictured);
+        let _ = self.tx.send(Request::Known);
     }
 
     /// Remember that `path` was opened, so that it comes first next time.
@@ -273,16 +415,15 @@ fn answer(
     latest: Arc<AtomicU64>,
     sink: Arc<dyn Sink>,
     index: Held,
-    texts: Arc<Mutex<Pictures>>,
+    texts: [Arc<Mutex<Texts>>; 2],
 ) {
     let mut held: Option<(u64, Arc<Snapshot>)> = None;
     let mut wanted: Option<(u64, Ask)> = None;
     // The last finished search, for the next letter to narrow and for a
     // change on disk to be taken in without searching afresh.
     let mut last: Option<(Query, Results)> = None;
-    // Asked by a person, or for a change of the index or of the pictures'
-    // text at these times or later.
-    let (mut asked, mut changed, mut pictured) = (false, false, false);
+    // Asked by a person, or for a change of the index or of the texts kept at these times or later.
+    let (mut asked, mut changed, mut known) = (false, false, false);
     let mut next = Instant::now();
     let mut look = Instant::now();
     loop {
@@ -291,7 +432,7 @@ fn answer(
         let wait = [
             asked.then_some(Duration::ZERO),
             changed.then(|| until(next)),
-            pictured.then(|| until(look)),
+            known.then(|| until(look)),
         ];
         let wait = wait.into_iter().flatten().min().filter(|_| ready);
         let first = match wait {
@@ -319,23 +460,57 @@ fn answer(
                         changed = true;
                     }
                 }
-                Request::Pictured => pictured = true,
+                Request::Known => known = true,
             }
         }
-        let (Some((_, snapshot)), Some((id, Ask { query, inside }))) = (&held, &wanted) else {
+        let (
+            Some((_, snapshot)),
+            Some((
+                id,
+                Ask {
+                    query,
+                    inside,
+                    filters,
+                },
+            )),
+        ) = (&held, &wanted)
+        else {
             continue;
         };
-        let seen = || match inside {
-            Some(text) if matches!(query.kind, None | Some(Kind::Image)) => {
-                lock(&texts).search(text, query.sort, snapshot)
+        let seen = || {
+            let mut found = vec![];
+            let Some(text) = inside else {
+                return found;
+            };
+            if text.chars().count() < 2 {
+                return found;
             }
-            _ => vec![],
+            for (texts, of) in texts.iter().zip([Kind::Image, Kind::Document]) {
+                if query.kind.is_none_or(|k| k == of) {
+                    found.extend(lock(texts).search(text, snapshot));
+                }
+            }
+            let among = (!filters.is_empty() && !found.is_empty()).then(|| {
+                // The filters alone, over files that can be among these.
+                let kinds = documents::KINDS.join(",");
+                let text = format!("{filters} ext:{kinds},jpg,jpeg,png,webp,heic,bmp,avif,gif");
+                let all = Query {
+                    text,
+                    limit: usize::MAX,
+                    ..query.clone()
+                };
+                let files = all.search(snapshot.clone(), || latest.load(Ordering::Relaxed) != *id);
+                let files = files.unwrap_or_default();
+                (0..files.hits.len()).map(|i| files.path(i)).collect()
+            });
+            arrange(&mut found, query.sort, among.as_ref());
+            found
         };
         if !asked && !(changed && Instant::now() >= next) {
-            // One more picture is no reason to read every file again.
-            if pictured && Instant::now() >= look {
-                pictured = false;
-                look = Instant::now() + PACE;
+            // One more text is no reason to read every file again.
+            if known && Instant::now() >= look {
+                known = false;
+                let began = Instant::now();
                 if inside.is_some()
                     && let Some((_, files)) = &last
                 {
@@ -345,10 +520,11 @@ fn answer(
                     sink.found(
                         *id,
                         Page {
-                            pictures: seen(),
+                            texts: seen(),
                             files,
                         },
                     );
+                    look = Instant::now() + (began.elapsed() * 10).clamp(PACE, REST);
                 }
             }
             continue;
@@ -356,22 +532,22 @@ fn answer(
         let began = Instant::now();
         let stale = || latest.load(Ordering::Relaxed) != *id;
         let done = |from: Instant| Instant::now() + (from.elapsed() * 10).clamp(PACE, REST);
-        // Pictures show at once, before any file is read. Of a letter or
+        // These show at once, before any file is read. Of a letter or
         // none, and of kinds with no text in them, nothing is read.
         if let Some(text) = inside {
-            let pictures = seen();
+            let texts = seen();
             let reads = matches!(query.kind, None | Some(Kind::Document | Kind::Code));
             if !reads || text.chars().count() < 2 {
                 let files = no_files(snapshot, began.elapsed(), false);
                 last = Some((query.clone(), files.basis()));
-                sink.found(*id, Page { pictures, files });
+                sink.found(*id, Page { texts, files });
                 next = done(began);
-                (asked, changed, pictured) = (false, false, false);
+                (asked, changed, known) = (false, false, false);
                 continue;
             }
             if asked && !stale() {
                 let files = no_files(snapshot, began.elapsed(), true);
-                sink.found(*id, Page { pictures, files });
+                sink.found(*id, Page { texts, files });
             }
         }
         let before = last.as_ref().map(|(q, r)| (q, r));
@@ -379,8 +555,8 @@ fn answer(
         // found. Searched again for a change, the whole page stays instead.
         let mut show = |files: Results| {
             if asked && !stale() {
-                let pictures = seen();
-                sink.found(*id, Page { pictures, files });
+                let texts = seen();
+                sink.found(*id, Page { texts, files });
             }
         };
         let found = query.search_live(before, snapshot.clone(), stale, &mut show);
@@ -402,16 +578,16 @@ fn answer(
                 continue;
             }
         }
-        let pictures = seen();
+        let texts = seen();
         sink.found(
             *id,
             Page {
-                pictures,
+                texts,
                 files: results,
             },
         );
         // What takes long is not done more than a tenth of the time.
         next = done(began);
-        (asked, changed, pictured) = (false, false, false);
+        (asked, changed, known) = (false, false, false);
     }
 }
