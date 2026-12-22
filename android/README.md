@@ -67,3 +67,12 @@ adb logcat -s BiteBench
 ```
 
 Wait until Android has finished its own media scan, or it finds less than there is.
+
+## Google Play
+
+```
+gradle bundleRelease
+python3 ../.claude/skills/google-play-review/scripts/check_build.py --project . --artifact app/build/outputs/bundle/release/app-release.aab
+```
+
+The bundle still has to be signed. The second line looks for what Google Play would refuse; the rules are in `.claude/skills/google-play-review`, which Claude Code also uses when asked to review the app for Google Play.
