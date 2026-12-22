@@ -30,9 +30,12 @@ pub(super) const BOUNDS: Bounds = Bounds {
 // How long after a letter was typed files begin to be opened.
 const PAUSE: Duration = Duration::from_millis(150);
 
-// How long files are read at a time to keep up with changes. One begun by
-// then is read to its end.
+// How long files are read at a time where a few change again and again. One
+// begun by then is read to its end. Many at once, and the first after a
+// while, are read in one go for as long as `BOUNDS` allow.
 const SHARE: Duration = Duration::from_secs(1);
+const FEW: usize = 20;
+const AGAIN: Duration = Duration::from_secs(60);
 
 // Files read in the order they lie in, out of the many in the order they
 // matter in.
@@ -61,6 +64,8 @@ pub(super) struct Inside {
     // Those that came or changed since and are still to be looked into. One
     // found before stays among those found until then.
     owed: Vec<Hit>,
+    // When any of those were last read.
+    read: Option<Instant>,
     since: SystemTime,
     revision: u64,
     // Whether it ended before the last file.
@@ -261,6 +266,7 @@ impl Query {
                 hits: [&names.hits, rows].concat(),
                 elapsed: names.elapsed,
                 partial,
+                unread: 0,
                 ..names.basis()
             })
         };
@@ -268,6 +274,7 @@ impl Query {
             let all = page(&mut inside.found, false)?;
             Some(Results {
                 short: inside.short(),
+                unread: inside.owed.len(),
                 inside: Some(Arc::new(inside)),
                 ..all
             })
@@ -360,6 +367,7 @@ impl Query {
             seen,
             unsure,
             owed: vec![],
+            read: None,
             since,
             revision,
             cut,
@@ -383,8 +391,9 @@ impl Query {
     /// now or with more words read in pictures. Files are taken for unchanged
     /// where the index says so, and none of those is opened or asked about.
     /// The names are always up to date. With `read` some of the files that
-    /// came or changed are looked into, for a second or so. The results tell
-    /// by `owes` whether any are left for the next time. Where it cannot go on
+    /// came or changed are looked into, all of them unless that takes longer
+    /// than a new search may. The results tell by `owes` whether any are left
+    /// for the next time. Where it cannot go on
     /// from there, as `keeps_up` tells, it is the same as `follow`.
     pub fn keep_up(
         &self,
@@ -480,7 +489,7 @@ impl Query {
             let at = carry(at(h), &|_| {});
             owed.extend(at.map(|(dir, _)| Hit { dir, ..*h }));
         }
-        let mut cut = inside.cut;
+        let (mut cut, mut last) = (inside.cut, inside.read);
         if !new.is_empty() {
             let kinds = (self.inside, self.kinds().1 && !again);
             let files = self.gather(terms, &snapshot, Some(&new), kinds, cancel, &BOUNDS)?;
@@ -548,7 +557,12 @@ impl Query {
             };
             let all = (&pictures[..], &[][..]);
             let (mut fresh, _) = reading.read(all, cancel, (0, &[]), &mut None)?;
-            reading.until = Some(Instant::now() + SHARE);
+            let start = Instant::now();
+            let again = inside.read.is_some_and(|last| start - last < AGAIN);
+            let few = others.len() + documents.len() <= FEW;
+            let most = if few && again { SHARE } else { BOUNDS.time };
+            reading.until = Some(start + most);
+            last = Some(start);
             let all = (&others[..], &documents[..]);
             let (more, taken) = reading.read(all, cancel, (0, &[]), &mut None)?;
             fresh.extend(more);
@@ -585,6 +599,7 @@ impl Query {
             seen,
             unsure,
             owed,
+            read: last,
             since: inside.since,
             // Not caught up with where they were only owed.
             revision: match again || !self.kinds().1 {
@@ -599,6 +614,7 @@ impl Query {
             hits: [&names.hits, rows].concat(),
             elapsed: names.elapsed,
             short: inside.short(),
+            unread: inside.owed.len(),
             inside: Some(Arc::new(Inside { found, ..inside })),
             ..names.basis()
         })

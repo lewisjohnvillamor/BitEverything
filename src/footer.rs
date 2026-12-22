@@ -15,7 +15,8 @@ impl App {
         let s = &self.results.snapshot;
         // The count of the search before says nothing of this one.
         let stale = self.waiting && self.query.reads_contents();
-        let cut = !self.waiting && !self.results.partial && self.results.cut_short();
+        let unread = if self.waiting { 0 } else { self.unread() };
+        let cut = !self.waiting && !self.results.partial && unread == 0 && self.results.cut_short();
         // Each took more work than any should, so what is in the rest of it is
         // not known.
         let short = if stale { 0 } else { self.results.unfinished() };
@@ -23,6 +24,8 @@ impl App {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
         } else if self.results.partial || stale {
             (blue(), "Reading files…".into())
+        } else if unread > 0 {
+            (blue(), still_to_read(unread))
         } else if cut {
             (rgb(0xc77512), "Stopped early, not all read".into())
         } else if short > 0 {
@@ -80,8 +83,8 @@ impl App {
         } else {
             status
         };
-        let unwatched =
-            (!self.loading && !s.scanning && !s.watch_failed && !cut).then_some(s.unwatched);
+        let unwatched = (!self.loading && !s.scanning && !s.watch_failed && !cut && unread == 0)
+            .then_some(s.unwatched);
         // What the app itself takes, as Task Manager counts it. Processor
         // use is measured over the last two seconds or so, never less than
         // one, so that a moment's work does not read as all of it.
@@ -170,6 +173,10 @@ impl App {
             resp.on_hover_text(
                 "Looking inside files ended after 10 seconds or 200,000 files. Your own files come first, the newest of them at the front. To reach the rest, choose a location, add a filter such as ext:pdf, or use content:, which goes on to the last file.",
             );
+        } else if unread > 0 && !self.loading && !s.scanning {
+            resp.on_hover_text(
+                "Files that came or changed since you searched, not looked into yet. More may match once they are read. After reading many it rests for up to a minute, so that the disk and processor stay free.",
+            );
         } else if status.size().x > room {
             resp.on_hover_text(text);
         }
@@ -207,6 +214,17 @@ impl App {
             }
         }
     }
+}
+
+fn still_to_read(files: usize) -> String {
+    let what = if files == 1 { "file" } else { "files" };
+    format!("{} {what} still to read", number(files))
+}
+
+#[test]
+fn files_that_are_owed_are_counted() {
+    assert_eq!(still_to_read(1), "1 file still to read");
+    assert_eq!(still_to_read(5_984), "5,984 files still to read");
 }
 
 /// Room between one thing in the footer and the next.

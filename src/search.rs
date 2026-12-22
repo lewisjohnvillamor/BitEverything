@@ -846,6 +846,9 @@ pub struct Results {
     pub elapsed: Duration,
     /// Still reading files: `total` and `hits` are what has been found so far.
     pub partial: bool,
+    /// Files that came or changed while the search stands and are still to be
+    /// looked into. More may match than `total` says.
+    pub unread: usize,
     /// Why nothing was searched for, when a filter could not be understood,
     /// in words for the person who typed it.
     pub problem: Option<String>,
@@ -887,6 +890,7 @@ impl Results {
             totals: self.totals.clone(),
             read: self.read.clone(),
             short: self.short,
+            unread: self.unread,
             inside: self.inside.clone(),
             ..Results::default()
         }
@@ -1365,6 +1369,7 @@ impl Query {
             folders,
             read: None,
             short: 0,
+            unread: 0,
             deep: 0,
             inside: None,
         })
@@ -1903,6 +1908,7 @@ impl Query {
             folders,
             read,
             short,
+            unread: 0,
             deep: 0,
             inside: None,
         })

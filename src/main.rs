@@ -71,6 +71,9 @@ const WAIT: Duration = Duration::from_millis(16);
 /// How long rows found inside files stay on screen after another letter, until
 /// their files were looked at again.
 const SETTLE: Duration = Duration::from_millis(100);
+/// How long it is still told that files are to be read after the last were, a
+/// little longer than it takes for the next that changed to be read.
+const CALM: Duration = Duration::from_secs(3);
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -112,6 +115,24 @@ enum Action {
     Trash,
     Properties,
     Usage,
+}
+
+fn still_unread(now: usize, was: Option<(usize, Instant)>) -> usize {
+    match (now, was) {
+        (0, Some((n, at))) if at.elapsed() < CALM => n,
+        _ => now,
+    }
+}
+
+#[test]
+fn files_still_to_be_read_do_not_come_and_go() {
+    let now = Instant::now();
+    let long_ago = now.checked_sub(CALM);
+    assert_eq!(still_unread(0, None), 0);
+    assert_eq!(still_unread(7, None), 7);
+    assert_eq!(still_unread(7, Some((9, now))), 7);
+    assert_eq!(still_unread(0, Some((9, now))), 9);
+    assert_eq!(still_unread(0, long_ago.map(|at| (9, at))), 0);
 }
 
 struct App {
@@ -166,6 +187,8 @@ struct App {
     // inside files, and what has come of it so far.
     longer: Option<Instant>,
     held: Option<Results>,
+    // How many files that came or changed were still to be read, and when.
+    unread: Option<(usize, Instant)>,
     loading: bool,
     waiting: bool,
     // The row the arrow keys go on from.
@@ -370,6 +393,7 @@ impl App {
             results: Results::default(),
             longer: None,
             held: None,
+            unread: None,
             loading: true,
             waiting: true,
             selected: 0,
@@ -419,7 +443,7 @@ impl App {
         self.worker = Worker::new(window, album, config, query, keep, low, fresh, before);
         self.asked = self.query.clone();
         self.results = Results::default();
-        (self.longer, self.held) = (None, None);
+        (self.longer, self.held, self.unread) = (None, None, None);
         self.unpick();
         self.scroll = Some(0.);
         self.loading = true;
@@ -457,6 +481,11 @@ impl App {
             } else {
                 self.selected = 0;
             }
+            if result.unread > 0 {
+                self.unread = Some((result.unread, Instant::now()));
+            } else if let (Some((_, at)), Some(ctx)) = (self.unread, self.window.get()) {
+                ctx.request_repaint_after(CALM.saturating_sub(at.elapsed()));
+            }
             self.results = result;
             self.loading = false;
             self.waiting = false;
@@ -464,6 +493,12 @@ impl App {
                 self.pick_all();
             }
         }
+    }
+
+    /// How many files that came or changed are still to be read. Where one
+    /// changes every second this stays, rather than come and go with each.
+    fn unread(&self) -> usize {
+        still_unread(self.results.unread, self.unread)
     }
 
     /// Start over with nothing picked and the first row next.
@@ -500,7 +535,7 @@ impl App {
             since if self.waiting => since.filter(|_| kept),
             _ => kept.then(Instant::now),
         };
-        self.held = None;
+        (self.held, self.unread) = (None, None);
         self.asked = self.query.clone();
         self.waiting = true;
         self.worker.submit(self.asking());
@@ -1179,6 +1214,9 @@ impl eframe::App for App {
                     if self.results.found_inside() > 0 {
                         let inside = self.results.found_inside();
                         label.push_str(&format!(", {inside} of them by what is inside"));
+                    }
+                    if self.unread() > 0 {
+                        label.push_str(", files still to read");
                     }
                     if self.selection.len() > 1 {
                         label.push_str(&format!(", {}", self.picked_text()));

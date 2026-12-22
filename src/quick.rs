@@ -163,7 +163,7 @@ impl App {
                         "Indexing…"
                     } else if self.results.partial {
                         "Reading files…"
-                    } else if self.pictures_left().is_some() {
+                    } else if self.unread() > 0 || self.pictures_left().is_some() {
                         "No matches so far"
                     } else {
                         "No matches"
@@ -178,6 +178,8 @@ impl App {
             "Updating"
         } else if self.results.partial {
             "results so far"
+        } else if self.unread() > 0 {
+            "results so far, files still to read"
         } else if self.results.cut_short() {
             "results, stopped before every file was read"
         } else if self.results.loose {

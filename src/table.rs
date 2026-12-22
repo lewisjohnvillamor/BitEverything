@@ -1,6 +1,33 @@
 use super::*;
 use time::OffsetDateTime;
 
+/// What an empty page says once the search is done. `unread` files that came
+/// or changed since are still to be read, `cut` tells that not every file was,
+/// and `left` how many pictures are not yet.
+fn nothing_found(unread: usize, cut: bool, left: Option<&str>) -> (&'static str, &str) {
+    let why = match left {
+        _ if unread > 0 => "New and changed files are still to be read.",
+        _ if cut => "Not every file was read. Choose a location or add a filter.",
+        Some(left) => left,
+        None => return ("No matches", "Try a shorter name or remove a filter."),
+    };
+    ("No matches so far", why)
+}
+
+#[test]
+fn an_empty_page_tells_whether_more_is_to_be_read() {
+    assert_eq!(nothing_found(0, false, None).0, "No matches");
+    let so_far = [
+        (1, false, None),
+        (0, true, None),
+        (0, false, Some("9 left")),
+    ];
+    for (unread, cut, left) in so_far {
+        assert_eq!(nothing_found(unread, cut, left).0, "No matches so far");
+    }
+    assert!(nothing_found(2, true, Some("9 left")).1.starts_with("New"));
+}
+
 impl App {
     /// Where the words were found in a row that does not have them in its
     /// name.
@@ -122,15 +149,8 @@ impl App {
                     "No files indexed",
                     "Check your locations and folder permissions in Settings.",
                 )
-            } else if self.results.cut_short() {
-                (
-                    "No matches so far",
-                    "Not every file was read. Choose a location or add a filter.",
-                )
-            } else if let Some(left) = &left {
-                ("No matches so far", left.as_str())
             } else {
-                ("No matches", "Try a shorter name or remove a filter.")
+                nothing_found(self.unread(), self.results.cut_short(), left.as_deref())
             };
             let center = area.center();
             p.circle_filled(center - vec2(0., 53.), 32., select());
@@ -228,13 +248,21 @@ impl App {
                 let short = actions::homely(&folder, self.home.as_deref());
                 let mark = self.found_in(i);
                 // Little is left of the name otherwise.
-                let narrow = location - left < 240.;
+                let narrow = location - left < 300.;
+                let picture = e.kind() == Kind::Image;
+                // The mark tells about itself.
+                let mut on_mark = false;
                 let p = ui.painter();
                 file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
                 if !renaming {
                     let taken = mark.map_or(0., |m| {
-                        let mark = if narrow { "inside" } else { m };
-                        tag(p, pos2(location - 8., y), mark) + 8.
+                        let end = pos2(location - 8., y);
+                        if !narrow {
+                            return tag(p, end, m) + 8.;
+                        }
+                        let shown = found_mark(ui, end, m, picture);
+                        on_mark = shown.contains_pointer();
+                        shown.rect.width() + 6.
                     });
                     clipped(
                         p,
@@ -306,7 +334,7 @@ impl App {
                     );
                 }
                 // Over a dialog the tip would hide what is being asked.
-                let resp = if self.dialog.is_none() {
+                let resp = if self.dialog.is_none() && !on_mark {
                     resp.on_hover_text(match mark {
                         Some(mark) => format!("{name}\n{path}\nFound {mark}"),
                         None => format!("{name}\n{path}"),

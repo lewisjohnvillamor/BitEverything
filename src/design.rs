@@ -1281,6 +1281,17 @@ pub fn tag(p: &Painter, right: Pos2, text: &str) -> f32 {
     size.x
 }
 
+/// The same as a small drawing, of a file or a `picture`, where there is no
+/// room for words. They are told when it is pointed at, and to screen readers.
+pub fn found_mark(ui: &Ui, right: Pos2, text: &str, picture: bool) -> Response {
+    let r = Rect::from_min_size(right - vec2(18., 13.), vec2(18., 26.));
+    let resp = ui.interact(r, ui.next_auto_id().with(text), Sense::hover());
+    let icon = if picture { Icon::Image } else { Icon::Doc };
+    symbol(ui.painter(), r.center(), 16., muted(), icon);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, text));
+    resp.on_hover_text(text)
+}
+
 /// Small switches for the footer, ending at `right`, each with its name,
 /// whether it is on, its tip and its keys. A knob is on the right while its
 /// switch is on, beside a tick. Returns where they begin.
@@ -1411,6 +1422,58 @@ mod order {
         }
         on.retain(|on| on.contains(&true));
         assert_eq!(on[..2], [[true, false], [false, true]]);
+    }
+}
+
+#[cfg(test)]
+mod mark {
+    use super::*;
+
+    #[test]
+    fn a_mark_without_room_for_words_is_a_small_drawing_that_tells_them() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut all = vec![];
+        // The pointer rests on the first until its tip shows.
+        for i in 0..4 {
+            let input = RawInput {
+                screen_rect: Some(rect(0., 0., 800., 600.)),
+                time: Some(f64::from(i)),
+                events: match i {
+                    0 => vec![Event::PointerMoved(pos2(191., 100.))],
+                    _ => vec![],
+                },
+                ..RawInput::default()
+            };
+            all.clear();
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    for (text, picture, y) in [("in file", false, 100.), ("in picture", true, 140.)]
+                    {
+                        ui.allocate_space(vec2(1., 1.));
+                        let words = tag(ui.painter(), pos2(500., y), text);
+                        let mark = found_mark(ui, pos2(200., y), text, picture);
+                        assert_eq!(mark.rect.right(), 200.);
+                        assert!(mark.rect.width() + 20. < words, "{words}");
+                        all.push((mark.id, text));
+                    }
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            for (id, text) in &all {
+                let node = nodes.iter().find(|n| n.0.0 == id.value()).unwrap();
+                assert_eq!(node.1.role(), accesskit::Role::Image);
+                assert_eq!(node.1.label(), Some(*text));
+            }
+            // The tip is the one text the mark itself writes.
+            let written = |text: &str| {
+                let is = |s: &epaint::ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text);
+                out.shapes.iter().filter(|s| is(s)).count()
+            };
+            if i == 3 {
+                assert_eq!((written("in file"), written("in picture")), (2, 1));
+            }
+        }
     }
 }
 
