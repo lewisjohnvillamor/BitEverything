@@ -1,0 +1,237 @@
+use super::*;
+
+impl App {
+    pub(super) fn footer(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let p = ui.painter().clone();
+        // First from the right, so nothing beside them moves them.
+        let free = if self.disk.is_none() {
+            self.foot_switches(ui, w - 16., h - 20.) - 16.
+        } else {
+            w - 24.
+        };
+        let side = self.sidebar_width();
+        let y = h - 20.;
+        p.hline(side..=w, h - 41., Stroke::new(1_f32, line()));
+        let s = &self.results.snapshot;
+        // The count of the search before says nothing of this one.
+        let stale = self.waiting && self.query.reads_contents();
+        let cut = !self.waiting && !self.results.partial && self.results.cut_short();
+        let (color, status) = if self.loading || s.scanning {
+            (blue(), format!("Indexing  ·  {}", number(s.count)))
+        } else if self.results.partial || stale {
+            (blue(), "Reading files…".into())
+        } else if cut {
+            (rgb(0xc77512), "Stopped early, not all read".into())
+        } else if s.watch_failed {
+            (
+                rgb(0xc77512),
+                "Live updates limited · Refresh to sync".into(),
+            )
+        } else if s.unwatched > 0 {
+            (
+                rgb(0xc77512),
+                format!(
+                    "{} indexed  ·  {} {} checked each minute",
+                    number(s.count),
+                    number(s.unwatched),
+                    if s.unwatched == 1 {
+                        "folder"
+                    } else {
+                        "folders"
+                    }
+                ),
+            )
+        } else if s.skipped > 0 {
+            (
+                rgb(0xc77512),
+                format!(
+                    "{} indexed  ·  {} skipped",
+                    number(s.count),
+                    number(s.skipped)
+                ),
+            )
+        } else {
+            (rgb(0x21b371), format!("{} indexed", number(s.count)))
+        };
+        let status = if !self.prefs.sidebar_expanded
+            && !self.loading
+            && !stale
+            && (!self.query.text.is_empty()
+                || self.query.scope.is_some()
+                || self.query.kind.is_some())
+        {
+            format!(
+                "{} {}  ·  {status}",
+                number(self.results.total),
+                match (self.results.loose, self.results.total) {
+                    (true, 1) => "close match",
+                    (true, _) => "close matches",
+                    (_, 1) => "result",
+                    _ => "results",
+                }
+            )
+        } else {
+            status
+        };
+        let unwatched =
+            (!self.loading && !s.scanning && !s.watch_failed && !cut).then_some(s.unwatched);
+        // What the app itself takes, as Task Manager counts it. Processor
+        // use is measured over the last two seconds or so, never less than
+        // one, so that a moment's work does not read as all of it.
+        let at = self.usage.0.elapsed();
+        if (at >= USAGE || self.usage.2.is_empty())
+            && let Some((memory, cpu)) = biteverything::usage()
+        {
+            let memory = format!("Memory {}", platform::bytes(memory));
+            if at >= Duration::from_secs(1) {
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
+                    / (at.as_secs_f64() * cores as f64);
+                let busy = (busy * 100.).clamp(0., 100.);
+                let shown = format!("{memory}  ·  CPU {busy:.0}%");
+                // An idle app is not woken again and again to paint the
+                // same words. Anything that keeps it busy paints anyway.
+                let pause = if shown == self.usage.2 {
+                    (self.usage.3 * 2).min(USAGE * 16)
+                } else {
+                    USAGE
+                };
+                self.usage = (Instant::now(), cpu, shown, pause);
+            } else {
+                self.usage.2 = memory;
+            }
+        }
+        // Only while someone can see it change.
+        if ui.ctx().input(|i| i.focused) && !minimized(ui.ctx()) {
+            ui.ctx().request_repaint_after(self.usage.3);
+        }
+        // Keys drawn as keys, those left out first at the end.
+        let copy = format!("{MOD} Shift C");
+        let keys = if self.disk.is_some() {
+            [(OPEN_KEY, "Open"), ("Backspace", "Up"), ("Esc", "Close")]
+        } else {
+            [
+                (OPEN_KEY, "Open"),
+                (REVEAL_KEY, REVEAL),
+                (&copy, "Copy path"),
+            ]
+        };
+        let nowhere = p.with_clip_rect(Rect::NOTHING);
+        let widths = keys.map(|(key, does)| keycap(&nowhere, 0., y, key, does));
+        let font = || FontId::proportional(12.);
+        let whole = p.layout_no_wrap(self.usage.2.clone(), font(), muted());
+        let brief = self.usage.2.replace("Memory ", "").replace("CPU ", "");
+        let brief = p.layout_no_wrap(brief, font(), muted());
+        let left = side + 36.;
+        // Room is kept for a usual count, so that a longer or shorter one
+        // does not move the rest with every letter.
+        let usual = if self.disk.is_some() {
+            0.
+        } else if self.prefs.sidebar_expanded {
+            170.
+        } else {
+            270.
+        };
+        let status = p.layout_no_wrap(status, font(), muted());
+        let (shown, short) = fit(
+            free - left,
+            status.size().x.max(usual),
+            [whole.size().x, brief.size().x],
+            &widths,
+            self.disk.is_some(),
+        );
+        let mut right = free;
+        for ((key, does), width) in keys.iter().zip(widths).take(shown).rev() {
+            keycap(&p, right, y, key, does);
+            right -= width + GAP;
+        }
+        let usage = if short { brief } else { whole };
+        let at = pos2(right - usage.size().x, y - usage.size().y / 2.);
+        let place = Rect::from_min_size(at, usage.size());
+        p.galley(at, usage, muted());
+        ui.interact(place, Id::new("usage"), Sense::hover())
+            .on_hover_text("Memory the app holds of its own, and its share of the processor, as Task Manager counts them");
+        p.circle_filled(pos2(side + 24., y), 4., color);
+        // What still does not fit ends in dots and is told when pointed at.
+        let room = (at.x - GAP - left).max(1.);
+        let text = status.text().to_owned();
+        clipped(&p, pos2(left, y), room, &text, font(), muted());
+        let size = vec2(status.size().x.min(room), status.size().y);
+        let shown = Rect::from_min_size(pos2(left, y - size.y / 2.), size);
+        let resp = ui.interact(shown, Id::new("count"), Sense::hover());
+        if cut {
+            resp.on_hover_text(
+                "Looking inside files ended after 10 seconds or 200,000 files. Your own files come first, the newest of them at the front. To reach the rest, choose a location, add a filter such as ext:pdf, or use content:, which goes on to the last file.",
+            );
+        } else if status.size().x > room {
+            resp.on_hover_text(text);
+        }
+        // Linux lets each user watch only so many folders for changes, and
+        // the app keeps to half of that. Say how to raise the limit, without
+        // changing any system setting here.
+        if let Some(n) = unwatched.filter(|&n| n > 0) {
+            let resp = ui.interact(shown, Id::new("unwatched"), Sense::click());
+            if resp.hovered() || resp.clicked() {
+                // At least 524288, and never less than twice the limit now,
+                // so the command only ever raises it.
+                let now = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let raise = format!(
+                    "echo fs.inotify.max_user_watches={} | sudo tee /etc/sysctl.d/90-biteverything.conf && sudo sysctl --system",
+                    (now * 2).max(524_288)
+                );
+                if resp.clicked() {
+                    ui.ctx().copy_text(raise.clone());
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "Linux limits how many folders one user can watch for changes, and \
+                         BitEverything takes no more than half, leaving the rest for other \
+                         programs. {} folders have no watch and are checked about once a \
+                         minute, so new, renamed and deleted files there show up within a \
+                         minute instead of at once.\n\n\
+                         To watch every folder live, raise the limit by running this in a \
+                         terminal. BitEverything picks up the new limit within a minute.\n\n\
+                         {raise}\n\nClick to copy the command.",
+                        number(n)
+                    ));
+            }
+        }
+    }
+}
+
+/// Room between one thing in the footer and the next.
+const GAP: f32 = 16.;
+
+/// What of the footer goes in `room` beside a count `status` wide: how many of
+/// the keys, and whether the use of memory and processor is told in short.
+/// The keys give way first, from the last, then the words beside the figures.
+/// In Disk usage, where the keys are the way out, it is the other way round.
+/// The count ends in dots where even that is not enough.
+fn fit(room: f32, status: f32, usage: [f32; 2], keys: &[f32], keys_first: bool) -> (usize, bool) {
+    let fits = |&(n, short): &(usize, bool)| {
+        let keys: f32 = keys[..n].iter().map(|k| k + GAP).sum();
+        status + GAP + usage[usize::from(short)] + keys <= room
+    };
+    let least = if keys_first { keys.len() } else { 0 };
+    let long = (least..=keys.len()).rev().map(|n| (n, false));
+    let short = (0..=least).rev().map(|n| (n, true));
+    long.chain(short).find(fits).unwrap_or((0, true))
+}
+
+#[test]
+fn the_footer_gives_way_in_order() {
+    let fit = |room, keys_first| fit(room, 270., [165., 85.], &[70., 150., 140.], keys_first);
+    let all = 270. + 16. + 165. + 86. + 166. + 156.;
+    assert_eq!(fit(all, false), (3, false));
+    assert_eq!(fit(all - 1., false), (2, false));
+    assert_eq!(fit(600., false), (1, false));
+    assert_eq!(fit(460., false), (0, false));
+    assert_eq!(fit(440., false), (0, true));
+    assert_eq!(fit(100., false), (0, true));
+    // The way out of Disk usage stays longest.
+    assert_eq!(fit(all - 1., true), (3, true));
+    assert_eq!(fit(600., true), (1, true));
+}

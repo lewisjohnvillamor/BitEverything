@@ -22,6 +22,16 @@ pub struct Preferences {
     /// Remember what is opened from the app and list it first. Off unless
     /// asked for: while it is off nothing is written.
     pub remember_opened: bool,
+    /// The switches in the footer: whether plain words are looked for inside
+    /// files too, and in the words read in pictures.
+    pub search_inside: bool,
+    pub search_pictures: bool,
+    /// Read the words in the pictures of `picture_folders` and keep them. None
+    /// until someone chooses, and where the choice could not be read. Only
+    /// what was turned off here has its words deleted.
+    pub read_pictures: Option<bool>,
+    /// Each as `index::real` spells it.
+    pub picture_folders: Vec<PathBuf>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,6 +54,10 @@ impl Default for Preferences {
             keep_running: true,
             theme: "System".into(),
             remember_opened: false,
+            search_inside: false,
+            search_pictures: false,
+            read_pictures: None,
+            picture_folders: vec![],
         }
     }
 }
@@ -87,16 +101,29 @@ impl Preferences {
         };
         let mut merged = serde_json::to_value(Self::default()).ok()?;
         let mut lost = false;
+        let mut folders = false;
         for (key, value) in file {
             let mut trial = merged.clone();
             trial[&key] = value;
             if serde_json::from_value::<Self>(trial.clone()).is_ok() {
                 merged = trial;
+                folders |= key == "picture_folders";
             } else {
                 lost = true;
             }
         }
-        Some((serde_json::from_value(merged).ok()?, lost))
+        let mut prefs: Self = serde_json::from_value(merged).ok()?;
+        // Without the folders all words would be of pictures elsewhere, which
+        // are deleted.
+        if !folders && prefs.read_pictures == Some(true) {
+            prefs.read_pictures = None;
+        }
+        Some((prefs, lost))
+    }
+    /// The folders whose pictures are to be read, or none where that is off.
+    pub fn reading(&self) -> Option<&[PathBuf]> {
+        let on = self.read_pictures == Some(true) && !self.picture_folders.is_empty();
+        on.then_some(&self.picture_folders)
     }
     pub fn save(&self) -> io::Result<()> {
         let p = platform::config()?.with_file_name("preferences.json");
@@ -301,5 +328,56 @@ mod portal_tests {
         assert!(super::granted(false, false).is_ok());
         // Turning it off cannot fail by the portal keeping it on.
         assert!(super::granted(false, true).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(file: &str) -> (Preferences, bool) {
+        Preferences::lenient(file.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn preferences_of_1_0_1_load_with_what_is_new_off() {
+        // As that version writes them, with everything changed.
+        let file = r#"{
+            "keep_index": false, "low_memory": true, "sidebar_expanded": true,
+            "hotkey": "Ctrl+Alt+F", "saved": ["ext:pdf", "tax 2025"], "startup": false,
+            "keep_running": false, "theme": "Dark", "remember_opened": true
+        }"#;
+        let (prefs, lost) = read(file);
+        assert!(!lost && !prefs.keep_index && prefs.low_memory && prefs.sidebar_expanded);
+        assert_eq!((&*prefs.hotkey, &*prefs.theme), ("Ctrl+Alt+F", "Dark"));
+        assert_eq!(prefs.saved, ["ext:pdf", "tax 2025"]);
+        assert!(!prefs.keep_running && prefs.remember_opened);
+        assert!(!prefs.search_inside && !prefs.search_pictures);
+        assert!(prefs.read_pictures.is_none() && prefs.reading().is_none());
+        // Nothing of what was there changes when it is written again.
+        let old: serde_json::Value = serde_json::from_str(file).unwrap();
+        let new = serde_json::to_value(&prefs).unwrap();
+        for (key, value) in old.as_object().unwrap() {
+            assert_eq!(&new[key], value, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_read_is_no_choice() {
+        let on = r#"{"read_pictures": true, "picture_folders": ["/a"]}"#;
+        let (prefs, lost) = read(on);
+        assert!(!lost && prefs.reading() == Some(&[PathBuf::from("/a")][..]));
+        for file in [
+            r#"{"read_pictures": "yes", "picture_folders": ["/a"]}"#,
+            r#"{"read_pictures": true, "picture_folders": "/a"}"#,
+            r#"{"read_pictures": true}"#,
+        ] {
+            assert_eq!(read(file).0.read_pictures, None, "{file}");
+        }
+        assert!(Preferences::lenient(b"{\"read_pictures\": false").is_none());
+        assert_eq!(Preferences::default().read_pictures, None);
+        let off = r#"{"read_pictures": false, "picture_folders": ["/a"]}"#;
+        assert_eq!(read(off).0.read_pictures, Some(false));
+        assert_eq!(read(off).0.reading(), None);
     }
 }

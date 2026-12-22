@@ -85,6 +85,7 @@ impl App {
                     Rect::from_min_size(r.left_top() + vec2(39., 3.), vec2(r.width() - 60., 24.));
                 let renaming = self.rename_box(ui, &item, place);
                 let (d, e) = self.results.row(i);
+                let mark = self.found_in(i);
                 let p = ui.painter();
                 symbol(
                     p,
@@ -98,10 +99,12 @@ impl App {
                     },
                 );
                 if !renaming {
+                    let at = pos2(r.right() - 16., r.top() + 15.);
+                    let taken = mark.map_or(0., |m| tag(p, at, m) + 8.);
                     clipped(
                         p,
                         r.left_top() + vec2(47., 15.),
-                        r.width() - 68.,
+                        r.width() - 68. - taken,
                         &d.name(e),
                         bold(14.),
                         ink(),
@@ -116,6 +119,11 @@ impl App {
                     muted(),
                 );
                 accessible(ui, &resp, &d.name(e), Some(selected));
+                if let Some(mark) = mark {
+                    ui.ctx().accesskit_node_builder(resp.id, |n| {
+                        n.set_description(format!("Found {mark}"))
+                    });
+                }
                 resp.context_menu(|ui| {
                     if let Some(chosen) = self.menu(ui) {
                         action = Some(chosen);
@@ -153,6 +161,8 @@ impl App {
                     Align2::CENTER_CENTER,
                     if self.loading {
                         "Indexing…"
+                    } else if self.results.partial {
+                        "Reading files…"
                     } else {
                         "No matches"
                     },
@@ -166,6 +176,8 @@ impl App {
             "Updating"
         } else if self.results.partial {
             "results so far"
+        } else if self.results.cut_short() {
+            "results, stopped before every file was read"
         } else if self.results.loose {
             "close matches"
         } else {

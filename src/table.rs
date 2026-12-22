@@ -2,6 +2,14 @@ use super::*;
 use time::OffsetDateTime;
 
 impl App {
+    /// Where the words were found in a row that does not have them in its
+    /// name.
+    pub(super) fn found_in(&self, i: usize) -> Option<&'static str> {
+        let picture = self.results.row(i).1.kind() == Kind::Image;
+        let place = if picture { "in picture" } else { "in file" };
+        self.results.is_inside(i).then_some(place)
+    }
+
     pub(super) fn table(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let p = ui.painter().clone();
         let side = self.sidebar_width();
@@ -98,6 +106,11 @@ impl App {
                     "Indexing folders…",
                     "Results appear as folders are scanned.",
                 )
+            } else if self.results.partial {
+                (
+                    "No name matches",
+                    "Files are still being read. Matches appear as they are found.",
+                )
             } else if self.config.roots.is_empty() {
                 (
                     "Choose a location",
@@ -107,6 +120,11 @@ impl App {
                 (
                     "No files indexed",
                     "Check your locations and folder permissions in Settings.",
+                )
+            } else if self.results.cut_short() {
+                (
+                    "No matches so far",
+                    "Not every file was read. Choose a location or add a filter.",
                 )
             } else {
                 ("No matches", "Try a shorter name or remove a filter.")
@@ -122,7 +140,8 @@ impl App {
                 FontId::proportional(14.),
                 muted(),
             );
-            if problem || !self.loading && !self.results.snapshot.scanning {
+            let busy = self.loading || self.results.snapshot.scanning || self.results.partial;
+            if problem || !busy {
                 if let Some(word) = &self.results.suggestion {
                     if ui
                         .put(
@@ -204,13 +223,20 @@ impl App {
                 let folder = dir.path();
                 let (name, path) = (dir.name(e), folder.to_string_lossy());
                 let short = actions::homely(&folder, self.home.as_deref());
+                let mark = self.found_in(i);
+                // Little is left of the name otherwise.
+                let narrow = location - left < 240.;
                 let p = ui.painter();
                 file_icon(p, pos2(left + 21., y), e.kind(), dir.folded(e));
                 if !renaming {
+                    let taken = mark.map_or(0., |m| {
+                        let mark = if narrow { "inside" } else { m };
+                        tag(p, pos2(location - 8., y), mark) + 8.
+                    });
                     clipped(
                         p,
                         pos2(left + 46., y),
-                        location - left - 52.,
+                        location - left - 52. - taken,
                         &name,
                         if selected {
                             bold(14.)
@@ -236,8 +262,12 @@ impl App {
                     text_color(),
                 );
                 accessible(ui, &resp, &name, Some(selected));
-                ui.ctx()
-                    .accesskit_node_builder(resp.id, |n| n.set_description(path.to_string()));
+                ui.ctx().accesskit_node_builder(resp.id, |n| {
+                    n.set_description(match mark {
+                        Some(mark) => format!("Found {mark}. {path}"),
+                        None => path.to_string(),
+                    })
+                });
                 if resp.contains_pointer() {
                     if icon_button(ui, rect(w - 99., y - 15., 30., 30.), Icon::Reveal, REVEAL)
                         .clicked()
@@ -274,7 +304,10 @@ impl App {
                 }
                 // Over a dialog the tip would hide what is being asked.
                 let resp = if self.dialog.is_none() {
-                    resp.on_hover_text(format!("{}\n{}", name, path))
+                    resp.on_hover_text(match mark {
+                        Some(mark) => format!("{name}\n{path}\nFound {mark}"),
+                        None => format!("{name}\n{path}"),
+                    })
                 } else {
                     resp
                 };

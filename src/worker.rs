@@ -1,11 +1,12 @@
 use biteverything::{
     index::{self, Settings, Snapshot},
+    pictures::Pictures,
     search::{Query, Results},
 };
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
@@ -203,6 +204,36 @@ impl Sums {
     }
 }
 
+/// What reads the words in pictures, where that is turned on, and the newest
+/// index for it to find them in. It outlives the indexers that fill it. While
+/// it is off all it does is to note where the index is.
+#[derive(Default)]
+pub struct Album(Mutex<(Option<Pictures>, Weak<Snapshot>)>);
+
+impl Album {
+    fn give(&self, snapshot: &Arc<Snapshot>) {
+        let mut held = self.0.lock().unwrap();
+        held.1 = Arc::downgrade(snapshot);
+        if let Some(pictures) = &held.0 {
+            pictures.give(snapshot);
+        }
+    }
+
+    /// Reads with this from now on, or no more. Returns what it was before.
+    pub fn set(&self, pictures: Option<Pictures>) -> Option<Pictures> {
+        let mut held = self.0.lock().unwrap();
+        if let (Some(pictures), Some(snapshot)) = (&pictures, held.1.upgrade()) {
+            pictures.give(&snapshot);
+        }
+        std::mem::replace(&mut held.0, pictures)
+    }
+
+    /// Asks what reads them, or None while that is off.
+    pub fn ask<R>(&self, what: impl FnOnce(&Pictures) -> R) -> Option<R> {
+        self.0.lock().unwrap().0.as_ref().map(what)
+    }
+}
+
 /// Answers what is asked of the index, on a thread of its own.
 struct Searches {
     requests: Receiver<Request>,
@@ -368,9 +399,11 @@ impl Worker {
     /// `keep` saves the index between launches. `fresh` discards the saved
     /// copy first. `before` is the indexer this one takes over from.
     /// `window` is filled in once there is one: the index is read while the
-    /// system is still opening it.
+    /// system is still opening it. `album` is given each index there is.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         window: Arc<OnceLock<Context>>,
+        album: Arc<Album>,
         mut settings: Settings,
         query: Query,
         keep: bool,
@@ -445,6 +478,7 @@ impl Worker {
             index::run(settings, cache, done, move |s| {
                 *shared.lock().unwrap() = Some(s.clone());
                 added.put(s.clone());
+                album.give(&s);
                 let _ = updates.send(Request::Index(s));
             });
             if let Some(serving) = serving {
@@ -651,6 +685,33 @@ mod tests {
         assert_eq!((pages[0], *pages.last().unwrap()), ((true, 1), (false, 2)));
         drop(tx);
         thread.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn pictures_get_the_index_that_is_there_already() {
+        use biteverything::index::Directory;
+        let folder = std::env::temp_dir().join(format!("bit-album-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut dir = Directory::new(Arc::from(&*folder));
+        dir.push("a.png", false, 10_000, 1);
+        let snapshot = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let album = Album::default();
+        album.give(&snapshot);
+        assert!(album.ask(|_| ()).is_none());
+        let every = Duration::from_millis(50);
+        let begin = |_| Err(std::io::ErrorKind::Unsupported.into());
+        let file = folder.join("pictures.bin");
+        let pictures = Pictures::start_with(&file, vec![folder.clone()], every, begin).unwrap();
+        // Turned on later, with no change to the index to follow.
+        assert!(album.set(Some(pictures)).is_none());
+        let end = Instant::now() + Duration::from_secs(20);
+        while album.ask(|p| p.progress().all) != Some(1) {
+            assert!(Instant::now() < end, "it never got the index");
+            thread::sleep(Duration::from_millis(2));
+        }
+        album.set(None).unwrap().forget().unwrap();
+        assert!(!file.exists() && album.ask(|_| ()).is_none());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

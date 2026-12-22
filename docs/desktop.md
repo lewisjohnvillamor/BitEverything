@@ -4,7 +4,7 @@
 
 Settings offers an opt-in for sign-in startup and a switch, on by default, to keep the index between launches. The index holds plaintext filenames, parent folders, sizes and timestamps in `index.bin` in the user cache directory under BitEverything, a folder the index itself never lists. The app creates it private on Unix. Turn the switch off and save to delete the file. Saved searches store the query string in preferences.json. Click a saved search and choose Unsave search to remove it.
 
-The index file is versioned and checksummed, written beside the old copy and swapped in, so a crash leaves the previous one. At launch its folders are shown at once and then brought up to date: on NTFS from the change journal, with or without administrator rights, and elsewhere by comparing each folder's change time in the order the folders lie on the disk. It is written when the first scan settles, when a new journal position is proven, every thirty minutes otherwise, and once more on exit. Refresh discards it and reads everything again. The app never creates a journal, requests elevation or installs a service. Started as administrator it reads an NTFS volume's file table directly. [How startup works and what it was measured against](startup.md).
+The index file is versioned and checksummed, written beside the old copy and swapped in, so a crash leaves the previous one. At launch its folders are shown at once and then brought up to date: on NTFS from the change journal, with or without administrator rights, and elsewhere by comparing each folder's change time in the order the folders lie on the disk. It is written when the first scan settles, when a new journal position is proven, every thirty minutes otherwise, and once more on exit. Refresh discards it and reads everything again, but not the pictures. The app never creates a journal, requests elevation or installs a service. Started as administrator it reads an NTFS volume's file table directly. [How startup works and what it was measured against](startup.md).
 
 Linux registers inotify watches per directory, macOS uses the system watcher. Isolated events settle after 45 ms and bursts batch for up to about 225 ms before processing. Overflow requests reconciliation.
 
@@ -44,7 +44,7 @@ A phrase is found wherever it reads as one: over a line break in a PDF, or with 
 
 It does not find:
 
-- Words in scanned pages or photos. They are pictures, with no text in them.
+- Words in the scanned pages of a PDF. They are pictures, with no text in them. Words in picture files are found once [reading them](#words-in-pictures) is turned on.
 - Anything in a document that needs a password to open, or that is made to take more work than any real one.
 - Files over 64 MiB, links, and files that are only in the cloud on Windows and Mac.
 - Text more than 256 KiB into a picture, video or sound. Captions and titles are near the start. To have such files read whole, name their type, as in `ext:jpg`, or choose Images, Videos or Audio at the side.
@@ -52,6 +52,28 @@ It does not find:
 - Words in a few files that keep them in a way of their own: some PDF fonts without a table of letters, letters set far apart in a PDF, `.xlsb` sheets, and some RTF files and mail in Chinese, Japanese or Korean.
 
 Matches show while the search goes on. A document costs more work than a plain file, so documents are read beside the others and hold none of them up. When a search is done and you add to it, or a file changes somewhere, files that did not change since are not read again.
+
+### The switches in the footer
+
+**Inside files** and **Pictures** at the foot of the window are off at first and remembered. With both off a plain word is looked for in names only, and no file is opened. They do nothing in Disk usage, and quick search follows what they are set to.
+
+**Inside files** (Ctrl I, Cmd I on a Mac) also looks for plain words in documents, text and code. Names show at once. 0.15 s after the last letter files begin to be read, and what is found in them is listed below the names with the mark *in file*. Each word has to be in the name or in the file. It works for words of 3 letters or more, 2 in Chinese, Japanese and Korean. A shorter word is looked for only beside a longer one. Words with `*` or `?`, `regex:` and searches made of filters alone look at names, and `-word` leaves out names. Accents count inside files, so `cafe` does not find café there.
+
+It reads files of up to 32 MiB, your own folder first and the newest first, and not in hidden folders or where programs keep their files. After 200,000 files or 10 seconds it stops, and the footer says so. `content:` has no such limit and looks at every kind of file. While such a search stands, files that change are read again now and then, so it takes more of the disk and processor than a search by name.
+
+**Pictures** (Ctrl P, Cmd P on a Mac) also looks for the words in the pictures that were read, and marks what it finds *in picture*. It searches the saved words and opens no picture. Until reading is set up, a click on it opens that part of Settings.
+
+### Words in pictures
+
+**Read words in pictures** in Settings is off at first. Turned on, it reads the pictures in the folders you pick, once each, and saves the words, for `content:` and the **Pictures** switch to search. Pick folders inside your search locations: pictures are found through the index, so a folder outside it has none. When you remove a location, its picture folders go off the list too.
+
+- Windows and macOS read with the text recognition they have built in. Linux needs the `tesseract` package, and one for each language besides English. The Flathub version cannot run it.
+- PNG, JPEG, GIF, BMP, WebP and TIFF from 2 KiB to 40 MiB, and HEIC and AVIF where the system reads them. Not in hidden folders, where programs keep files, or in Apple photo libraries.
+- One picture is read at a time, newest first, by a separate process at the lowest priority. It rests in between, and waits on battery and while other programs keep the computer busy.
+- The words are in `pictures.bin` beside the index, 256 MB at most, in plain text and readable by your user account. [What that means for your privacy](privacy.md#what-it-keeps).
+- **Forget** deletes the words and turns reading off, at once. The folders you picked stay on the list for when you turn it on again.
+
+Recognition makes mistakes, above all in photos, small print and handwriting.
 
 ### Acting on results
 

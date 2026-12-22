@@ -17,6 +17,7 @@ const syntax = [
   { q: "path:\"Design Team\" logo", m: "“logo” under a matching folder path" },
   { q: "regex:^img_\\d{4}\\.jpe?g$", m: "Names matching the pattern, in any case" },
   { q: "content:\"quarterly budget\" ext:txt", m: "Text files containing the phrase (slower: it reads each file)" },
+  { q: "content:invoice ext:png", m: "Pictures with the word in them, once reading pictures is on in Settings" },
 ];
 
 // bite examples: each comment sits on its own line above its command, so nothing needs
@@ -37,6 +38,8 @@ const keys = [
   { k: ["Ctrl", "Shift", "C"], a: "Copy the full path" },
   { k: ["Space"], a: "Preview (or F3)" },
   { k: ["Ctrl", "K"], a: "Focus and select the query" },
+  { k: ["Ctrl", "I"], a: "Inside files on or off" },
+  { k: ["Ctrl", "P"], a: "Pictures on or off" },
   { k: ["Ctrl", "D"], a: "Save or remove the current search" },
   { k: ["Ctrl", "R"], a: "Rebuild the index" },
   { k: ["Esc"], a: "Clear the query, then the filters" },
@@ -47,7 +50,8 @@ const faq: FaqItem[] = [
   { q: "Is BitEverything search case-sensitive?", a: "No. Name search ignores case, regex: patterns match in any case, and content: matches accented letters in any case." },
   { q: "Which filters can I use?", a: "ext: for the extension, several separated by commas (ext:jpg,png). size: with a comparison and a unit (size:>1mb, size:<10kb). date: for the modification date (date:today, or a span such as date:7d for the last seven days). path: for text that must appear in the folder path; quote it when it has spaces. -word to exclude names that contain the word. \"phrase\" to match the words together, in this order. regex: for a regular expression matched against the name. content: to search inside files." },
   { q: "How do I find files of one type?", a: "Add ext: followed by the extension, for example ext:pdf, or several separated by commas: ext:pdf,docx." },
-  { q: "How do I search inside files?", a: "Add a content: term, for example content:\"quarterly budget\" ext:txt. BitEverything then reads regular files under 64 MiB that match the rest of the search, as UTF-8 or UTF-16 text, matching accented letters in any case. Files are read only for searches that include content:. Narrowing with ext: or path: keeps it fast." },
+  { q: "How do I search inside files?", a: "Add a content: term, for example content:\"quarterly budget\" ext:txt. BitEverything then reads files under 64 MiB that match the rest of the search, documents such as PDF and Word files among them, matching accented letters in any case. Or turn on Inside files in the footer: plain words of 3 letters or more are then looked for in documents, text and code too, listed after the names. It is off at first and stops after 10 seconds or 200,000 files, which content: does not. Narrowing with ext: or path: keeps both fast." },
+  { q: "How do I find a picture by the words in it?", a: "Turn on Read words in pictures in Settings and add the folders to read. They have to be inside your search locations. Each picture is read once in the background, on your computer. Then turn on Pictures in the footer, or search with content:, for example content:invoice ext:png. On Linux this needs the tesseract package." },
   { q: "How are results ordered?", a: "Exact and prefix matches come first, then recently modified items. Click a column header to sort by name, location, date or size instead. Select a type and a location in the sidebar together to narrow the results further." },
   { q: "Does search ignore accents?", a: "Name search does: resume finds résumé, whether the name stores é as one character (NFC) or as e plus an accent (NFD). regex: and content: keep accents distinct, so content:cafe does not find café." },
   { q: "Which key opens quick search?", a: "Ctrl+Shift+Space on Windows and on Linux with X11, Cmd+Shift+Space on a Mac. Change it in Settings. On Wayland an app cannot set a global shortcut, so bind biteverything --quick to a key in your desktop's keyboard settings." },

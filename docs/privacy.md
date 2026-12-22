@@ -1,14 +1,26 @@
 # BitEverything privacy policy
 
-Effective 16 December 2026. Lewis Software Solutions publishes BitEverything.
+Effective 22 December 2026. Lewis Software Solutions publishes BitEverything.
 
 ## What the app reads
 
-BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, or when a search includes a `content:` term: then it reads regular files under 64 MiB that match the rest of that search, documents such as PDF and Word files and saved mail among them, on this computer, and keeps nothing it read. Other programs using the app's shared index may search inside files only when they ask to and, for an assistant through Pro, only when you have allowed it to read files.
+BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, when a search includes a `content:` term, or when you turn on **Inside files** or **Read words in pictures**, which are both off at first. This all happens on this computer.
+
+With a `content:` term it reads regular files under 64 MiB that match the rest of that search, documents such as PDF and Word files and saved mail among them, and keeps nothing it read.
+
+While **Inside files** at the foot of the window is on, every search for plain words also reads documents, text and code under 32 MiB in the locations you chose, apart from hidden folders and those where programs keep their files. It keeps nothing it read. The app remembers only that the switch is on.
+
+If you turn on **Read words in pictures** in Settings, the app also reads the pictures in the folders you pick for that, once each and in the background, and recognises the words in them with what is built into Windows or macOS, or with the tesseract program on Linux. On Windows and macOS, pictures kept only in the cloud are not downloaded for it.
+
+Other programs using the app's shared index may search inside files only when they ask to and, for an assistant through Pro, only when you have allowed it to read files.
 
 ## What it keeps
 
-It keeps that index, your locations, exclusions, saved searches and preferences on your computer only, in your user profile's application data and cache folders. Turning off **Keep the index between launches** deletes the saved index. It changes your files only when you ask: to rename one or to move some to the trash. It writes a list of results only where you choose to export one. It does not record what you open, unless you turn on **List what you open first** in Settings. Then it remembers at most 500 files and folders you opened from the app, how often and when, in a file of its own on this computer only, so that they come near the top of later searches, below a name that is exactly what you typed. Other programs that search the index cannot see this. **Forget** clears it, and turning the setting off deletes the file and writes nothing more. Uninstalling the app removes them when Windows installed it from the Microsoft Store.
+It keeps that index, your locations, exclusions, saved searches and preferences on your computer only, in your user profile's application data and cache folders. Turning off **Keep the index between launches** deletes the saved index. It changes your files only when you ask: to rename one or to move some to the trash. It writes a list of results only where you choose to export one. It does not record what you open, unless you turn on **List what you open first** in Settings. Then it remembers at most 500 files and folders you opened from the app, how often and when, in a file of its own on this computer only, so that they come near the top of later searches, below a name that is exactly what you typed. Other programs that search the index cannot see this. **Forget** clears it, and turning the setting off deletes the file and writes nothing more.
+
+If you turn on **Read words in pictures**, the app keeps the words it recognised, with where each picture is, in a file of its own on this computer only. It keeps no copy of a picture. Screenshots can show passwords, card numbers, messages and other private things, and then those words are in this file too. The file is not encrypted. Your user account can read it, and so can programs you run and administrators of the computer. Words from pictures on another drive are kept on this computer as well. Other programs that search the index cannot search these words. Deleting a picture deletes its words a few minutes later, or a few minutes after the app next starts. Taking a folder off the list, **Forget**, and turning the setting off delete them at once. Turning off **Keep the index between launches** does not. If the app cannot read its own preferences, it reads no pictures and deletes no words until you choose again.
+
+Uninstalling the app removes them when Windows installed it from the Microsoft Store.
 
 ## What it sends
 

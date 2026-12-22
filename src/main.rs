@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod album;
 mod design;
 mod dialogs;
 mod excludes;
 mod export;
+mod footer;
 #[cfg(unix)]
 mod instance;
 mod paste;
@@ -39,7 +41,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use worker::Worker;
+use worker::{Album, Worker};
 
 #[cfg(unix)]
 type Listener = std::os::unix::net::UnixListener;
@@ -66,6 +68,9 @@ const USAGE: Duration = Duration::from_secs(2);
 /// refresh of a common display. Results that come within it are painted together with the letter typed, where
 /// they would otherwise take the next frame, a display refresh or two later.
 const WAIT: Duration = Duration::from_millis(16);
+/// How long rows found inside files stay on screen after another letter, until
+/// their files were looked at again.
+const SETTLE: Duration = Duration::from_millis(100);
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -119,9 +124,9 @@ struct App {
     // Set by Ctrl Q, which quits even when closing would only hide.
     #[cfg(target_os = "linux")]
     quitting: bool,
-    // A folder dialog open on another thread, and whether it is for an exclusion.
+    // A folder dialog open on another thread, and the list it is for.
     #[cfg(target_os = "linux")]
-    picking: Option<(bool, dialogs::Picked)>,
+    picking: Option<(dialogs::List, dialogs::Picked)>,
     quick: bool,
     full_size: Vec2,
     // Files a drag was begun with.
@@ -134,9 +139,10 @@ struct App {
     config: Settings,
     draft: Settings,
     input: String,
-    // A folder typed in to be excluded, and a name.
+    // A folder typed in to be excluded, a name, and a folder of pictures.
     excluding: String,
     naming: String,
+    picturing: String,
     dialog: Option<Dialog>,
     error: String,
     // Filled in from another thread each time Settings opens.
@@ -145,6 +151,9 @@ struct App {
     locations: Vec<(String, Icon, PathBuf)>,
     window: Arc<OnceLock<Context>>,
     worker: Worker,
+    // What reads the words in pictures, and what Settings shows of it.
+    album: Arc<Album>,
+    reading: album::Reading,
     query: Query,
     // The query last handed to the worker.
     asked: Query,
@@ -153,6 +162,10 @@ struct App {
     opened: Arc<Opened>,
     keeper: Option<Keeper>,
     results: Results,
+    // When letters were last added to a search that had found something
+    // inside files, and what has come of it so far.
+    longer: Option<Instant>,
+    held: Option<Results>,
     loading: bool,
     waiting: bool,
     // The row the arrow keys go on from.
@@ -189,6 +202,7 @@ struct Early {
     unread: Option<String>,
     window: Arc<OnceLock<Context>>,
     worker: Worker,
+    album: Arc<Album>,
     #[cfg(not(windows))]
     fonts: design::Fallback,
 }
@@ -198,8 +212,10 @@ impl Early {
         let (config, message) = platform::load();
         let (prefs, unread) = preferences::Preferences::load();
         let window = Arc::new(OnceLock::new());
+        let album = Arc::<Album>::default();
         let worker = Worker::new(
             window.clone(),
+            album.clone(),
             config.clone(),
             Query::default(),
             prefs.keep_index,
@@ -213,6 +229,7 @@ impl Early {
             unread: message.or(unread),
             window,
             worker,
+            album,
             #[cfg(not(windows))]
             fonts: design::find_fallback(),
         }
@@ -272,6 +289,7 @@ impl App {
             unread,
             window,
             worker,
+            album,
             #[cfg(not(windows))]
             fonts,
         } = early;
@@ -314,7 +332,7 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
-        Self {
+        let mut app = Self {
             options: prefs.clone(),
             prefs,
             shortcut,
@@ -337,16 +355,21 @@ impl App {
             input: String::new(),
             excluding: String::new(),
             naming: String::new(),
+            picturing: String::new(),
             error: String::new(),
             drives: Arc::default(),
             brand,
             window,
             worker,
+            album,
+            reading: Default::default(),
             asked: query.clone(),
             query,
             opened: Arc::new(opened.unwrap_or_default()),
             keeper: None,
             results: Results::default(),
+            longer: None,
+            held: None,
             loading: true,
             waiting: true,
             selected: 0,
@@ -368,7 +391,11 @@ impl App {
                 USAGE,
             ),
             disk: None,
+        };
+        if let Err(e) = app.read_pictures(true) {
+            app.notify(e);
         }
+        app
     }
     /// Start indexing again under the current settings. `fresh` discards
     /// the saved index, as Refresh does.
@@ -388,9 +415,11 @@ impl App {
         let before = self.worker.stop();
         let (config, query) = (self.config.clone(), self.asking());
         let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
-        self.worker = Worker::new(self.window.clone(), config, query, keep, low, fresh, before);
+        let (window, album) = (self.window.clone(), self.album.clone());
+        self.worker = Worker::new(window, album, config, query, keep, low, fresh, before);
         self.asked = self.query.clone();
         self.results = Results::default();
+        (self.longer, self.held) = (None, None);
         self.unpick();
         self.scroll = Some(0.);
         self.loading = true;
@@ -399,7 +428,19 @@ impl App {
     }
 
     fn poll(&mut self) {
-        if let Some(result) = self.worker.poll() {
+        if let Some(result) = self.worker.poll().or_else(|| self.held.take()) {
+            // The rows found inside files would go with each letter and come
+            // back once their files were looked at again. All of them are
+            // among those on screen, so these wait for that, but not long.
+            let left = self.longer.map(|at| SETTLE.saturating_sub(at.elapsed()));
+            if result.partial && left.is_some_and(|l| !l.is_zero()) {
+                self.held = Some(result);
+                if let (Some(ctx), Some(left)) = (self.window.get(), left) {
+                    ctx.request_repaint_after(left);
+                }
+                return;
+            }
+            (self.longer, self.held) = (None, None);
             // While a search inside files goes on, the top row stays chosen
             // unless the user picked it.
             let top = self.results.partial && self.selected == 0 && !self.row_focus;
@@ -437,6 +478,7 @@ impl App {
     /// Search anew if what is asked for has changed, and wait a moment for
     /// the results, so that this very frame can show them.
     fn ask(&mut self) {
+        self.switches();
         self.asked.limit = self.query.limit;
         if self.query == self.asked {
             return;
@@ -451,6 +493,14 @@ impl App {
         // shortcut asks for while its window has yet to appear.
         let hopeful =
             !self.loading && !self.query.text.is_empty() && self.results.elapsed < WAIT * 4;
+        let narrower = self.query.narrows(&self.asked) && self.query.sort == self.asked.sort;
+        let kept = narrower && self.results.found_inside() > 0;
+        // Several letters in a row do not add up to more.
+        self.longer = match self.longer {
+            since if self.waiting => since.filter(|_| kept),
+            _ => kept.then(Instant::now),
+        };
+        self.held = None;
         self.asked = self.query.clone();
         self.waiting = true;
         self.worker.submit(self.asking());
@@ -585,6 +635,15 @@ impl App {
         }
         if self.disk.is_some() {
             return self.usage_keys(ctx);
+        }
+        // The quick window shows no switches, only what they are set to.
+        if !self.quick {
+            if key(cmd, Key::I) {
+                self.switch_inside();
+            }
+            if key(cmd, Key::P) {
+                self.switch_pictures(ctx);
+            }
         }
         if key(Modifiers::NONE, Key::Escape) {
             if self.quick {
@@ -910,171 +969,6 @@ impl App {
             }
         });
     }
-
-    fn footer(&mut self, ui: &Ui, w: f32, h: f32) {
-        let p = ui.painter();
-        let side = self.sidebar_width();
-        let y = h - 20.;
-        p.hline(side..=w, h - 41., Stroke::new(1_f32, line()));
-        let s = &self.results.snapshot;
-        // The count of the search before says nothing of this one.
-        let stale = self.waiting && self.query.reads_contents();
-        let (color, status) = if self.loading || s.scanning {
-            (blue(), format!("Indexing  ·  {}", number(s.count)))
-        } else if self.results.partial || stale {
-            (blue(), "Reading files…".into())
-        } else if s.watch_failed {
-            (
-                rgb(0xc77512),
-                "Live updates limited · Refresh to sync".into(),
-            )
-        } else if s.unwatched > 0 {
-            (
-                rgb(0xc77512),
-                format!(
-                    "{} indexed  ·  {} {} checked each minute",
-                    number(s.count),
-                    number(s.unwatched),
-                    if s.unwatched == 1 {
-                        "folder"
-                    } else {
-                        "folders"
-                    }
-                ),
-            )
-        } else if s.skipped > 0 {
-            (
-                rgb(0xc77512),
-                format!(
-                    "{} indexed  ·  {} skipped",
-                    number(s.count),
-                    number(s.skipped)
-                ),
-            )
-        } else {
-            (rgb(0x21b371), format!("{} indexed", number(s.count)))
-        };
-        let status = if !self.prefs.sidebar_expanded
-            && !self.loading
-            && !stale
-            && (!self.query.text.is_empty()
-                || self.query.scope.is_some()
-                || self.query.kind.is_some())
-        {
-            format!(
-                "{} {}  ·  {status}",
-                number(self.results.total),
-                match (self.results.loose, self.results.total) {
-                    (true, 1) => "close match",
-                    (true, _) => "close matches",
-                    (_, 1) => "result",
-                    _ => "results",
-                }
-            )
-        } else {
-            status
-        };
-        let unwatched = (!self.loading && !s.scanning && !s.watch_failed).then_some(s.unwatched);
-        p.circle_filled(pos2(side + 24., y), 4., color);
-        let shown = p.text(
-            pos2(side + 36., y),
-            Align2::LEFT_CENTER,
-            status,
-            FontId::proportional(12.),
-            muted(),
-        );
-        // Linux lets each user watch only so many folders for changes, and
-        // the app keeps to half of that. Say how to raise the limit, without
-        // changing any system setting here.
-        if let Some(n) = unwatched.filter(|&n| n > 0) {
-            let resp = ui.interact(shown, Id::new("unwatched"), Sense::click());
-            if resp.hovered() || resp.clicked() {
-                // At least 524288, and never less than twice the limit now,
-                // so the command only ever raises it.
-                let now = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(0);
-                let raise = format!(
-                    "echo fs.inotify.max_user_watches={} | sudo tee /etc/sysctl.d/90-biteverything.conf && sudo sysctl --system",
-                    (now * 2).max(524_288)
-                );
-                if resp.clicked() {
-                    ui.ctx().copy_text(raise.clone());
-                }
-                resp.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!(
-                        "Linux limits how many folders one user can watch for changes, and \
-                         BitEverything takes no more than half, leaving the rest for other \
-                         programs. {} folders have no watch and are checked about once a \
-                         minute, so new, renamed and deleted files there show up within a \
-                         minute instead of at once.\n\n\
-                         To watch every folder live, raise the limit by running this in a \
-                         terminal. BitEverything picks up the new limit within a minute.\n\n\
-                         {raise}\n\nClick to copy the command.",
-                        number(n)
-                    ));
-            }
-        }
-        // What the app itself takes, as Task Manager counts it. Processor
-        // use is measured over the last two seconds or so, never less than
-        // one, so that a moment's work does not read as all of it.
-        let at = self.usage.0.elapsed();
-        if (at >= USAGE || self.usage.2.is_empty())
-            && let Some((memory, cpu)) = biteverything::usage()
-        {
-            let memory = format!("Memory {}", platform::bytes(memory));
-            if at >= Duration::from_secs(1) {
-                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-                let busy = cpu.saturating_sub(self.usage.1).as_secs_f64()
-                    / (at.as_secs_f64() * cores as f64);
-                let busy = (busy * 100.).clamp(0., 100.);
-                let shown = format!("{memory}  ·  CPU {busy:.0}%");
-                // An idle app is not woken again and again to paint the
-                // same words. Anything that keeps it busy paints anyway.
-                let pause = if shown == self.usage.2 {
-                    (self.usage.3 * 2).min(USAGE * 16)
-                } else {
-                    USAGE
-                };
-                self.usage = (Instant::now(), cpu, shown, pause);
-            } else {
-                self.usage.2 = memory;
-            }
-        }
-        // Only while someone can see it change.
-        if ui.ctx().input(|i| i.focused) && !minimized(ui.ctx()) {
-            ui.ctx().request_repaint_after(self.usage.3);
-        }
-        // Keys drawn as keys, as many as there is room for.
-        let mut keys = vec![(OPEN_KEY, "Open")];
-        if self.disk.is_some() {
-            keys.push(("Backspace", "Up"));
-            keys.push(("Esc", "Close"));
-        }
-        if w - side > 640. && self.disk.is_none() {
-            keys.push((REVEAL_KEY, REVEAL));
-        }
-        let copy = format!("{MOD} Shift C");
-        if w - side > 840. && self.disk.is_none() {
-            keys.push((&copy, "Copy path"));
-        }
-        let mut right = w - 24.;
-        for (key, does) in keys.iter().rev() {
-            right -= keycap(p, right, y, key, does) + 16.;
-        }
-        if shown.right() + 24. + 150. < right {
-            let usage = p.text(
-                pos2(shown.right() + 24., y),
-                Align2::LEFT_CENTER,
-                &self.usage.2,
-                FontId::proportional(12.),
-                muted(),
-            );
-            ui.interact(usage, Id::new("usage"), Sense::hover())
-                .on_hover_text("Memory the app holds of its own, and its share of the processor, as Task Manager counts them");
-        }
-    }
 }
 
 /// Whether putting the window out of sight minimizes it. Wayland cannot hide
@@ -1158,6 +1052,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.keeper = None;
         self.worker.finish();
+        drop(self.album.set(None));
     }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         trace(|| {
@@ -1281,6 +1176,10 @@ impl eframe::App for App {
                         Some(problem) => problem.clone(),
                         None => format!("{} {kind}", self.results.total),
                     };
+                    if self.results.found_inside() > 0 {
+                        let inside = self.results.found_inside();
+                        label.push_str(&format!(", {inside} of them by what is inside"));
+                    }
                     if self.selection.len() > 1 {
                         label.push_str(&format!(", {}", self.picked_text()));
                     } else if self.selected < self.results.hits.len()

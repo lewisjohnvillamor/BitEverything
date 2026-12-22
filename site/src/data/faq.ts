@@ -26,7 +26,11 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Can it search inside files?",
-    a: "Yes, when you ask. A content: term reads regular files under 64 MiB that match the rest of the search, in UTF-8 or UTF-16, matching accented letters in any case. Otherwise it reads only names, sizes and dates. Narrowing with ext: or path: keeps it fast.",
+    a: "Yes, when you ask. A content: term reads files under 64 MiB that match the rest of the search: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument and saved mail among them. The Inside files switch in the footer, off at first, has plain words looked for in documents, text and code too. Nothing read there is kept. Narrowing with ext: or path: keeps it fast.",
+  },
+  {
+    q: "Can it find words in screenshots and photos?",
+    a: "Yes, if you turn on Read words in pictures in Settings and pick the folders. It is off at first. Each picture is read once, on your computer, with the text recognition of Windows or macOS, or with tesseract on Linux. The words are saved on your computer in a file that is not encrypted, and Forget deletes them.",
   },
   {
     q: "What does it need from my computer?",

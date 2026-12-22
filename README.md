@@ -39,7 +39,8 @@ You can always [build from source](#build-from-source).
 - Filters `ext:` `size:` `date:` `path:` `file:` `folder:`, `a|b` for either, `!word` to leave out, `*` and `?` wildcards and `"exact phrase"`.
 - Leave names out of the index with patterns such as `node_modules` or `*.tmp`, and developer clutter with one switch.
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
-- Text inside files with `content:`: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, saved mail and web pages, with accented letters in any case. Files are read only when a search asks for it, and no copy or index of what they hold is kept. [What it reads and what it does not](docs/desktop.md#searching-inside-files).
+- Text inside files with `content:`: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, saved mail and web pages, with accented letters in any case. No copy or index of what files hold is kept. [What it reads and what it does not](docs/desktop.md#searching-inside-files).
+- Two switches in the footer, both off at first. **Inside files** has plain words looked for in documents, text and code too, listed after the names. **Pictures** does the same with the words in screenshots, scans and photos, in the folders you pick in Settings. They are read on your computer with what Windows and macOS have built in, or with `tesseract` on Linux, and those words are saved there. [How the switches work](docs/desktop.md#the-switches-in-the-footer).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
@@ -103,6 +104,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
 | `content:"quarterly budget" ext:pdf,docx` | PDF and Word files that contain the phrase (reads each candidate, so slower) |
+| `content:invoice ext:png` | Pictures with the word in them, once **Read words in pictures** is on in Settings |
 
 `|` joins the terms beside it before the space does: `a b|c` is a, with b or c. Group with `< >`, or with `( )` when there is a `|` inside.
 
@@ -127,13 +129,15 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Alt + Enter | Properties (Windows and Linux) |
 | Ctrl/Cmd + E | Export all results |
 | Ctrl/Cmd + U | Disk usage, of the selected folder or of everything |
+| Ctrl/Cmd + I | Inside files on or off |
+| Ctrl/Cmd + P | Pictures on or off |
 | Ctrl/Cmd + D | Save or remove the current search |
 | Ctrl/Cmd + R | Rebuild the index |
 | Esc | Clear the query, then the filters |
 
 ## Privacy
 
-BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for or a search with a `content:` term. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
 
 ## BitEverything Pro
 

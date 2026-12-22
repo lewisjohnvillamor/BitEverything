@@ -47,6 +47,14 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
     )
 }
 
+/// The lists of folders in Settings.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum List {
+    Locations,
+    Excluded,
+    Pictures,
+}
+
 /// Whom the keyboard is for once a dialog has closed.
 #[derive(Debug, PartialEq)]
 enum Keys {
@@ -70,20 +78,22 @@ impl App {
         self.draft = self.config.clone();
         // A dead network mount can take long to answer, so drives are
         // listed away from the window.
-        let (drives, ctx) = (self.drives.clone(), ctx.clone());
+        let (drives, shown) = (self.drives.clone(), ctx.clone());
         std::thread::spawn(move || {
             *drives.lock().unwrap() = platform::drives();
-            ctx.request_repaint();
+            shown.request_repaint();
         });
         self.options = self.prefs.clone();
         self.error.clear();
         self.input.clear();
         self.excluding.clear();
         self.naming.clear();
+        self.settings_opened(ctx);
         self.dialog = Some(Dialog::Settings);
     }
 
-    fn add(&mut self, path: PathBuf, exclude: bool) -> bool {
+    fn add(&mut self, path: PathBuf, to: List) -> bool {
+        let exclude = to == List::Excluded;
         if !path.is_absolute()
             || !path.is_dir()
             || path
@@ -98,12 +108,15 @@ impl App {
             self.error = problem;
             return false;
         }
+        if to == List::Pictures {
+            return self.add_pictures(path);
+        }
         // In Flatpak, "/" is the sandbox's, so it adds the computer's
         // folders that the sandbox shows.
         if !exclude && let Some(all) = platform::whole_computer(&path) {
             let mut added = false;
             for folder in all {
-                added |= self.add(folder, false);
+                added |= self.add(folder, List::Locations);
             }
             if added {
                 self.error.clear();
@@ -144,27 +157,47 @@ impl App {
         true
     }
 
-    // Take in the folder typed in one of the two boxes. Whether there was
-    // nothing wrong with it.
-    fn folder_typed(&mut self, exclude: bool) -> bool {
-        let input = if exclude {
-            &mut self.excluding
-        } else {
-            &mut self.input
-        };
+    // Pictures are found through the index, so only folders in it will do.
+    fn add_pictures(&mut self, path: PathBuf) -> bool {
+        let list = &mut self.options.picture_folders;
+        if !self.draft.allows(&path) {
+            self.error = "Choose a folder inside a search location.".into();
+            return false;
+        }
+        if list.iter().any(|p| path.starts_with(p)) {
+            self.error = "This folder is already covered by a parent location.".into();
+            return false;
+        }
+        list.retain(|p| !p.starts_with(&path));
+        list.push(path);
+        self.error.clear();
+        true
+    }
+
+    fn typed(&mut self, list: List) -> &mut String {
+        match list {
+            List::Locations => &mut self.input,
+            List::Excluded => &mut self.excluding,
+            List::Pictures => &mut self.picturing,
+        }
+    }
+
+    // Take in the folder typed in one of the boxes. Whether there was nothing
+    // wrong with it.
+    pub(super) fn folder_typed(&mut self, list: List) -> bool {
+        let exclude = list == List::Excluded;
+        let input = self.typed(list);
         let text = input.trim().to_owned();
         // A name alone is meant wherever it is.
         let done = text.is_empty()
             || if exclude && !text.contains(['/', '\\', ':']) {
                 self.exclude_name(&text)
             } else {
-                self.add(text.into(), exclude)
+                self.add(text.into(), list)
             };
         // What went in leaves its box empty for the next.
-        if done && exclude {
-            self.excluding.clear();
-        } else if done {
-            self.input.clear();
+        if done {
+            self.typed(list).clear();
         }
         done
     }
@@ -271,6 +304,10 @@ impl App {
             ("regex:^img_\\d+\\.jpg$", "A pattern in the name"),
             ("content:budget", "Text inside files (slower)"),
             ("content:budget ext:pdf", "The same in one type of file"),
+            (
+                "content:invoice ext:png",
+                "Words in pictures, if turned on in Settings",
+            ),
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized(
@@ -283,8 +320,13 @@ impl App {
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
         ui.label("With folder:, a size is that of all a folder holds.");
         ui.label(
-            "content: reads text, PDF, Office and mail files under 64 MiB. Scanned pages have no \
-             text to find.",
+            "content: reads text, PDF, Office and mail files under 64 MiB. Scanned pages in a PDF \
+             have no text to find.",
+        );
+        ui.label(
+            "Inside files in the footer looks for plain words of 3 letters or more in documents, \
+             text and code too, and Pictures in the words read in pictures. What they find comes \
+             after the names.",
         );
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
@@ -321,6 +363,8 @@ impl App {
             ),
             #[cfg(not(target_os = "macos"))]
             ("Alt Enter".into(), "Properties"),
+            (format!("{MOD} I"), "Inside files on or off"),
+            (format!("{MOD} P"), "Pictures on or off"),
             (format!("{MOD} E"), "Export all results"),
             (format!("{MOD} R"), "Rebuild index"),
             ("Esc".into(), "Clear the selection, search and filters"),
@@ -337,7 +381,7 @@ impl App {
         let mut close = false;
         ui.label(
             RichText::new(
-                "Only names and metadata are indexed, and everything stays on this device.",
+                "Names and metadata are indexed, and words in pictures if you turn that on. Everything stays on this device.",
             )
             .size(12.)
             .color(muted()),
@@ -490,6 +534,8 @@ impl App {
                 });
                 #[cfg(target_os = "linux")]
                 self.picked();
+                // Its box for a folder is another than that of the locations.
+                ui.push_id("pictures", |ui| self.picture_settings(ui));
                 self.folder_lists(ui);
                 self.excluded_names(ui);
                 group_heading(ui, "About", "", false);
@@ -524,7 +570,12 @@ impl App {
                     close |= action_sized(ui, "Cancel", false, 96.).clicked();
                 }
                 // What is typed and not yet added is meant as well.
-                if save && self.folder_typed(false) && self.folder_typed(true) && self.name_typed()
+                if save
+                    && self.folder_typed(List::Locations)
+                    && self.folder_typed(List::Excluded)
+                    && self.name_typed()
+                    && (self.options.read_pictures != Some(true)
+                        || self.folder_typed(List::Pictures))
                 {
                     match self.save_options(ctx) {
                         Ok(()) => close = true,
@@ -566,17 +617,17 @@ impl App {
     /// Take in the folder a dialog on another thread returned.
     #[cfg(target_os = "linux")]
     fn picked(&mut self) {
-        let Some((exclude, slot)) = &self.picking else {
+        let Some((list, slot)) = &self.picking else {
             return;
         };
         let Some(result) = slot.lock().unwrap().take() else {
             return;
         };
-        let exclude = *exclude;
+        let list = *list;
         self.picking = None;
         match result {
             Ok(Some(path)) => {
-                self.add(path, exclude);
+                self.add(path, list);
             }
             Ok(None) => {}
             Err(message) => self.error = message,
@@ -618,42 +669,9 @@ impl App {
             let free: Vec<&PathBuf> = drives.iter().filter(open).collect();
             group(ui, |ui| {
                 for (i, path) in list.iter().enumerate().filter(|(_, p)| folders(p)) {
-                    let name = path.display().to_string();
-                    let (r, _) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
-                    let icon = if path.parent().is_none() {
-                        Icon::Drive
-                    } else {
-                        Icon::Folder
-                    };
-                    symbol(
-                        ui.painter(),
-                        pos2(r.left() + 10., r.center().y),
-                        18.,
-                        muted(),
-                        icon,
-                    );
-                    clipped(
-                        ui.painter(),
-                        pos2(r.left() + 30., r.center().y),
-                        r.width() - 30. - 112.,
-                        &name,
-                        FontId::proportional(14.),
-                        ink(),
-                    );
-                    let place = Rect::from_min_max(pos2(r.right() - 96., r.top()), r.max);
-                    let mut row = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(place)
-                            .layout(Layout::right_to_left(Align::Center)),
-                    );
-                    if action(&mut row, "Remove", false)
-                        .on_hover_text(format!(
-                            "Stop {} {name}",
-                            if exclude { "excluding" } else { "indexing" }
-                        ))
-                        .clicked()
-                    {
+                    let verb = if exclude { "excluding" } else { "indexing" };
+                    let tip = format!("Stop {verb} {}", path.display());
+                    if folder_row(ui, path, &tip, None) {
                         remove = Some(i);
                     }
                     divider(ui);
@@ -664,15 +682,7 @@ impl App {
                     } else {
                         "No locations yet."
                     };
-                    let (r, _) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
-                    label(
-                        ui.painter(),
-                        r.left_center() + vec2(30., 0.),
-                        none,
-                        FontId::proportional(14.),
-                        muted(),
-                    );
+                    empty_row(ui, none);
                     divider(ui);
                 }
                 if !exclude && !free.is_empty() {
@@ -721,38 +731,12 @@ impl App {
                 } else {
                     &mut self.input
                 };
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
-                let buttons = 96. * 2. + 8.;
-                let mut row = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(r.right() - buttons, r.top()),
-                            r.max,
-                        ))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                row.spacing_mut().item_spacing.x = 8.;
-                let verb = if exclude { "Exclude" } else { "Add" };
-                let pressed = action(&mut row, verb, false).clicked();
-                browse = action(&mut row, "Browse…", false).clicked();
-                let place = Rect::from_min_size(
-                    pos2(r.left(), r.center().y - 16.),
-                    vec2(r.width() - buttons - 10., 32.),
-                );
-                let mut entry = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(place)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                let hint = if exclude {
-                    "Type a folder path to leave out"
+                let (verb, hint) = if exclude {
+                    ("Exclude", "Type a folder path to leave out")
                 } else {
-                    "Type a folder path"
+                    ("Add", "Type a folder path")
                 };
-                let typed = field(&mut entry, input, hint, place.width() - 2.);
-                let entered = typed.lost_focus() && entry.input(|i| i.key_pressed(Key::Enter));
-                add = pressed || entered;
+                (add, browse) = folder_entry(ui, input, hint, verb);
             });
             if let Some(i) = remove {
                 let list = if exclude {
@@ -766,30 +750,133 @@ impl App {
                 }
             }
             if let Some(path) = drive {
-                self.add(path, false);
+                self.add(path, List::Locations);
             }
+            let list = if exclude {
+                List::Excluded
+            } else {
+                List::Locations
+            };
             if add {
-                self.folder_typed(exclude);
+                self.folder_typed(list);
             }
-            // The portal can take a while to answer and blocks while its
-            // dialog is open, so on Linux it is asked from another thread.
-            #[cfg(target_os = "linux")]
-            if browse && self.picking.is_none() {
-                let slot = Picked::default();
-                let (out, ctx) = (slot.clone(), ui.ctx().clone());
-                std::thread::spawn(move || {
-                    *out.lock().unwrap() = Some(pick_folder());
-                    ctx.request_repaint();
-                });
-                self.picking = Some((exclude, slot));
+            if browse {
+                self.browse(ui.ctx(), list);
             }
-            #[cfg(not(target_os = "linux"))]
-            if browse && let Some(path) = rfd::FileDialog::new().pick_folder() {
-                self.add(path, exclude);
+        }
+    }
+
+    /// Have a folder picked from the system's dialog.
+    pub(super) fn browse(&mut self, ctx: &Context, list: List) {
+        // The portal can take a while to answer and blocks while its
+        // dialog is open, so on Linux it is asked from another thread.
+        #[cfg(target_os = "linux")]
+        if self.picking.is_none() {
+            let slot = Picked::default();
+            let (out, ctx) = (slot.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                *out.lock().unwrap() = Some(pick_folder());
+                ctx.request_repaint();
+            });
+            self.picking = Some((list, slot));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = ctx;
+            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                self.add(path, list);
             }
         }
     }
 }
+
+/// A folder in a list, with something wrong about it if there is. Returns
+/// whether it is to be taken off.
+pub(super) fn folder_row(ui: &mut Ui, path: &Path, tip: &str, note: Option<&str>) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
+    let icon = if path.parent().is_none() {
+        Icon::Drive
+    } else {
+        Icon::Folder
+    };
+    let y = r.center().y;
+    symbol(ui.painter(), pos2(r.left() + 10., y), 18., muted(), icon);
+    let up = if note.is_some() { 9. } else { 0. };
+    let width = r.width() - 30. - 112.;
+    clipped(
+        ui.painter(),
+        pos2(r.left() + 30., y - up),
+        width,
+        &path.display().to_string(),
+        FontId::proportional(14.),
+        ink(),
+    );
+    if let Some(note) = note {
+        let font = FontId::proportional(12.);
+        let at = pos2(r.left() + 30., y + up);
+        clipped(ui.painter(), at, width, note, font, warning());
+    }
+    let place = Rect::from_min_max(pos2(r.right() - 96., r.top()), r.max);
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    action(&mut row, "Remove", false)
+        .on_hover_text(tip)
+        .clicked()
+}
+
+/// What a list says while it is empty.
+pub(super) fn empty_row(ui: &mut Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
+    label(
+        ui.painter(),
+        r.left_center() + vec2(30., 0.),
+        text,
+        FontId::proportional(14.),
+        muted(),
+    );
+}
+
+/// The last row of a list, to add a folder by its path or from the system's
+/// dialog. Returns whether the one or the other is asked for.
+pub(super) fn folder_entry(
+    ui: &mut Ui,
+    input: &mut String,
+    hint: &str,
+    verb: &str,
+) -> (bool, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::hover());
+    let buttons = 96. * 2. + 8.;
+    let place = Rect::from_min_size(
+        pos2(r.left(), r.center().y - 16.),
+        vec2(r.width() - buttons - 10., 32.),
+    );
+    let mut entry = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let typed = field(&mut entry, input, hint, place.width() - 2.);
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(r.right() - buttons, r.top()),
+                r.max,
+            ))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 8.;
+    let pressed = action(&mut row, verb, false).clicked();
+    let browse = action(&mut row, "Browse…", false).clicked();
+    let entered = typed.lost_focus() && entry.input(|i| i.key_pressed(Key::Enter));
+    if entered {
+        typed.request_focus();
+    }
+    (pressed || entered, browse)
+}
+
 impl App {
     pub fn bookmark(&mut self) {
         if self.query.text.trim().is_empty() {
@@ -847,6 +934,7 @@ impl App {
         if self.options.startup != self.prefs.startup {
             preferences::startup(self.options.startup).map_err(|e| e.to_string())?
         }
+        self.settle_pictures();
         self.options.save().map_err(|e| e.to_string())?;
         platform::save(&self.draft).map_err(|e| e.to_string())?;
         let rebuild = self.config != self.draft
@@ -860,6 +948,10 @@ impl App {
         if rebuild {
             self.config = self.draft.clone();
             self.restart(false);
+        }
+        // All else is saved and done by now.
+        if let Err(e) = self.read_pictures(false) {
+            self.notify(e);
         }
         Ok(())
     }

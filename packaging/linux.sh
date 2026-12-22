@@ -82,6 +82,7 @@ Maintainer: BitEverything contributors <lewisjohnvillamor@users.noreply.github.c
 Installed-Size: $size
 Depends: ${linked:+$linked, }$opened
 Recommends: xdg-desktop-portal
+Suggests: tesseract-ocr
 Homepage: https://github.com/lewisjohnvillamor/BitEverything
 Description: find files and folders by name as you type
  BitEverything searches the names of files and folders in the locations

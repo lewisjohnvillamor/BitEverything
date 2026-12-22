@@ -912,6 +912,9 @@ fn screen_reader_controls() {
         CentralPanel::default().show(ctx, |ui| {
             let _ = icon_button(ui, rect(30., 30., 32., 32.), Icon::Help, "Search tips");
             let _ = super::sidebar::nav_button(ui, 85., 34., "Documents", Icon::Doc, true, false);
+            for (on, name) in [(true, "Inside files"), (false, "Pictures")] {
+                let _ = foot_switch(ui, 300., 200., on, name, "What it does", "Ctrl I");
+            }
         });
     });
     let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
@@ -926,6 +929,15 @@ fn screen_reader_controls() {
             .iter()
             .any(|(_, node)| node.label() == Some("Documents") && node.is_selected() == Some(true))
     );
+    for (name, state) in [
+        ("Inside files", accesskit::Toggled::True),
+        ("Pictures", accesskit::Toggled::False),
+    ] {
+        let switch = nodes.iter().find(|(_, node)| node.label() == Some(name));
+        let switch = &switch.unwrap().1;
+        assert_eq!(switch.toggled(), Some(state));
+        assert_eq!(switch.description(), Some("What it does"));
+    }
 }
 
 // Controls of one size each, drawn the same way everywhere, in the shapes
@@ -987,6 +999,10 @@ fn rgb_raw(c: u32) -> Color32 {
 }
 
 fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
+    // Come to with Tab, it may be further down a list that scrolls.
+    if resp.gained_focus() {
+        ui.scroll_to_rect(resp.rect.expand(24.), None);
+    }
     if resp.has_focus() {
         ui.painter().rect_stroke(
             r.expand(2.),
@@ -1166,6 +1182,9 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response
             .hint_text(hint)
             .font(FontId::proportional(14.)),
     );
+    if resp.gained_focus() {
+        ui.scroll_to_rect(resp.rect.expand(24.), None);
+    }
     if resp.has_focus() {
         let radius = f32::from(round());
         p.hline(
@@ -1249,6 +1268,68 @@ pub fn setting(ui: &mut Ui, title: &str, about: &str, width: f32, control: impl 
     );
     child.spacing_mut().item_spacing.x = 8.;
     control(&mut child);
+}
+
+/// A few words in a thin frame, ending at `right`. Returns the width.
+pub fn tag(p: &Painter, right: Pos2, text: &str) -> f32 {
+    let text = p.layout_no_wrap(text.to_owned(), FontId::proportional(11.), muted());
+    let size = text.size() + vec2(12., 4.);
+    let r = Rect::from_min_size(right - vec2(size.x, size.y / 2.), size);
+    p.rect_stroke(r, 5, Stroke::new(1_f32, rgb(0xcfd6e0)), StrokeKind::Inside);
+    p.galley(r.center() - text.size() / 2., text, muted());
+    size.x
+}
+
+/// A small switch with its name, for the footer, ending at `right`. Its knob
+/// is on the right while it is on, beside a tick. Returns where it begins.
+pub fn foot_switch(
+    ui: &mut Ui,
+    right: f32,
+    y: f32,
+    on: bool,
+    name: &str,
+    tip: &str,
+    keys: &str,
+) -> (Response, f32) {
+    let color = if on { ink() } else { muted() };
+    let font = FontId::proportional(12.);
+    let text = ui.painter().layout_no_wrap(name.to_owned(), font, color);
+    let width = 8. + 26. + 6. + text.size().x + 8.;
+    let r = rect(right - width, y - 13., width, 26.);
+    let resp = ui
+        .interact(r, Id::new(("foot", name)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, 7, hover());
+    }
+    let track = rect(r.left() + 8., y - 7., 26., 14.);
+    if on {
+        p.rect_filled(track, 7, blue());
+        p.circle_filled(track.right_center() - vec2(7., 0.), 4.5, on_accent());
+        let tick = [(6., 7.2), (8., 9.2), (11.6, 5.)];
+        let tick = tick.map(|(x, y)| track.min + vec2(x, y));
+        p.add(Shape::line(
+            tick.to_vec(),
+            Stroke::new(1.4_f32, on_accent()),
+        ));
+    } else {
+        let edge = Stroke::new(1_f32, muted());
+        p.rect_stroke(track, 7, edge, StrokeKind::Inside);
+        p.circle_filled(track.left_center() + vec2(7., 0.), 3.5, muted());
+    }
+    let at = pos2(track.right() + 6., y - text.size().y / 2.);
+    p.galley(at, text, color);
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, name));
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_description(tip);
+        n.set_keyboard_shortcut(keys);
+    });
+    if resp.has_focus() {
+        let ring = Stroke::new(2_f32, blue());
+        p.rect_stroke(r, 7, ring, StrokeKind::Inside);
+    }
+    (resp.on_hover_text(format!("{tip}\n\n{keys}")), r.left())
 }
 
 /// A key as printed on a keyboard, then what it does; returns the width.

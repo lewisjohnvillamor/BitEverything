@@ -44,7 +44,7 @@ Manifest values are case-sensitive and must match exactly.
 | Category | **Utilities + tools** |
 | Subcategory | **File managers** |
 | Secondary category | Leave empty (optional). |
-| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses, keeps them on the PC and sends nothing (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
+| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses and, only if the user turns that on, the words in pictures, keeps them on the PC and sends nothing (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
 | Privacy policy URL | `privacy-policy-url.txt`: `https://biteverything.pages.dev/privacy/` (see Open item 1). |
 | Website | `https://biteverything.pages.dev` |
 | Support contact info | `https://github.com/lewisjohnvillamor/BitEverything/issues` |
@@ -118,9 +118,9 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Field | File | Count | Limit |
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
-| Description | `listing/en-us/description.txt` | 1,688 | 10,000, plain text, no URLs |
+| Description | `listing/en-us/description.txt` | 1,994 | 10,000, plain text, no URLs |
 | What's new in this version | `listing/en-us/whats-new.txt` | 37 | 1,500. **Leave blank on this first submission**, as Microsoft advises; use the file's text, or real release notes, from the first update. |
-| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 16 features, longest 74 | 20 features, 200 each |
+| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 17 features, longest 74 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
 | Copyright and trademark info | `listing/en-us/copyright.txt` | 31 | 200 |
