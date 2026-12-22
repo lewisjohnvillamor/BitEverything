@@ -19,6 +19,7 @@ mod table;
 mod trash;
 #[cfg(windows)]
 mod tray;
+mod usage;
 mod worker;
 
 use biteverything::{
@@ -104,6 +105,7 @@ enum Action {
     Rename,
     Trash,
     Properties,
+    Usage,
 }
 
 struct App {
@@ -172,6 +174,8 @@ struct App {
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
     usage: (Instant, Duration, String, Duration),
+    // The disk usage view, while it is open.
+    disk: Option<usage::Disk>,
 }
 
 /// What is begun before there is a window. Opening one takes the system
@@ -360,6 +364,7 @@ impl App {
                 String::new(),
                 USAGE,
             ),
+            disk: None,
         }
     }
     /// Start indexing again under the current settings. `fresh` discards
@@ -433,6 +438,7 @@ impl App {
         if self.query == self.asked {
             return;
         }
+        self.disk = None;
         self.row_focus = false;
         self.unpick();
         self.scroll = Some(0.);
@@ -538,7 +544,22 @@ impl App {
         if key(cmd, Key::D) {
             self.bookmark();
         }
-        if key(Modifiers::NONE, Key::F3) || (self.row_focus && key(Modifiers::NONE, Key::Space)) {
+        if key(cmd, Key::U) && !self.quick {
+            let row = (self.row_focus && self.selected < self.results.hits.len())
+                .then(|| self.results.row(self.selected).1.kind());
+            let at = match row {
+                Some(Kind::Folder) => Some(self.results.path(self.selected)),
+                _ => self.query.scope.clone(),
+            };
+            if self.disk.take().is_none() {
+                self.show_usage(ctx, at);
+            } else {
+                self.focus = true;
+            }
+        }
+        if self.disk.is_none() && key(Modifiers::NONE, Key::F3)
+            || (self.row_focus && key(Modifiers::NONE, Key::Space))
+        {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e,Event::Text(t) if t==" ")));
             self.action(ctx, Action::Preview);
         }
@@ -558,6 +579,9 @@ impl App {
         }
         if key(Modifiers::NONE, Key::F1) {
             self.dialog = Some(Dialog::Help)
+        }
+        if self.disk.is_some() {
+            return self.usage_keys(ctx);
         }
         if key(Modifiers::NONE, Key::Escape) {
             if self.quick {
@@ -760,6 +784,10 @@ impl App {
         .clicked()
         {
             self.dialog = Some(Dialog::Help)
+        }
+        // The view has a heading of its own.
+        if self.disk.is_some() {
+            return;
         }
         if let Some(problem) = &self.results.problem {
             note(ui, rect(x + 2., 63., w - x - 26., 20.), problem);
@@ -1016,11 +1044,15 @@ impl App {
         }
         // Keys drawn as keys, as many as there is room for.
         let mut keys = vec![(OPEN_KEY, "Open")];
-        if w - side > 640. {
+        if self.disk.is_some() {
+            keys.push(("Backspace", "Up"));
+            keys.push(("Esc", "Close"));
+        }
+        if w - side > 640. && self.disk.is_none() {
             keys.push((REVEAL_KEY, REVEAL));
         }
         let copy = format!("{MOD} Shift C");
-        if w - side > 840. {
+        if w - side > 840. && self.disk.is_none() {
             keys.push((&copy, "Copy path"));
         }
         let mut right = w - 24.;
@@ -1213,8 +1245,12 @@ impl eframe::App for App {
                     self.sidebar(ui, h);
                     self.toolbar(ui, w);
                     self.ask();
-                    self.table(ui, w, h);
-                    self.selection_bar(ui, w, h);
+                    if self.disk.is_some() {
+                        self.usage_view(ui, w, h);
+                    } else {
+                        self.table(ui, w, h);
+                        self.selection_bar(ui, w, h);
+                    }
                     self.footer(ui, w, h);
                 }
                 let status = ui.interact(

@@ -3,6 +3,7 @@ use crate::{
     folders::{Block, Folder, Folders, Place, Run, View},
     ntfs::{self, Volume},
     rules::{self, Leaves, is_pattern},
+    sizes::Sizes,
     store::{self, Cursor},
     system::{self, Stamp, spread},
     watch::{self, Watcher},
@@ -352,6 +353,31 @@ pub(crate) fn spelled<'a>(names: &'a str, e: &Entry) -> std::borrow::Cow<'a, str
     }
 }
 
+/// The same into `into`, for many names one after another.
+pub(crate) fn spell(names: &str, e: &Entry, into: &mut Vec<u8>) {
+    let start = e.start as usize;
+    let (folded, after) = names.as_bytes()[start..].split_at(e.len());
+    into.clear();
+    match e.case() {
+        PLAIN => into.extend_from_slice(folded),
+        TITLE => {
+            into.extend_from_slice(folded);
+            into[..1].make_ascii_uppercase();
+        }
+        MASK => {
+            into.extend_from_slice(folded);
+            for (letters, bits) in into.chunks_mut(7).zip(after) {
+                for (i, byte) in letters.iter_mut().enumerate() {
+                    // Bit 5 is what sets a small letter apart. Only letters
+                    // are marked.
+                    *byte ^= (bits >> i & 1) << 5;
+                }
+            }
+        }
+        _ => into.extend_from_slice(spelled(names, e).as_bytes()),
+    }
+}
+
 impl Directory {
     /// The same listing, held apart.
     pub fn copy(&self) -> Self {
@@ -697,6 +723,8 @@ pub struct Snapshot {
     pub restored: bool,
     /// Change journal positions this state is exact for.
     pub cursors: Vec<Cursor>,
+    /// What each folder takes in all, once asked for.
+    pub sizes: Arc<Sizes>,
 }
 
 pub(crate) struct Shelf {
@@ -1155,6 +1183,8 @@ struct Hub<F> {
     state: Mutex<(Vec<Part>, Arc<Snapshot>, u64)>,
     // How far each volume's changes, and what it set aside, are saved.
     saved: Vec<(AtomicU64, AtomicU64)>,
+    // Folder totals, carried from one snapshot to the next.
+    sizes: Arc<Sizes>,
 }
 
 impl<F: Fn(Arc<Snapshot>)> Hub<F> {
@@ -1162,7 +1192,10 @@ impl<F: Fn(Arc<Snapshot>)> Hub<F> {
         let mut state = self.state.lock().unwrap();
         state.2 += u64::from(part.touched);
         state.0[index] = part;
-        let mut all = Snapshot::default();
+        let mut all = Snapshot {
+            sizes: self.sizes.clone(),
+            ..Snapshot::default()
+        };
         for part in &mut state.0 {
             all.views.push(part.view.clone());
             all.parked.push(part.parked.clone());
@@ -2183,6 +2216,7 @@ pub fn run(
         .filter_map(|p| p.parent().map(Path::to_owned))
         .collect();
     let hub = Hub {
+        sizes: Arc::default(),
         saved: groups
             .iter()
             .map(|_| (AtomicU64::new(0), AtomicU64::new(0)))

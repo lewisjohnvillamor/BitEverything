@@ -100,9 +100,11 @@ impl App {
             }
             let mut y = top + first;
             for (name, icon, kind) in LIBRARY {
-                let active =
-                    self.query.kind == kind && (kind.is_some() || self.query.scope.is_none());
+                let active = self.disk.is_none()
+                    && self.query.kind == kind
+                    && (kind.is_some() || self.query.scope.is_none());
                 if row(ui, y, name, icon, active).clicked() {
+                    self.disk = None;
                     self.query.kind = kind;
                     if kind.is_none() {
                         self.query.scope = None
@@ -130,11 +132,12 @@ impl App {
                 y += 17.;
             }
             for (name, icon, path) in &self.locations {
-                let active = self.query.scope.as_ref() == Some(path);
+                let active = self.disk.is_none() && self.query.scope.as_ref() == Some(path);
                 if row(ui, y, name, *icon, active)
                     .on_hover_text(path.display().to_string())
                     .clicked()
                 {
+                    self.disk = None;
                     self.query.scope = if active { None } else { Some(path.clone()) };
                     self.focus = true;
                 }
@@ -142,6 +145,15 @@ impl App {
             }
             p.hline(13. ..=width - 13., y + 8., Stroke::new(1_f32, line()));
             y += 17.;
+            let open = self.disk.is_some();
+            if row(ui, y, "Disk usage", Icon::Usage, open)
+                .on_hover_text(format!("See what takes the space  ·  {MOD} U"))
+                .clicked()
+            {
+                let at = self.query.scope.clone();
+                self.show_usage(ui.ctx(), at);
+            }
+            y += STEP;
             if row(ui, y, "Quick search", Icon::Search, false)
                 .on_hover_text(format!("{MOD} J"))
                 .clicked()

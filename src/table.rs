@@ -175,6 +175,7 @@ impl App {
         let mut action = None;
         // A row's own buttons are for that row, whatever is picked.
         let mut button = None;
+        let sizes = self.results.snapshot.sizes.latest();
         let mut next = false;
         let output = scroll.show_rows(&mut body, TABLE_ROW, self.results.hits.len(), |ui, rows| {
             next = rows.end + 30 >= self.results.hits.len()
@@ -270,9 +271,13 @@ impl App {
                     p.text(
                         pos2(w - 32., y),
                         Align2::RIGHT_CENTER,
-                        // Folders have no size of their own; blank, as in File Explorer.
+                        // A folder takes what all beneath it does. Blank until
+                        // that is added up, and where it is not indexed.
                         if e.kind() == Kind::Folder {
-                            String::new()
+                            sizes
+                                .as_ref()
+                                .and_then(|s| s.folder(&folder.join(&*name)))
+                                .map_or(String::new(), platform::bytes)
                         } else {
                             platform::bytes(e.size())
                         },

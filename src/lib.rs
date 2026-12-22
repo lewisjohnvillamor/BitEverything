@@ -11,6 +11,7 @@ pub mod report;
 pub mod rules;
 pub mod search;
 pub mod share;
+pub mod sizes;
 pub mod store;
 mod syntax;
 mod system;

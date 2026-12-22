@@ -88,3 +88,19 @@ We extracted the actual x64 Debian packages and ran both on separate 1200 × 820
 We issued Ctrl + Shift + Space with xdotool and measured until the width first reached 660 pixels, restoring the full window between trials. Samples in milliseconds were 99.3, 40.5, 44.9, 47.6 and 81.7 for 0.5.0 and 73.9, 27.4, 14.4, 17.0 and 48.6 for 1.0.0. These measure a geometry change in an already focused app. A visible, fully painted frame or focus transfer can take longer.
 
 An earlier standalone 30-second sample for 1.0.0 recorded four ticks, about 0.133% of one core, and a median 27.1 ms resize. The 60-second sample cleared the 0.1% CPU target, but short measurements vary. The desktop used about 1.5 MiB more RSS in the paired run. Hardware, display servers and accessibility services can affect both measurements.
+
+## Folder sizes
+
+What each folder holds is kept in a table of 16 bytes a folder, sorted by a hash of the path. A change adds up only the blocks it replaced and the folders above them. The [sizes example](../examples/sizes.rs) measured it on generated indexes, on a shared 4-core virtual Linux machine.
+
+| Measure | 2.4 million entries | 5 million entries |
+| --- | ---: | ---: |
+| Folders | 257,325 | 525,657 |
+| Table | 4.0 MiB | 8.2 MiB |
+| Add up after loading | 29 to 33 ms | 62 ms |
+| One changed folder, median | 0.27 ms | 0.26 ms |
+| Disk usage of everything | 2.4 ms | 4.5 ms |
+
+Everything sorted by size, with nothing typed, takes longer than before, because each folder's total has to be looked up: about 30 ms instead of 4 ms at 2.4 million entries. The other searches in the same comparison were within its noise.
+
+In the low-memory mode adding up reads the whole map once, so it waits until folder sizes are needed.

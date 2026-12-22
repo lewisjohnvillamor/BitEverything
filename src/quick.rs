@@ -5,6 +5,7 @@ impl App {
             self.full_size = ctx.screen_rect().size();
         }
         self.quick = quick;
+        self.disk = None;
         self.focus = true;
         self.scroll = Some(0.);
         self.unpick();

@@ -21,8 +21,10 @@ pub(crate) enum Field {
     // bit of `Under` tells whether it is there.
     Path(Finder<'static>, u8),
     Extension(Vec<String>),
-    // From, to and with the ends.
-    Size(u64, u64),
+    // From, to and with the ends. The last says whether only folders can
+    // agree with what stands around it, so that it is about what a folder
+    // takes in all. Otherwise it is about files.
+    Size(u64, u64, bool),
     Date(i64, i64),
     Regex(Regex),
     // Text inside the file.
@@ -187,7 +189,7 @@ fn pair(now: &Term, was: &Term) -> bool {
         (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern,
         (Field::Path(a, _), Field::Path(b, _)) => holds(a, b),
         (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
-        (Field::Size(a, b), Field::Size(x, y)) => a <= x && y <= b,
+        (Field::Size(a, b, of), Field::Size(x, y, now)) => of == now && a <= x && y <= b,
         (Field::Folder, Field::Folder) => true,
         _ => false,
     }
@@ -201,6 +203,34 @@ enum Expr {
 }
 
 impl Expr {
+    // Whether only folders can agree, or with `turned` only folders do not.
+    fn folders(&self, turned: bool) -> bool {
+        match self {
+            Expr::Is(t) => matches!(t.field, Field::Folder) && t.negate == turned,
+            Expr::Not(e) => e.folders(!turned),
+            Expr::All(all) if !turned => all.iter().any(|e| e.folders(turned)),
+            Expr::Either(all) if turned => all.iter().any(|e| e.folders(turned)),
+            Expr::All(all) | Expr::Either(all) => all.iter().all(|e| e.folders(turned)),
+        }
+    }
+
+    // Tell each size whether it stands among terms only folders agree with.
+    fn weigh(&mut self, folders: bool) {
+        match self {
+            Expr::Is(t) => {
+                if let Field::Size(_, _, total) = &mut t.field {
+                    *total = folders;
+                }
+            }
+            Expr::Not(e) => e.weigh(folders),
+            Expr::All(all) => {
+                let folders = folders || all.iter().any(|e| e.folders(false));
+                all.iter_mut().for_each(|e| e.weigh(folders));
+            }
+            Expr::Either(all) => all.iter_mut().for_each(|e| e.weigh(folders)),
+        }
+    }
+
     // As terms that all have to agree. A turn around goes to the terms.
     fn terms(self, turned: bool, into: &mut Vec<Term>) {
         match self {
@@ -267,8 +297,9 @@ struct Parser {
 }
 
 /// The terms of a query, all of which have to agree, or what is wrong with
-/// it in words for the person who typed it.
-pub(crate) fn parse(text: &str) -> Result<Vec<Term>, String> {
+/// it in words for the person who typed it. `folders` says whether only
+/// folders are looked for.
+pub(crate) fn parse(text: &str, folders: bool) -> Result<Vec<Term>, String> {
     let text: Vec<char> = text.chars().collect();
     let mut parser = Parser {
         groups: brackets(&text),
@@ -276,10 +307,10 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Term>, String> {
         at: 0,
         depth: 0,
     };
+    let mut all = Expr::All(parser.all(End::Text)?);
+    all.weigh(folders);
     let mut terms = vec![];
-    for e in parser.all(End::Text)? {
-        e.terms(false, &mut terms);
-    }
+    all.terms(false, &mut terms);
     let mut next = 0;
     number(&mut terms, false, &mut next)?;
     Ok(terms)
@@ -512,7 +543,7 @@ fn term(word: &[Letter]) -> Result<Option<Expr>, String> {
         match name.as_str() {
             "size" => {
                 let (from, to) = filters::size(&text)?;
-                return is(Field::Size(from, to));
+                return is(Field::Size(from, to, false));
             }
             "date" | "datemodified" | "dm" => {
                 let (from, to) = filters::date(&text)?;
@@ -641,7 +672,9 @@ mod tests {
                     Field::Glob(g) => format!("glob[{}]", text(&g.pattern)),
                     Field::Path(f, _) => format!("path[{}]", text(f.needle())),
                     Field::Extension(all) => format!("ext[{}]", all.join(",")),
-                    Field::Size(a, b) => format!("size[{a},{b}]"),
+                    Field::Size(a, b, total) => {
+                        format!("size{}[{a},{b}]", if *total { " in all" } else { "" })
+                    }
                     Field::Date(..) => "date".into(),
                     Field::Regex(_) => "regex".into(),
                     Field::Content(_) => "content".into(),
@@ -658,7 +691,7 @@ mod tests {
     }
 
     fn read(text: &str) -> String {
-        parse(text).map_or_else(|e| format!("error: {e}"), |t| show(&t))
+        parse(text, false).map_or_else(|e| format!("error: {e}"), |t| show(&t))
     }
 
     #[test]
@@ -751,6 +784,21 @@ mod tests {
             ("<a|folder:>b", "<[a] | folder> [b]"),
             ("folder:<a|b>", "folder <[a] | [b]>"),
             ("<size:>1kb>", "size[1025,18446744073709551615]"),
+            // Among folders alone a size is of all they hold.
+            ("folder: size:1..5", "folder size in all[1,5]"),
+            ("!size:1..5 folder:a", "!size in all[1,5] folder [a]"),
+            ("!file: <a|size:7>", "folder <[a] | size in all[7,7]>"),
+            (
+                "folder:a|folder:b size:7",
+                "<folder [a] | folder [b]> size in all[7,7]",
+            ),
+            (
+                "<folder: size:7>|size:9",
+                "<folder size in all[7,7] | size[9,9]>",
+            ),
+            ("!<folder: size:7>", "<!folder | !size in all[7,7]>"),
+            ("folder:a|b size:7", "<folder [a] | [b]> size[7,7]"),
+            ("file: size:7", "!folder size[7,7]"),
         ] {
             assert_eq!(read(text), want, "{text}");
         }
@@ -780,12 +828,12 @@ mod tests {
             "file:size:x",
             "file:folder:x",
         ] {
-            assert!(parse(text).is_err(), "{text}");
+            assert!(parse(text, false).is_err(), "{text}");
         }
         let deep = "<".repeat(100_000);
-        assert!(parse(&deep).is_err());
+        assert!(parse(&deep, false).is_err());
         let paths = vec!["path:a"; 65].join("|");
-        assert!(parse(&paths).is_err());
+        assert!(parse(&paths, false).is_err());
         assert!(ELSEWHERE.is_sorted());
     }
 
@@ -795,8 +843,8 @@ mod tests {
         for piece in [
             "(", "(a|", "a|", "!", "<>", "a(b|c)", "\"", ":", "file:", ")", ">",
         ] {
-            let _ = parse(&piece.repeat(20_000));
-            let _ = parse(&format!("<{}", piece.repeat(20_000)));
+            let _ = parse(&piece.repeat(20_000), false);
+            let _ = parse(&format!("<{}", piece.repeat(20_000)), false);
         }
         assert!(began.elapsed().as_secs() < 20);
     }

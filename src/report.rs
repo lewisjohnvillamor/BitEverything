@@ -3,7 +3,11 @@
 //! survey of its files (types, the largest, the newest, likely duplicates,
 //! empty folders, paths too long for some systems and names other systems
 //! refuse). Both read only the part of the index beneath the folder.
-use crate::index::{Kind, Snapshot};
+//! `usage` is what the disk usage view shows of a folder.
+use crate::{
+    index::{Kind, Snapshot},
+    sizes::Totals,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -542,6 +546,323 @@ pub fn survey(snapshot: &Snapshot, root: &Path, limit: usize) -> Option<Survey> 
         s.duplicates = all;
     }
     Some(s)
+}
+
+/// Items of a folder a disk usage view shows one by one, and of each folder
+/// among those.
+const SHOWN: usize = 48;
+const INSIDE: usize = 20;
+
+/// A file or folder of a disk usage view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken {
+    pub name: String,
+    pub path: PathBuf,
+    /// What kind of file it is. Of a folder, always `Kind::Folder`.
+    pub kind: Kind,
+    pub bytes: u64,
+    /// The kind of file that takes most of a folder, when one takes at least
+    /// half. Of a file, its own.
+    pub mostly: Option<Kind>,
+    /// The biggest items of a folder, biggest first.
+    pub inside: Vec<Taken>,
+}
+
+/// What takes the space beneath a folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+    /// What it holds, biggest first.
+    pub items: Vec<Taken>,
+    /// Smaller items left out of `items`: how many, and what they take.
+    pub smaller: (u64, u64),
+    /// Files at any depth by kind, with how many and their bytes, the most
+    /// bytes first.
+    pub kinds: Vec<(Kind, u64, u64)>,
+    /// The biggest files at any depth, biggest first.
+    pub largest: Vec<Taken>,
+}
+
+/// The locations a snapshot holds, those within another left out.
+pub fn locations(snapshot: &Snapshot) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = vec![];
+    // What a newer run holds of a location may be a few folders deep in it.
+    // What an older one holds beneath one known already is passed over.
+    for run in snapshot.runs.iter().rev() {
+        let mut at = 0;
+        let end = run.blocks().iter().map(|b| b.len()).sum();
+        while at < end {
+            if run.dead(at) {
+                at += 1;
+                continue;
+            }
+            let path = run.folder(at).path();
+            let top = all.iter().find(|a| path.starts_with(a)).cloned();
+            let top = top.unwrap_or_else(|| {
+                all.push(path.clone());
+                path
+            });
+            at = run.subtree_of(&top).end.max(at + 1);
+        }
+    }
+    all.sort();
+    let mut tops: Vec<PathBuf> = vec![];
+    for path in all {
+        if !tops.last().is_some_and(|t| path.starts_with(t)) {
+            tops.push(path);
+        }
+    }
+    tops
+}
+
+/// What takes the space in the folder at `root`, or with none in all of
+/// `locations`, naming the `limit` biggest files. None when the index holds
+/// nothing there. `totals` are those of this snapshot.
+pub fn usage(
+    snapshot: &Snapshot,
+    totals: &Totals,
+    root: Option<&Path>,
+    locations: &[PathBuf],
+    limit: usize,
+) -> Option<Usage> {
+    let file = |name: String, path: PathBuf, kind: Kind, bytes: u64| Taken {
+        name,
+        path,
+        kind,
+        bytes,
+        mostly: (kind != Kind::Folder).then_some(kind),
+        inside: vec![],
+    };
+    // The biggest of what a folder lists, and the count and bytes of the rest.
+    let list = |path: &Path, most: usize| -> Option<(Vec<Taken>, (u64, u64))> {
+        let folder = snapshot.find(path)?;
+        let mut all: Vec<(u64, usize)> = folder
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let bytes = if e.kind() == Kind::Folder {
+                    totals.folder(&path.join(&*folder.name(e)))?
+                } else {
+                    e.size()
+                };
+                Some((bytes, i))
+            })
+            .collect();
+        all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let rest = all.split_off(all.len().min(most));
+        let items = all
+            .into_iter()
+            .map(|(bytes, i)| {
+                let e = &folder.entries()[i];
+                let name = folder.name(e).into_owned();
+                file(name.clone(), path.join(name), e.kind(), bytes)
+            })
+            .collect();
+        let smaller = (rest.len() as u64, rest.iter().map(|r| r.0).sum());
+        Some((items, smaller))
+    };
+    let (mut items, smaller, roots) = match root {
+        Some(root) => {
+            let (root, _) = base(root);
+            let (items, smaller) = list(&root, SHOWN)?;
+            (items, smaller, vec![root])
+        }
+        None => {
+            let mut items: Vec<Taken> = locations
+                .iter()
+                .filter_map(|path| {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    let bytes = totals.folder(path)?;
+                    Some(file(name, path.clone(), Kind::Folder, bytes))
+                })
+                .collect();
+            items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
+            (items, (0, 0), locations.to_vec())
+        }
+    };
+    if roots.is_empty() {
+        return None;
+    }
+    for item in items.iter_mut().filter(|i| i.kind == Kind::Folder) {
+        if let Some((inside, _)) = list(&item.path, INSIDE) {
+            item.inside = inside;
+        }
+    }
+    // The folders whose kinds are wanted: those shown, then those in them.
+    let outer = |t: &&Taken| t.kind == Kind::Folder && t.bytes > 0;
+    let shown: Vec<&Path> = items
+        .iter()
+        .filter(outer)
+        .chain(items.iter().flat_map(|i| i.inside.iter().filter(outer)))
+        .map(|t| t.path.as_path())
+        .collect();
+    let first = items.iter().filter(outer).count();
+    // Where each lies in each run, those shown apart from those in them so
+    // that no two overlap.
+    type Spans = Vec<(std::ops::Range<usize>, usize)>;
+    let spans: Vec<[Spans; 2]> = snapshot
+        .runs
+        .iter()
+        .map(|run| {
+            let mut two = [vec![], vec![]];
+            for (n, path) in shown.iter().enumerate() {
+                let range = run.subtree_of(path);
+                if !range.is_empty() {
+                    two[usize::from(n >= first)].push((range, n));
+                }
+            }
+            two.iter_mut()
+                .for_each(|list| list.sort_unstable_by_key(|s| s.0.start));
+            two
+        })
+        .collect();
+    let within: Vec<Vec<std::ops::Range<usize>>> = snapshot
+        .runs
+        .iter()
+        .map(|run| roots.iter().map(|r| run.subtree_of(r)).collect())
+        .collect();
+    #[derive(Default)]
+    struct Found {
+        folders: u64,
+        kinds: [(u64, u64); Kind::ALL.len()],
+        // Bytes by kind of the folders shown, each once per block it is in.
+        shown: Vec<(usize, [u64; Kind::ALL.len()])>,
+        // Bytes, block and entry of the biggest files.
+        largest: Vec<(u64, usize, usize)>,
+    }
+    let biggest = |list: &mut Vec<(u64, usize, usize)>| {
+        if list.len() > limit && limit > 0 {
+            list.select_nth_unstable_by(limit - 1, |a, b| {
+                b.0.cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2)))
+            });
+        }
+        list.truncate(limit);
+    };
+    let shelves: Vec<usize> = (0..snapshot.shelves.len()).collect();
+    let parts = crate::system::spread(&shelves, crate::system::cores(), |&n| {
+        let shelf = &snapshot.shelves[n];
+        let (block, r) = (&*shelf.block, shelf.run as usize);
+        let run = &snapshot.runs[r];
+        let here = shelf.start..shelf.start + block.len();
+        let mut found = Found::default();
+        // The least a file has to be to matter, once enough are known.
+        let mut least = 0;
+        for range in &within[r] {
+            for o in range.start.max(here.start)..range.end.min(here.end) {
+                if run.dead(o) {
+                    continue;
+                }
+                found.folders += 1;
+                let mut kinds = [0; Kind::ALL.len()];
+                for at in block.range(o - shelf.start) {
+                    let e = &block.entries[at];
+                    let k = e.kind();
+                    if k == Kind::Folder {
+                        continue;
+                    }
+                    kinds[k as usize] += e.size();
+                    found.kinds[k as usize].0 += 1;
+                    if e.size() > least {
+                        found.largest.push((e.size(), n, at));
+                        if found.largest.len() > limit * 2 + 64 {
+                            biggest(&mut found.largest);
+                            least = found.largest.iter().map(|l| l.0).min().unwrap_or(u64::MAX);
+                        }
+                    }
+                }
+                if kinds == [0; Kind::ALL.len()] {
+                    continue;
+                }
+                for (all, one) in found.kinds.iter_mut().zip(kinds) {
+                    all.1 += one;
+                }
+                for list in &spans[r] {
+                    let at = list.partition_point(|s| s.0.end <= o);
+                    if let Some((range, n)) = list.get(at)
+                        && range.contains(&o)
+                    {
+                        let last = found.shown.iter_mut().rev().take(2).find(|s| s.0 == *n);
+                        match last {
+                            Some((_, sum)) => {
+                                sum.iter_mut().zip(kinds).for_each(|(s, k)| *s += k);
+                            }
+                            None => found.shown.push((*n, kinds)),
+                        }
+                    }
+                }
+            }
+        }
+        biggest(&mut found.largest);
+        found
+    });
+    let mut all = Found::default();
+    let mut sums = vec![[0_u64; Kind::ALL.len()]; shown.len()];
+    for part in parts {
+        all.folders += part.folders;
+        for (a, b) in all.kinds.iter_mut().zip(part.kinds) {
+            (a.0, a.1) = (a.0 + b.0, a.1 + b.1);
+        }
+        for (n, kinds) in part.shown {
+            sums[n].iter_mut().zip(kinds).for_each(|(s, k)| *s += k);
+        }
+        all.largest.extend(part.largest);
+    }
+    biggest(&mut all.largest);
+    all.largest
+        .sort_unstable_by(|a, b| b.0.cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    let mostly: HashMap<PathBuf, Kind> = shown
+        .iter()
+        .zip(&sums)
+        .filter_map(|(path, sum)| {
+            let total: u64 = sum.iter().sum();
+            let (k, most) = sum.iter().enumerate().max_by_key(|s| s.1)?;
+            (*most > 0 && most.saturating_mul(2) >= total)
+                .then(|| (path.to_path_buf(), Kind::ALL[k]))
+        })
+        .collect();
+    for item in &mut items {
+        for t in std::iter::once(&mut item.mostly)
+            .zip([&item.path])
+            .chain(item.inside.iter_mut().map(|t| (&mut t.mostly, &t.path)))
+        {
+            if let Some(kind) = mostly.get(t.1) {
+                *t.0 = Some(*kind);
+            }
+        }
+    }
+    let mut kinds: Vec<(Kind, u64, u64)> = Kind::ALL
+        .into_iter()
+        .zip(all.kinds)
+        .filter(|(_, (files, _))| *files > 0)
+        .map(|(kind, (files, bytes))| (kind, files, bytes))
+        .collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
+    let largest = all
+        .largest
+        .into_iter()
+        .map(|(bytes, shelf, at)| {
+            let block = &snapshot.shelves[shelf].block;
+            let e = &block.entries[at];
+            let name = crate::index::spelled(&block.names, e).into_owned();
+            let path = block.path(block.holder(at)).join(&name);
+            file(name, path, e.kind(), bytes)
+        })
+        .collect();
+    Some(Usage {
+        bytes: kinds.iter().map(|k| k.2).sum(),
+        files: kinds.iter().map(|k| k.1).sum(),
+        folders: all.folders.saturating_sub(roots.len() as u64),
+        items,
+        smaller,
+        kinds,
+        largest,
+    })
 }
 
 #[cfg(test)]

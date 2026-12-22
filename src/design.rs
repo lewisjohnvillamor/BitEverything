@@ -593,6 +593,7 @@ pub enum Icon {
     Sort,
     Copy,
     Reveal,
+    Usage,
 }
 
 pub fn symbol(p: &Painter, center: Pos2, size: f32, c: Color32, icon: Icon) {
@@ -766,6 +767,11 @@ pub fn symbol(p: &Painter, center: Pos2, size: f32, c: Color32, icon: Icon) {
             boxy(3., 7., 14., 14., 2.);
             line(&[(10., 14.), (21., 3.)]);
             line(&[(12., 3.), (21., 3.), (21., 12.)])
+        }
+        Usage => {
+            boxy(3., 3., 18., 18., 3.);
+            line(&[(12., 3.), (12., 21.)]);
+            line(&[(12., 14.), (21., 14.)]);
         }
     }
 }

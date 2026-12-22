@@ -362,6 +362,36 @@ impl Block {
         }
     }
 
+    /// The path of folder `i` into `into`, and those after it to follow.
+    pub(crate) fn paths_after(&self, i: usize, into: &mut Vec<u8>) -> Paths<'_> {
+        let at = self.path_into(i, into);
+        Paths { block: self, at }
+    }
+
+    /// The paths of `folders`, which are given in order.
+    pub(crate) fn paths_of(
+        &self,
+        folders: impl Iterator<Item = usize>,
+        mut each: impl FnMut(usize, &[u8]),
+    ) {
+        let mut path = Vec::new();
+        // The next path to decode, and where it starts.
+        let (mut next, mut at) = (0, 0);
+        for i in folders {
+            if i / RESTART > next / RESTART {
+                at = self.path_into(i, &mut path);
+            } else {
+                let mut walk = Paths { block: self, at };
+                for _ in next..=i {
+                    walk.next_into(&mut path);
+                }
+                at = walk.at;
+            }
+            next = i + 1;
+            each(i, &path);
+        }
+    }
+
     /// The first folder at or after `path` in order, and whether it is `path`.
     fn seek(&self, path: &[u8]) -> (usize, bool) {
         let mut buffer = vec![];

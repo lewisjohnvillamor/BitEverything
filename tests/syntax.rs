@@ -30,6 +30,8 @@ struct Item<'a> {
     path: &'a str,
     folder: bool,
     size: u64,
+    // What a folder takes in all, if it is indexed.
+    total: Option<u64>,
     modified: i64,
 }
 
@@ -59,7 +61,29 @@ fn whole(pattern: &[char], name: &[char]) -> bool {
 }
 
 impl Meant {
-    fn finds(&self, i: &Item<'_>) -> bool {
+    // Whether only folders can be meant.
+    fn folders(&self) -> bool {
+        match self {
+            Meant::Folder => true,
+            Meant::Not(m) => m.files(),
+            Meant::All(all) => all.iter().any(Meant::folders),
+            Meant::Either(all) => all.iter().all(Meant::folders),
+            _ => false,
+        }
+    }
+    // Whether folders all are meant, so that turned around only files are.
+    fn files(&self) -> bool {
+        match self {
+            Meant::Not(m) => m.folders(),
+            Meant::All(all) => all.iter().all(Meant::files),
+            Meant::Either(all) => all.iter().any(Meant::files),
+            _ => false,
+        }
+    }
+
+    // `total` says whether a size is that of all a folder holds, as it is
+    // beside a term that leaves nothing but folders.
+    fn finds(&self, i: &Item<'_>, total: bool) -> bool {
         match self {
             Meant::Name(text) => i.name.contains(&index::fold(text)),
             Meant::Whole(p) => {
@@ -68,12 +92,22 @@ impl Meant {
             }
             Meant::Path(text) => i.path.to_lowercase().contains(text),
             Meant::Ext(all) => !i.folder && all.iter().any(|x| i.name.ends_with(&format!(".{x}"))),
-            Meant::Size(from, to, _) => !i.folder && *from <= i.size && i.size <= *to,
+            Meant::Size(from, to, _) => {
+                let size = match (i.folder, total) {
+                    (false, _) => Some(i.size),
+                    (true, true) => i.total,
+                    (true, false) => None,
+                };
+                size.is_some_and(|size| *from <= size && size <= *to)
+            }
             Meant::Folder => i.folder,
             Meant::Pattern(_, is) => is(i.name),
-            Meant::Not(m) => !m.finds(i),
-            Meant::All(all) => all.iter().all(|m| m.finds(i)),
-            Meant::Either(all) => all.iter().any(|m| m.finds(i)),
+            Meant::Not(m) => !m.finds(i, total),
+            Meant::All(all) => {
+                let total = total || all.iter().any(Meant::folders);
+                all.iter().all(|m| m.finds(i, total))
+            }
+            Meant::Either(all) => all.iter().any(|m| m.finds(i, total)),
         }
     }
 
@@ -226,8 +260,16 @@ fn place(folder: u64) -> PathBuf {
     PathBuf::from(format!("/data/{noisy}f{folder:05}"))
 }
 
-fn listing(dice: &mut Dice, folder: u64) -> Arc<Directory> {
-    let mut dir = Directory::new(Arc::from(place(folder)));
+// A folder as it is now, and one listed in it, if any.
+fn listing(dice: &mut Dice, folder: u64) -> Vec<Arc<Directory>> {
+    let mut dir = listed(dice, &place(folder));
+    let inside = place(folder).join("Report inside");
+    dir.push("Report inside", true, 0, dice.roll(500) as i64);
+    vec![Arc::new(dir), Arc::new(listed(dice, &inside))]
+}
+
+fn listed(dice: &mut Dice, place: &Path) -> Directory {
+    let mut dir = Directory::new(Arc::from(place));
     let words = [
         "invoice", "Report", "atlas", "café", "budget", "x", "notes", "wow!", "!im",
     ];
@@ -242,11 +284,13 @@ fn listing(dice: &mut Dice, folder: u64) -> Arc<Directory> {
         let (size, time) = (dice.roll(1500), dice.roll(500) as i64);
         dir.push(&name, dice.roll(9) == 0, size, time);
     }
-    Arc::new(dir)
+    dir
 }
 
 fn expected(meant: &[Meant], data: &Snapshot) -> Vec<PathBuf> {
     let mut found = vec![];
+    let totals = data.sizes.at(data).unwrap();
+    let total = meant.iter().any(Meant::folders);
     data.each(|f| {
         let folder = f.path();
         let path = folder.to_str().unwrap();
@@ -256,10 +300,11 @@ fn expected(meant: &[Meant], data: &Snapshot) -> Vec<PathBuf> {
                 path,
                 folder: e.kind() == Kind::Folder,
                 size: e.size(),
+                total: totals.folder(&folder.join(&*f.name(e))),
                 modified: e.modified(),
             };
             assert!(item.modified >= 0);
-            if meant.iter().all(|m| m.finds(&item)) {
+            if meant.iter().all(|m| m.finds(&item, total)) {
                 found.push(Path::new(path).join(&*f.name(e)));
             }
         }
@@ -276,8 +321,10 @@ fn page(r: &Results) -> (usize, Vec<PathBuf>) {
 fn made_up_queries_find_exactly_what_checking_every_entry_finds() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     let mut folders = Folders::with_ids(false);
-    for folder in 0..1000 {
-        folders.insert(listing(&mut dice, folder));
+    for folder in 0..500 {
+        for dir in listing(&mut dice, folder) {
+            folders.insert(dir);
+        }
     }
     folders.compact();
     let sorts = [
@@ -295,11 +342,13 @@ fn made_up_queries_find_exactly_what_checking_every_entry_finds() {
     for step in 0..steps {
         if step % 3 == 0 {
             for _ in 0..dice.roll(40) {
-                let folder = dice.roll(1050);
-                folders.insert(listing(&mut dice, folder));
+                let folder = dice.roll(525);
+                for dir in listing(&mut dice, folder) {
+                    folders.insert(dir);
+                }
             }
             if step % 9 == 0 {
-                folders.remove(&place(dice.roll(1000)), |_, _| {});
+                folders.remove(&place(dice.roll(500)), |_, _| {});
             }
         }
         let data = Arc::new(Snapshot::of_view(folders.view()));
@@ -358,6 +407,7 @@ fn only_queries_that_must_find_less_narrow() {
         ("<a c>|<b c>", "a|b c"),
         ("size:2mb..3mb", "size:1mb..5mb"),
         ("size:>2mb", "size:>=2mb"),
+        ("folder: size:>2mb", "folder: size:>1mb"),
         ("inv* x", "inv*"),
         ("file:a", "file:"),
         ("!<a|b>", "!a"),
@@ -380,6 +430,9 @@ fn only_queries_that_must_find_less_narrow() {
         ("size:", ""),
         ("a", "size:"),
         ("size:x a", "a"),
+        // From a file's own size to all a folder holds.
+        ("size:>1kb folder:", "size:>1kb"),
+        ("folder: size:>1kb", "folder: size:>2kb"),
         ("date:2026|a", "date:2026"),
     ] {
         assert!(!q(now).narrows(&q(was)), "{now} after {was}");

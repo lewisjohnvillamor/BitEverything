@@ -218,11 +218,16 @@ impl App {
             });
         }
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
+        ui.label("With folder:, a size is that of all a folder holds.");
         ui.separator();
         ui.label(RichText::new("Keyboard shortcuts").font(bold(16.)));
         for (key, desc) in [
             (format!("{MOD} B"), "Toggle sidebar labels"),
             (format!("{MOD} J"), "Toggle quick search"),
+            (
+                format!("{MOD} U"),
+                "Disk usage, of a selected folder or of all",
+            ),
             (format!("{MOD} D"), "Save or remove a query"),
             ("Space or F3".into(), "Preview after selecting a row"),
             (format!("{MOD} K"), "Focus search"),
@@ -371,7 +376,7 @@ impl App {
                     setting(
                         ui,
                         "Use less memory",
-                        "Keeps a large index in a file the system can page out when other apps need memory. Searches may then read from disk.",
+                        "Keeps a large index in a file the system can page out when other apps need memory. Searches may then read from disk, and folder sizes are added up when first needed.",
                         toggle_width(),
                         |ui| {
                             toggle(ui, &mut self.options.low_memory, "Use less memory");

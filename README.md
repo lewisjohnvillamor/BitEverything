@@ -40,6 +40,7 @@ You can always [build from source](#build-from-source).
 - Leave names out of the index with patterns such as `node_modules` or `*.tmp`, and developer clutter with one switch.
 - Name patterns with `regex:`, using BitEverything's own regular-expression engine.
 - Text inside files with `content:`: UTF-8 and UTF-16 text, accented letters in any case, regular files under 64 MiB. Files are read only when a search asks for it.
+- Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. Nothing is ever deleted for good. [What each action does](docs/desktop.md#acting-on-results).
 - Export every match as CSV or a list of paths.
@@ -94,6 +95,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | `ext:pdf,docx invoice` | An invoice in either file type |
 | `*.png size:>1mb` | PNG files larger than 1 MiB |
 | `size:1mb..5mb` or `size:<=300kb` | A range of sizes, both ends included, or a limit |
+| `folder: size:>1gb` | Folders that hold more than 1 GiB in all |
 | `date:today` or `date:7d` | Modified today, or in the last seven days |
 | `date:lastweek` or `date:thisyear` | Also `yesterday`, `thisweek` and `thismonth`. Weeks start on Monday |
 | `date:2026-01` | In that month. A year and a day work too, and `date:2025-06..2026-01` or `date:>=2026-01-15` |
@@ -124,6 +126,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Delete (Mac: Cmd + Delete) | Move to the trash or recycle bin, after asking |
 | Alt + Enter | Properties (Windows and Linux) |
 | Ctrl/Cmd + E | Export all results |
+| Ctrl/Cmd + U | Disk usage, of the selected folder or of everything |
 | Ctrl/Cmd + D | Save or remove the current search |
 | Ctrl/Cmd + R | Rebuild the index |
 | Esc | Clear the query, then the filters |

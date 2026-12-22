@@ -443,6 +443,9 @@ impl App {
             }
             entry(ui, "Preview", "Space", Action::Preview);
             entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
+            if folder {
+                entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
+            }
         } else {
             entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
         }
@@ -553,6 +556,12 @@ impl App {
                     fresh: true,
                 });
                 self.show_row(ctx);
+            }
+            Action::Usage => {
+                if self.quick {
+                    self.switch_mode(ctx, false);
+                }
+                self.show_usage(ctx, Some(paths[0].clone()));
             }
             Action::Trash => {
                 self.confirm = true;

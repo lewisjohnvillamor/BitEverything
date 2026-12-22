@@ -2,10 +2,12 @@ use crate::{
     content::{Needle, Reader},
     folders::{Block, Folder, Needs, Paths, order},
     index::{Entry, Kind, Snapshot},
+    sizes::{Listed, Totals},
     syntax::{self, Field, Term, Under, parse},
 };
 use memchr::memmem::Finder;
 use std::{
+    cell::RefCell,
     cmp::Ordering,
     collections::HashMap,
     path::{Path, PathBuf},
@@ -213,14 +215,18 @@ fn fit<'a>(
 }
 
 // Whether an entry is what one field asks for. Of a file's text and of a
-// folder's path the entry alone does not tell.
+// folder's path the entry alone does not tell. `takes` tells what a folder
+// takes in all, if that is known.
 #[inline(always)]
-fn agrees(field: &Field, block: &Block, e: &Entry) -> bool {
+fn agrees(field: &Field, block: &Block, e: &Entry, takes: impl Fn() -> Option<u64>) -> bool {
     let start = e.start as usize;
     let name = || &block.names.as_bytes()[start..start + e.len()];
     match field {
         Field::Name(f) => f.find(name()).is_some(),
-        Field::Size(from, to) => e.kind() != Kind::Folder && (*from..=*to).contains(&e.size()),
+        Field::Size(from, to, total) => match e.kind() {
+            Kind::Folder => *total && takes().is_some_and(|bytes| (*from..=*to).contains(&bytes)),
+            _ => (*from..=*to).contains(&e.size()),
+        },
         Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
         Field::Extension(list) => e.kind() != Kind::Folder && extended(name(), list),
         Field::Glob(g) => g.is_match(name()),
@@ -243,6 +249,7 @@ fn all_agree(
     block: &Block,
     e: &Entry,
     under: Under,
+    takes: &dyn Fn() -> Option<u64>,
     reads: &mut dyn FnMut(&Needle) -> Option<bool>,
 ) -> bool {
     terms.iter().all(|t| {
@@ -254,8 +261,8 @@ fn all_agree(
             Field::Path(_, bit) => under >> bit & 1 != 0,
             Field::Any(ways) => ways
                 .iter()
-                .any(|way| all_agree(way, block, e, under, reads)),
-            field => agrees(field, block, e),
+                .any(|way| all_agree(way, block, e, under, takes, reads)),
+            field => agrees(field, block, e, takes),
         };
         found != t.negate
     })
@@ -336,9 +343,22 @@ struct Order<'a> {
     snapshot: &'a Snapshot,
     sort: Sort,
     descending: bool,
+    // What folders take, where the query needs it and it is known.
+    totals: Option<Arc<Totals>>,
 }
 
 impl Order<'_> {
+    // Folder totals over one block, where they decide the order.
+    fn listed<'b>(&'b self, block: &'b Block) -> Option<Listed<'b>> {
+        let totals = self.totals.as_ref().filter(|_| self.sort == Sort::Size)?;
+        Some(Listed::new(totals, block))
+    }
+
+    // Where a folder that takes `bytes` in all goes, among files by size.
+    fn weighed(&self, bytes: u64) -> u64 {
+        self.turned(1 << 63 | bytes)
+    }
+
     fn place(&self, block: &Block, e: &Entry, rank: u8) -> u64 {
         let place = match self.sort {
             Sort::Best => best(rank, e),
@@ -524,10 +544,20 @@ struct Fitted<'a> {
     folder: (usize, usize, u8),
     // For each folder, where alternatives ask of its path.
     under: &'a [Under],
+    // What the folder at an entry takes, where a term asks.
+    takes: &'a dyn Fn(usize) -> Option<u64>,
+    // What its folders take, when that is the order.
+    listed: Option<Listed<'a>>,
 }
 
 impl<'a> Fitted<'a> {
-    fn new(fits: &'a Fits<'a>, block: &'a Block, shelf: u32, under: &'a [Under]) -> Self {
+    fn new(
+        fits: &'a Fits<'a>,
+        block: &'a Block,
+        shelf: u32,
+        under: &'a [Under],
+        takes: &'a dyn Fn(usize) -> Option<u64>,
+    ) -> Self {
         let from = fits.opened.partition_point(|o| o.0 < shelf);
         let here = fits.opened[from..].partition_point(|o| o.0 == shelf);
         Self {
@@ -537,6 +567,8 @@ impl<'a> Fitted<'a> {
             opened: &fits.opened[from..from + here],
             folder: (0, 0, 0),
             under,
+            takes,
+            listed: fits.order.listed(block),
         }
     }
 
@@ -555,7 +587,10 @@ impl<'a> Fitted<'a> {
         for ways in &fits.ways {
             let way = ways
                 .iter()
-                .filter(|w| all_agree(w.terms, self.block, e, under, &mut |_| None))
+                .filter(|w| {
+                    let takes = || (self.takes)(ei);
+                    all_agree(w.terms, self.block, e, under, &takes, &mut |_| None)
+                })
                 .min_by_key(|w| fit(names, e, w.finders.iter().map(|f| (f, None))));
             found.extend(way.iter().flat_map(|w| &w.finders));
         }
@@ -566,14 +601,19 @@ impl<'a> Fitted<'a> {
         )
     }
 
-    fn hit(&self, ei: usize, rank: u8) -> Hit {
+    fn hit(&mut self, ei: usize, rank: u8) -> Hit {
+        let (order, e) = (self.fits.order, &self.block.entries[ei]);
+        let weighed = match &mut self.listed {
+            Some(listed) if e.kind() == Kind::Folder => listed.of(ei),
+            _ => None,
+        };
         Hit {
             dir: self.shelf,
             entry: ei as u32,
-            place: self
-                .fits
-                .order
-                .place(self.block, &self.block.entries[ei], rank),
+            place: match weighed {
+                Some(bytes) => order.weighed(bytes),
+                None => order.place(self.block, e, rank),
+            },
         }
     }
 
@@ -756,6 +796,8 @@ pub struct Results {
     /// Why nothing was searched for, when a filter could not be understood,
     /// in words for the person who typed it.
     pub problem: Option<String>,
+    // What folders took when their totals decided anything here.
+    totals: Option<Arc<Totals>>,
     // The next best hits after the page, up to SPARE of them, so that a
     // page still fills when a change takes some of its hits away.
     spare: Vec<Hit>,
@@ -777,8 +819,13 @@ impl Results {
             spare: self.spare.clone(),
             folders: self.folders.clone(),
             problem: self.problem.clone(),
+            totals: self.totals.clone(),
             ..Results::default()
         }
+    }
+    /// What the folder at a row takes in all, once that has been added up.
+    pub fn total_of(&self, index: usize) -> Option<u64> {
+        self.snapshot.sizes.latest()?.folder(&self.path(index))
     }
     pub fn row(&self, index: usize) -> (Folder<'_>, &Entry) {
         self.snapshot.resolve(self.hits[index])
@@ -841,7 +888,7 @@ impl Query {
         {
             return false;
         }
-        let (Ok(was), Ok(now)) = (parse(&earlier.text), parse(&self.text)) else {
+        let (Ok(was), Ok(now)) = (earlier.terms(), self.terms()) else {
             return false;
         };
         !was.is_empty() && was.iter().all(|w| syntax::implies(&now, w))
@@ -850,12 +897,23 @@ impl Query {
     /// What is wrong with the query, when some filter in it cannot be
     /// understood. Such a query finds nothing.
     pub fn problem(&self) -> Option<String> {
-        parse(&self.text).err()
+        self.terms().err()
+    }
+
+    fn terms(&self) -> Result<Vec<Term>, String> {
+        parse(&self.text, self.kind == Some(Kind::Folder))
     }
 
     // Whether some term, among alternatives too, is one of these.
     fn asks(&self, is: impl Fn(&Field) -> bool) -> bool {
-        parse(&self.text).is_ok_and(|terms| syntax::any(&terms, &is))
+        self.terms().is_ok_and(|terms| syntax::any(&terms, &is))
+    }
+
+    // Whether what folders take in all decides which are found, or in what
+    // order. A size asks for files unless only folders are wanted.
+    fn weighs(&self) -> bool {
+        let folders = matches!(self.kind, None | Some(Kind::Folder));
+        folders && (self.sort == Sort::Size || self.asks(|f| matches!(f, Field::Size(.., true))))
     }
 
     // Whether the same names answer it until a block changes. Files are
@@ -874,7 +932,8 @@ impl Query {
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
         let start = Instant::now();
-        let terms: Vec<Finder> = parse(&self.text)
+        let terms: Vec<Finder> = self
+            .terms()
             .ok()?
             .into_iter()
             .map(|t| match t.field {
@@ -905,6 +964,7 @@ impl Query {
                 let block = &*snapshot.shelves[si].block;
                 let names = block.names.as_bytes();
                 let mut walk = block.paths();
+                let mut listed = order.listed(block);
                 let mut at = 0;
                 for fi in snapshot.live(si, self.scope.as_deref()) {
                     // The terms the folder's own path has, a bit each.
@@ -953,10 +1013,17 @@ impl Query {
                             rank += NOISY;
                         }
                         total += 1;
+                        let weighed = match &mut listed {
+                            Some(listed) if e.kind() == Kind::Folder => listed.of(ei),
+                            _ => None,
+                        };
                         hits.push(Hit {
                             dir: si as u32,
                             entry: ei as u32,
-                            place: order.place(block, e, rank),
+                            place: match weighed {
+                                Some(bytes) => order.weighed(bytes),
+                                None => order.place(block, e, rank),
+                            },
                         });
                     }
                 }
@@ -1070,6 +1137,14 @@ impl Query {
             return self.refine_live(earlier, cancel, show);
         }
         let start = Instant::now();
+        // A folder's total changes with what lies beneath it, wherever that
+        // is, so no block can be passed over.
+        if self.weighs()
+            && snapshot.sizes.at(&snapshot).as_ref().map(Arc::as_ptr)
+                != earlier.totals.as_ref().map(Arc::as_ptr)
+        {
+            return self.search_within(snapshot, None, cancel, show);
+        }
         let old = &*earlier.snapshot;
         let places: HashMap<*const Block, usize> = old
             .shelves
@@ -1161,6 +1236,7 @@ impl Query {
             partial: false,
             loose: false,
             problem: None,
+            totals: order.totals.clone(),
             snapshot,
             total,
             hits,
@@ -1175,6 +1251,7 @@ impl Query {
             snapshot,
             sort: self.sort,
             descending: self.descending,
+            totals: self.weighs().then(|| snapshot.sizes.at(snapshot)).flatten(),
         }
     }
 
@@ -1195,7 +1272,7 @@ impl Query {
         show: Show<'_>,
     ) -> Option<Results> {
         let start = Instant::now();
-        let terms = match parse(&self.text) {
+        let terms = match self.terms() {
             Ok(terms) => terms,
             Err(problem) => {
                 return Some(Results {
@@ -1229,7 +1306,7 @@ impl Query {
                     these = [term.negate; Kind::ALL.len()];
                     these[Kind::Folder as usize] = !term.negate;
                 }
-                Field::Size(from, to) if !term.negate => {
+                Field::Size(from, to, false) if !term.negate => {
                     sizes = *sizes.start().max(from)..=*sizes.end().min(to);
                     these = [true; Kind::ALL.len()];
                     these[Kind::Folder as usize] = false;
@@ -1394,6 +1471,7 @@ impl Query {
             .iter()
             .map(|f| Needs::of(std::iter::once(f.needle())))
             .collect();
+        let weighs = syntax::any(&terms, &|f| matches!(f, Field::Size(.., true)));
         // Every entry of an allowed folder matches.
         let ranged = sizes != (0..=u64::MAX) || dates != (i64::MIN..=i64::MAX);
         let every =
@@ -1484,6 +1562,10 @@ impl Query {
                         .get(i)
                         .map_or(names.len(), |e| e.start as usize)
                 };
+                // What the folder at an entry takes, where a term asks.
+                let weighed = order.totals.as_deref().filter(|_| weighs);
+                let weighed = weighed.map(|totals| RefCell::new(Listed::new(totals, block)));
+                let takes = |ei: usize| weighed.as_ref()?.borrow_mut().of(ei);
                 // Whether an entry agrees with the terms still to be tested.
                 let test = |ei: usize, e: &Entry| -> bool {
                     kinds[e.kind() as usize]
@@ -1497,15 +1579,16 @@ impl Query {
                                         [] => 0,
                                         has => has[block.holder(ei)],
                                     };
-                                    ways.iter()
-                                        .any(|w| all_agree(w, block, e, under, &mut |_| None))
+                                    ways.iter().any(|w| {
+                                        all_agree(w, block, e, under, &|| takes(ei), &mut |_| None)
+                                    })
                                 }
-                                field => agrees(field, block, e),
+                                field => agrees(field, block, e, || takes(ei)),
                             };
                             found != term.negate
                         })
                 };
-                let mut fitted = Fitted::new(&fits, block, si as u32, &has);
+                let mut fitted = Fitted::new(&fits, block, si as u32, &has, &takes);
                 let mut looked = 0;
                 for span in &spans {
                     if let Some(f) = &required {
@@ -1611,11 +1694,10 @@ impl Query {
                         }
                     } else {
                         for ei in span.clone() {
-                            let e = &block.entries[ei];
                             if ei % 4096 == 0 && cancel() {
                                 return None;
                             }
-                            if test(ei, e) {
+                            if test(ei, &block.entries[ei]) {
                                 total += 1;
                                 if most > 0 {
                                     fitted.offer(&mut page, ei, None);
@@ -1696,6 +1778,7 @@ impl Query {
             partial: false,
             loose: false,
             problem: None,
+            totals: order.totals.clone(),
             snapshot,
             total,
             hits,
@@ -1811,13 +1894,15 @@ impl Reading<'_> {
                 let fits = self.terms.iter().all(|t| match &t.field {
                     Field::Content(needle) => holds(needle) != t.negate,
                     Field::Any(ways) => {
-                        let path = match self.texts {
+                        let above = match self.texts {
                             [] => vec![],
                             _ => d.path().into_os_string().into_encoded_bytes(),
                         };
-                        let under = under(self.texts, &path);
-                        ways.iter()
-                            .any(|way| all_agree(way, d.block, e, under, &mut |n| Some(holds(n))))
+                        let under = under(self.texts, &above);
+                        let takes = || self.order.totals.as_ref()?.folder(path.as_ref()?);
+                        ways.iter().any(|way| {
+                            all_agree(way, d.block, e, under, &takes, &mut |n| Some(holds(n)))
+                        })
                     }
                     _ => true,
                 });

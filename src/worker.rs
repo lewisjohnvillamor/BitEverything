@@ -141,12 +141,74 @@ impl Tray {
     }
 }
 
+/// Keeps what folders take in all right as the index changes, on a thread
+/// of its own, so that neither a search nor the window waits for it.
+#[derive(Default)]
+struct Sums {
+    // The newest snapshot not looked at yet.
+    next: Mutex<Option<Arc<Snapshot>>>,
+    ready: Condvar,
+}
+
+impl Sums {
+    fn put(&self, snapshot: Arc<Snapshot>) {
+        *self.next.lock().unwrap() = Some(snapshot);
+        self.ready.notify_all();
+    }
+
+    /// Wake whoever waits, to see that `stop` was set.
+    fn stop(&self) {
+        *self.next.lock().unwrap() = None;
+        self.ready.notify_all();
+    }
+
+    /// Until `stop` is set. With `asked_only` nothing is added up before
+    /// something has asked for it: all of a mapped index would be read.
+    fn keep(&self, asked_only: bool, stop: &AtomicBool, changed: impl Fn()) {
+        let stopped = || stop.load(Ordering::Acquire);
+        loop {
+            let next = self.next.lock().unwrap();
+            let mut next = self
+                .ready
+                .wait_while(next, |n| n.is_none() && !stopped())
+                .unwrap();
+            if stopped() {
+                return;
+            }
+            let Some(snapshot) = next.take() else {
+                continue;
+            };
+            drop(next);
+            let before = snapshot.sizes.latest();
+            if asked_only && before.is_none() {
+                continue;
+            }
+            let began = Instant::now();
+            let now = snapshot.sizes.at(&snapshot);
+            let took = began.elapsed();
+            drop(snapshot);
+            if now.as_ref().map(Arc::as_ptr) != before.as_ref().map(Arc::as_ptr) {
+                index::trace(|| {
+                    let folders = now.as_ref().map_or(0, |n| n.len());
+                    format!("sizes: {folders} folders brought up to date in {took:.1?}")
+                });
+                changed();
+            }
+            // As with searches, not more than a tenth of the time.
+            let rest = (took * 10).clamp(PACE, REST);
+            let next = self.next.lock().unwrap();
+            drop(self.ready.wait_timeout_while(next, rest, |_| !stopped()));
+        }
+    }
+}
+
 pub struct Worker {
     tx: Sender<Request>,
     latest: Arc<Tray>,
     revision: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    sums: Arc<Sums>,
     indexer: Option<thread::JoinHandle<()>>,
 }
 
@@ -171,6 +233,8 @@ impl Worker {
         let revision = Arc::new(AtomicU64::new(0));
         let updates = tx.clone();
         let done = stop.clone();
+        let sums = Arc::new(Sums::default());
+        let added = sums.clone();
         let indexer = thread::spawn(move || {
             // One indexer at a time. The one before has to be gone, with its
             // watches and its last write, before the file is touched.
@@ -228,6 +292,7 @@ impl Worker {
             }
             index::run(settings, cache, done, move |s| {
                 *shared.lock().unwrap() = Some(s.clone());
+                added.put(s.clone());
                 let _ = updates.send(Request::Index(s));
             })
         });
@@ -235,6 +300,17 @@ impl Worker {
         let quit = stop.clone();
         let seen = Arc::new(AtomicBool::new(true));
         let watched = seen.clone();
+        {
+            let (sums, quit, seen) = (sums.clone(), stop.clone(), seen.clone());
+            let window = window.clone();
+            thread::spawn(move || {
+                sums.keep(low_memory, &quit, || {
+                    if seen.load(Ordering::Relaxed) {
+                        repaint(&window);
+                    }
+                });
+            });
+        }
         thread::spawn(move || {
             let mut data: Option<Arc<Snapshot>> = None;
             let mut id = 0;
@@ -367,6 +443,7 @@ impl Worker {
             revision,
             stop,
             seen,
+            sums,
             indexer: Some(indexer),
         }
     }
@@ -374,6 +451,7 @@ impl Worker {
     /// Ask the indexer to stop. Returns it for whoever has to wait for that.
     pub fn stop(&mut self) -> Option<thread::JoinHandle<()>> {
         self.stop.store(true, Ordering::Release);
+        self.sums.stop();
         self.indexer.take()
     }
     /// Stop, and wait for the index to be written a last time.
@@ -416,6 +494,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.sums.stop();
     }
 }
 
