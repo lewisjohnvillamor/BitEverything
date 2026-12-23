@@ -181,8 +181,8 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | Field | Enter |
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
-| Notes for certification | `certification-notes.txt` (1,828 characters). |
-| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (1,327 characters). |
+| Notes for certification | `certification-notes.txt` (1,828 characters), on the Additional Testing Information page. |
+| Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (489 characters; the box holds 500). |
 | Submission notification audience | Optional. |
 
 Then, on the app overview page, **Submit for certification**.
