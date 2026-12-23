@@ -951,7 +951,7 @@ const PATIENCE: Duration = Duration::from_secs(3);
 // How often an idle index looks whether its locations are where they were.
 const LOOK: Duration = Duration::from_secs(5);
 // How often folders without a watch are compared with the disk.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const PATROL: Duration = Duration::from_secs(60);
 
 // Folders waiting to be read. They are taken in the order they lie on the
@@ -1093,10 +1093,10 @@ impl Tree {
         self.surveyed.retain(|p, _| !p.starts_with(path));
         // Linux keeps watching a folder moved out of the tree under its old
         // name. Elsewhere a watch covers a location and is let go with it.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let watcher = self.watcher.as_ref();
         self.dirs.remove(path, |_gone, _| {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Some(w) = watcher {
                 w.unwatch(_gone);
             }
@@ -1124,7 +1124,7 @@ impl Tree {
             }
             _ => {
                 // On Linux, removing the folder lets its watch go.
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 if watch.is_some()
                     && let Some(w) = &self.watcher
                 {
@@ -1198,7 +1198,7 @@ impl Tree {
 // Whether a watch was asked for and refused, so that changes there could
 // go unseen. On Linux a folder without a watch is checked on a timer.
 fn missed(watch: Option<bool>) -> bool {
-    watch == Some(false) && !cfg!(target_os = "linux")
+    watch == Some(false) && !cfg!(any(target_os = "linux", target_os = "android"))
 }
 
 // What reading one folder came to, before the index takes it in.
@@ -1228,7 +1228,7 @@ fn load(
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
-    let wanted = if cfg!(target_os = "linux") {
+    let wanted = if cfg!(any(target_os = "linux", target_os = "android")) {
         old.is_none() || sweep
     } else {
         // Elsewhere one watch covers a location. A saved one is watched
@@ -1248,12 +1248,14 @@ fn load(
     };
     // A folder put in place of a watched one, at a path no watched parent
     // reports on (a root), is another folder that needs its own watch.
-    let watch =
-        if cfg!(target_os = "linux") && watch.is_none() && old.is_some_and(|o| o.id != stamp.id) {
-            Some(tree.watcher.as_ref().is_none_or(ask))
-        } else {
-            watch
-        };
+    let watch = if cfg!(any(target_os = "linux", target_os = "android"))
+        && watch.is_none()
+        && old.is_some_and(|o| o.id != stamp.id)
+    {
+        Some(tree.watcher.as_ref().is_none_or(ask))
+    } else {
+        watch
+    };
     let dated = {
         let mut known = tree.dated.lock().unwrap();
         *known
@@ -1405,11 +1407,11 @@ struct Shard<'a> {
     // Folders without a watch as the latest timed pass found them, each
     // with the time and id held for it, how far the pass has come, and
     // when it began.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     patrol: Vec<(PathBuf, i64, u64)>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     patrolled: usize,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     patrol_began: Instant,
     // The count of folders without a watch, and of names passed over, as
     // last published.
@@ -1606,7 +1608,7 @@ impl Shard<'_> {
             .tree
             .watcher
             .as_ref()
-            .filter(|_| !cfg!(target_os = "linux"))
+            .filter(|_| !cfg!(any(target_os = "linux", target_os = "android")))
         else {
             return;
         };
@@ -1623,7 +1625,7 @@ impl Shard<'_> {
     // Folders held but not watched, which only a timed pass keeps current.
     // A change journal leaves none of them.
     fn unwatched(&self) -> usize {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.journal.is_none() {
             let watched = self.tree.watcher.as_ref().map_or(0, Watcher::count);
             return self.tree.dirs.len().saturating_sub(watched);
@@ -1636,7 +1638,7 @@ impl Shard<'_> {
     // A folder whose time or id differs from what is held is read again,
     // and each is offered a watch in case one has come free. Returns
     // whether anything the index holds has changed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn patrol(&mut self, every: Duration) -> bool {
         if self.patrolled >= self.patrol.len() {
             if self.patrol_began.elapsed() < every {
@@ -1881,7 +1883,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         tree: Tree {
             dirs: Folders::with_ids(journal.is_some()),
             // On Linux folders without a watch are checked on a timer.
-            watch_failed: journal.is_none() && watcher.is_none() && !cfg!(target_os = "linux"),
+            watch_failed: journal.is_none()
+                && watcher.is_none()
+                && !cfg!(any(target_os = "linux", target_os = "android")),
             watcher,
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -1915,18 +1919,18 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         threads,
         dormant: Folders::default(),
         kept: vec![],
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         patrol: vec![],
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         patrolled: 0,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         patrol_began: Instant::now(),
         unwatched: 0,
         skipped: 0,
     };
     // How often folders without a watch are checked. `BIT_SWEEP` sets it in
     // seconds, for testing.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let every = std::env::var("BIT_SWEEP")
         .ok()
         .and_then(|v| v.trim().parse().ok())
@@ -2370,7 +2374,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             looked = Instant::now();
             changed |= s.look();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if !working && s.swept >= s.order.len() && s.journal.is_none() {
             changed |= s.patrol(every);
         }

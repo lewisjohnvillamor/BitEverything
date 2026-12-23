@@ -1,0 +1,92 @@
+plugins { id 'com.android.application' }
+
+def name = 'io.github.lewisjohnvillamor.biteverything'
+// The oldest Android the app runs on: 8.0.
+def oldest = 26
+// Which processors to build for. `-Pabis=x86_64` builds for one alone.
+def abis = [
+    'arm64-v8a'  : ['aarch64-linux-android', 'aarch64-linux-android'],
+    'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi'],
+    'x86_64'     : ['x86_64-linux-android', 'x86_64-linux-android'],
+].subMap((findProperty('abis') ?: 'arm64-v8a,armeabi-v7a,x86_64').split(',') as List)
+
+// Google Play takes a bundle for all processors and splits it itself.
+def bundle = gradle.startParameter.taskNames.any { it.toLowerCase().contains('bundle') }
+
+android {
+    namespace = name
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+    defaultConfig {
+        applicationId = name
+        minSdk = oldest
+        targetSdk = 36
+        versionCode = 6
+        versionName = '0.5.1'
+        // The text library comes for x86 as well, where there is no engine and
+        // the app would not start.
+        if (bundle) ndk.abiFilters.addAll(abis.keySet())
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    // One download per processor, each with only its own engine inside. A
+    // bundle, as Google Play wants it, is split by the store instead.
+    splits.abi {
+        enable = !bundle
+        reset()
+        include(*(abis.keySet() as List))
+        universalApk = false
+    }
+    lint { abortOnError = true }
+}
+
+dependencies {
+    // Text in pictures, with its model inside, so that nothing is downloaded.
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+}
+
+// The engine, built by cargo for each processor and packed as a library.
+def ndk = androidComponents.sdkComponents.ndkDirectory
+abis.each { abi, target ->
+    def (rust, clang) = target
+    def task = tasks.register("cargo-$abi", Exec) {
+        def host = System.getProperty('os.name').toLowerCase()
+        def tools = host.contains('windows') ? 'windows-x86_64' : host.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+        def out = layout.buildDirectory.dir("rust")
+        def libs = layout.buildDirectory.dir("jniLibs/$abi")
+        workingDir = rootProject.file('core')
+        // Cargo knows best what has changed.
+        outputs.upToDateWhen { false }
+        commandLine 'cargo', 'build', '--locked', '--release', '--lib', '--target', rust
+        doFirst {
+            def linker = "${ndk.get().asFile}/toolchains/llvm/prebuilt/$tools/bin/${clang}${oldest}-clang"
+            if (host.contains('windows')) linker += '.cmd'
+            environment "CARGO_TARGET_${rust.toUpperCase().replace('-', '_')}_LINKER", linker
+            environment 'CARGO_TARGET_DIR', out.get().asFile.path
+        }
+        doLast {
+            def dir = libs.get().asFile
+            dir.mkdirs()
+            new File(dir, 'libbite.so').bytes = new File(out.get().asFile, "$rust/release/libbite.so").bytes
+        }
+    }
+    tasks.named('preBuild') { dependsOn task }
+}
+android.sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('jniLibs')
+
+// The privacy policy, the same one that the website shows.
+def policy = tasks.register('policy', Copy) {
+    from rootProject.file('../docs/privacy-android.md')
+    into layout.buildDirectory.dir('policy')
+}
+tasks.named('preBuild') { dependsOn policy }
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('policy')

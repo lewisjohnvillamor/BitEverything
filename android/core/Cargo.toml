@@ -1,0 +1,36 @@
+[package]
+name = "bite-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT"
+description = "BitEverything's search engine for the Android app"
+publish = false
+
+# Built on its own, so the desktop's lock file never carries Android crates.
+[workspace]
+
+[lib]
+name = "bite"
+crate-type = ["cdylib", "rlib"]
+# The tests are in tests/. The files shared with the desktop have their own.
+test = false
+
+[dependencies]
+biteverything = { path = "../..", default-features = false }
+memchr = "2.7"
+serde_json = "1"
+pdf-extract = "0.12.1"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+time = { version = "0.3", features = ["local-offset"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
+# No abort on a panic: the PDF library panics over damaged files, which
+# documents.rs catches.

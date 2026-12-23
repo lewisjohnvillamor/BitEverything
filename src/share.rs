@@ -36,7 +36,7 @@ pub fn places(file: &str, config: bool) -> Vec<PathBuf> {
     let mut all = vec![base.join(file)];
     // The Flathub copy keeps its folders in its own corner of home, where
     // programs outside its sandbox, such as bite and Pro, can find them.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if flatpak().is_none()
         && let Some(home) = directories::BaseDirs::new()
     {
@@ -92,7 +92,7 @@ pub const FLATPAK_ID: &str = "io.github.lewisjohnvillamor.BitEverything";
 /// The app id when this program runs inside a Flatpak sandbox. Flatpak
 /// sets `FLATPAK_ID` and writes `/.flatpak-info` in every sandbox.
 pub fn flatpak() -> Option<String> {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
         return None;
     }
     static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -132,7 +132,7 @@ fn sandbox_id(variable: Option<String>, info: impl FnOnce() -> Option<String>) -
 
 /// Where the Flathub copy keeps `file`: Flatpak points each app's cache and
 /// settings folders at `~/.var/app/<id>`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 fn sandbox_copy(home: &Path, config: bool, file: &str) -> PathBuf {
     home.join(".var/app")
         .join(FLATPAK_ID)
@@ -624,7 +624,7 @@ pub fn ask(request: &Request) -> Option<Reply> {
 // gone could be taken by anyone on this computer, who would then be sent
 // the question; so a dead program's endpoint is not even tried.
 fn alive(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     return Path::new("/proc").join(pid.to_string()).exists();
     #[cfg(target_os = "macos")]
     {

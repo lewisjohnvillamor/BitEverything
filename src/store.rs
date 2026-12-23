@@ -1125,6 +1125,27 @@ pub fn load(path: &Path, hidden: bool) -> Option<Saved> {
     Some(saved)
 }
 
+#[cfg(not(target_os = "android"))]
+fn hold(file: &fs::File) -> io::Result<()> {
+    Ok(file.try_lock()?)
+}
+
+// The standard library has no file locks for Android, though its kernel does.
+#[cfg(target_os = "android")]
+fn hold(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const EXCLUSIVE: std::ffi::c_int = 2;
+    const NO_WAIT: std::ffi::c_int = 4;
+    // The descriptor is open for as long as the call takes.
+    match unsafe { flock(file.as_raw_fd(), EXCLUSIVE | NO_WAIT) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// The right to write the index at `path`, held until the file returned is
 /// dropped. Two writers would each cut off the other's changes, so a
 /// second program, or a second copy of the app, only reads. The error is
@@ -1138,7 +1159,7 @@ pub fn claim(path: &Path) -> io::Result<fs::File> {
         .create(true)
         .truncate(false)
         .open(path.with_extension("lock"))?;
-    lock.try_lock()?;
+    hold(&lock)?;
     // Only the writer may clear what an interrupted save left: another
     // program's file in progress is not litter.
     clear(path, false);

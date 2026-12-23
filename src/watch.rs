@@ -16,7 +16,7 @@ pub fn rank(depth: usize, time: i64) -> Rank {
 
 /// The share of the system's watches this app keeps to itself: half, so
 /// that other programs always have the other half.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 pub fn share(limit: usize) -> usize {
     limit / 2
 }
@@ -27,7 +27,7 @@ pub enum Change {
     At(PathBuf, bool),
     /// Something was mounted at this path or unmounted from it. Told before
     /// what the unmounting does to the folders that were there.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     Mount(PathBuf),
     /// Reports were dropped, so anything may have changed.
     Lost,
@@ -39,10 +39,10 @@ pub enum Change {
 pub static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // The most reports taken in one go, so a storm cannot hold up everything else.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const MOST: usize = 4096;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod system {
     use super::{Change, MOST, Rank};
     use std::{
@@ -436,7 +436,7 @@ mod system {
 
 // What a watcher outside Linux has heard and nobody has taken yet. Each path
 // is kept once, however often it changes, so one busy file cannot fill it.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, not(any(target_os = "linux", target_os = "android"))))]
 mod told {
     use super::Change;
     use std::{
@@ -784,7 +784,7 @@ mod system {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 mod system {
     use super::{Change, Rank, told::Told};
     use notify::{
@@ -930,7 +930,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod shared {
     use super::{Watcher, rank, system::TEST_SHARE};
     use std::{fs, path::Path, sync::Arc, sync::atomic::Ordering};
