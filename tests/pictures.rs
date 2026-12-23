@@ -145,11 +145,14 @@ fn stand_in(mode: &str) -> ! {
                 }
             }
             "leak" => {
+                // Far over the limit, and no more than a computer has to give:
+                // to run out of that would look the same.
                 let mut held = vec![];
-                loop {
+                while held.len() < 64 {
                     held.push(vec![1_u8; 8 << 20]);
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                std::thread::sleep(Duration::from_secs(60));
             }
             // Fits once, and what it leaves behind keeps it from fitting again.
             "large" => {
@@ -240,6 +243,9 @@ fn a_bad_helper_costs_one_picture() {
         // Once is excused, as it ends in order when it has had no work.
         ("leave", Refused::Crashed),
     ] {
+        // Only what hangs is to be ended by the time. A slow computer takes
+        // seconds to fill the memory that ends another.
+        helper.longest = Duration::from_secs(if what == "hang" { 2 } else { 10 });
         let begun = Instant::now();
         assert_eq!(helper.read(told(what), NEVER), Err(why), "{what}");
         assert!(begun.elapsed() < Duration::from_secs(20), "{what}");
