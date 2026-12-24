@@ -175,9 +175,11 @@ bite --json budget              # one JSON object, for scripts
 bite '<invoice|receipt> !draft' # quote | < > ( ) * ? and ! for the shell
 ```
 
+A value can also follow `=`, as in `--limit=5`. An unknown option that starts with `--` is refused; put `--` before words that begin so. The dates of `-l` are local ones. While the app runs, it hands over at most 10,000 results, and `bite` says on stderr when there are more. With the app closed there is no such limit.
+
 When nothing matched, `bite` lists close matches as the app does, in the same format, and says so on stderr. In JSON they come with `"close": true`, and `-n 0` counts only what matches. It still exits with 1.
 
-It exits with 0 when something matched, 1 when nothing did and 2 when the search could not be understood, with the reason on stderr. Run `bite --help` for every option.
+It exits with 0 when something matched, 1 when nothing did and 2 when the search could not be understood, took too long or could not be run, with the reason on stderr. The running app gives a search 15 seconds. Run `bite --help` for every option.
 
 On a Mac, link it into your path: `ln -s /Applications/BitEverything.app/Contents/MacOS/bite /usr/local/bin/bite`. On Windows, `bite.exe` sits next to `BitEverything.exe` (for the installer, by default in `%LOCALAPPDATA%\Programs\BitEverything`), so add that folder to your PATH or call it by its full path.
 

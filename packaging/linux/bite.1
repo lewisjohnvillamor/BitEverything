@@ -32,14 +32,20 @@ folder, document, image, video, audio, archive or code
 .B \-\-json
 one JSON object with every field
 .TP
+.B \-\-version
+show the version
+.TP
 .BR \-h ", " \-\-help
 show the help
 .TP
 .B \-\-
 treat the words that follow as words, even when they start with \-
+.PP
+A value can also follow =, as in \-\-limit=5. While the app runs it lists at
+most 10000 results, and a note on standard error says when there are more.
 .SH EXIT STATUS
-0 when something matched, 1 when nothing did, 2 when the search could not
-be run.
+0 when something matched, 1 when nothing did, close matches or not, 2 when
+the search could not be understood, took too long or could not be run.
 .SH EXAMPLES
 .TP
 .B bite invoice ext:pdf

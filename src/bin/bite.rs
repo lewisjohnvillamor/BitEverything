@@ -22,6 +22,7 @@ use std::{
     },
     time::SystemTime,
 };
+use time::{OffsetDateTime, UtcOffset};
 
 const HELP: &str = "\
 bite: find files by name, instantly
@@ -42,13 +43,21 @@ Options:
   -d, --folder DIR  only inside DIR (. for the current folder)
   -k, --kind KIND   folder, document, image, video, audio, archive or code
       --json        one JSON object with every field
+      --version     show the version
   -h, --help        show this help
+  --                what follows are words, also when they begin with --
+
+A value can also follow =, as in --limit=5.
+
+While the app runs it lists at most 10000 results, and bite says on stderr
+when there are more.
 
 When nothing matched it lists close matches, such as those with a word in the
 folder instead, and says so on stderr. In JSON they have \"close\": true.
 
 Exit status is 0 when something matched, 1 when nothing did, close matches or
-not, and 2 when the search could not be understood.";
+not, and 2 when the search could not be understood, took too long or could not
+be run.";
 
 struct Options {
     request: Request,
@@ -66,18 +75,30 @@ fn options() -> Result<Options, String> {
     let (mut long, mut json, mut words) = (false, false, vec![]);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
-        match arg.as_str() {
+        // Such as --limit=5.
+        let (name, mut given) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value.to_owned())),
+            _ => (&*arg, None),
+        };
+        let mut value = || {
+            let next = given.take().or_else(|| args.next());
+            next.ok_or(format!("{name} needs a value"))
+        };
+        match name {
             "-h" | "--help" => return Err(String::new()),
+            "--version" => {
+                println!("bite {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "-l" | "--long" => long = true,
             "--json" => json = true,
             "-n" | "--limit" => {
-                request.limit = value(&arg)?.parse().map_err(|_| "the limit is a number")?
+                request.limit = value()?.parse().map_err(|_| "the limit is a number")?
             }
             "-d" | "--folder" => {
                 // As written, made absolute, without following links: the
                 // index holds folders by the paths its locations lead to.
-                let folder = PathBuf::from(value(&arg)?);
+                let folder = PathBuf::from(value()?);
                 let folder = std::path::absolute(&folder)
                     .ok()
                     .filter(|f| f.is_dir())
@@ -96,13 +117,19 @@ fn options() -> Result<Options, String> {
                 request.folder = Some(clean);
             }
             "-k" | "--kind" => {
-                let kind = value(&arg)?;
+                let kind = value()?;
                 share::kind(&kind).ok_or(format!("unknown kind {kind}"))?;
                 request.kind = Some(kind);
             }
             // A word that looks like an option but is meant as a word.
-            "--" => words.extend(args.by_ref()),
-            _ => words.push(arg),
+            "--" if given.is_none() => words.extend(args.by_ref()),
+            _ if name.starts_with("--") => {
+                return Err(format!("unknown option {name}. See bite --help"));
+            }
+            _ => words.push(arg.clone()),
+        }
+        if given.is_some() {
+            return Err(format!("{name} takes no value"));
         }
     }
     if words.is_empty() {
@@ -232,10 +259,8 @@ fn a_name_cannot_control_the_terminal() {
     assert_eq!(plain(path), r"/a/é b\u{1b}]0;x\u{7}\nc\u{9b}.txt");
 }
 
-fn print(reply: &Reply, o: &Options) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    let terminal = io::IsTerminal::is_terminal(&out);
-    let mut out = io::BufWriter::new(&mut out);
+fn print(reply: &Reply, o: &Options, terminal: bool) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
     if o.json {
         serde_json::to_writer(&mut out, reply)?;
         writeln!(out)?;
@@ -255,7 +280,7 @@ fn print(reply: &Reply, o: &Options) -> io::Result<()> {
                 } else {
                     hit.size.to_string()
                 };
-                writeln!(out, "{size:>12}  {}  {path}", date(hit.modified))?;
+                writeln!(out, "{size:>12}  {:10}  {path}", date(hit.modified))?;
             } else {
                 writeln!(out, "{path}")?;
             }
@@ -264,19 +289,18 @@ fn print(reply: &Reply, o: &Options) -> io::Result<()> {
     out.flush()
 }
 
-/// A Unix time as a UTC date, by the inverse of Howard Hinnant's
-/// days-from-civil.
+/// The local day of a Unix time, as the date: filter has it. Empty when the
+/// time is not known.
 fn date(seconds: i64) -> String {
-    let z = seconds.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    let Some(date) = (seconds != 0)
+        .then(|| OffsetDateTime::from_unix_timestamp(seconds).ok())
+        .flatten()
+    else {
+        return String::new();
+    };
+    let date = date.to_offset(UtcOffset::local_offset_at(date).unwrap_or(UtcOffset::UTC));
+    let (year, month, day) = date.to_calendar_date();
+    format!("{year:04}-{:02}-{day:02}", month as u8)
 }
 
 fn main() -> ExitCode {
@@ -328,7 +352,7 @@ fn main() -> ExitCode {
                 }
                 None => build(settings),
             };
-            share::answer(&snapshot, &roots, &o.request)
+            share::answer_whole(&snapshot, &roots, &o.request)
         }
     };
     if let Some(e) = &reply.error {
@@ -346,10 +370,18 @@ fn main() -> ExitCode {
             folder.display()
         );
     }
+    let terminal = io::IsTerminal::is_terminal(&io::stdout());
     if reply.close {
         eprintln!("bite: nothing matched. These are close matches.");
     }
-    if print(&reply, &o).is_err() {
+    if reply.hits.len() < reply.total.min(o.request.limit) {
+        eprintln!(
+            "bite: only {} of {} are listed. Quit BitEverything to have bite list them all.",
+            reply.hits.len(),
+            reply.total
+        );
+    }
+    if print(&reply, &o, terminal).is_err() {
         // A closed pipe, as `bite x | head` makes, is not an error.
         return ExitCode::SUCCESS;
     }

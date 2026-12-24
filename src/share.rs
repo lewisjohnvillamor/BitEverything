@@ -255,8 +255,32 @@ pub fn kind(name: &str) -> Option<Kind> {
     })
 }
 
-/// Search `snapshot` as `request` asks.
+/// Search `snapshot` as `request` asks, for another program: at most
+/// `ANSWERED` results, and an error when it takes longer than that program
+/// waits.
 pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) -> Reply {
+    // A search inside files can meet one that never answers, such as a
+    // network file on a server that went away. Give it so long, no more.
+    let most = Some(Duration::from_secs(15));
+    answer_within(snapshot, roots, request, most, ANSWERED)
+}
+
+/// The most results `answer` gives.
+pub const ANSWERED: usize = 10_000;
+
+/// The same for a program that searches for itself, with all the time and all
+/// the results it asks for.
+pub fn answer_whole(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) -> Reply {
+    answer_within(snapshot, roots, request, None, usize::MAX)
+}
+
+fn answer_within(
+    snapshot: &Arc<Snapshot>,
+    roots: &[PathBuf],
+    request: &Request,
+    time: Option<Duration>,
+    most: usize,
+) -> Reply {
     let mut reply = Reply {
         // Only what the asker may see is counted.
         count: if request.within.is_empty() {
@@ -317,7 +341,7 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
     };
     let query = Query {
         text: request.text.clone(),
-        limit: request.limit.min(10_000),
+        limit: request.limit.min(most),
         within: request.within.clone(),
         scope: request.folder.clone(),
         kind,
@@ -331,14 +355,16 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
         reply.error = Some("searching inside files was not allowed".into());
         return reply;
     }
-    // A search inside files can meet one that never answers, such as a
-    // network file on a server that went away. Give it so long, no more.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let late = || std::time::Instant::now() > until;
+    let begun = std::time::Instant::now();
+    let late = || time.is_some_and(|t| begun.elapsed() >= t);
     let mut found = query.search(snapshot.clone(), late);
     // While names are still coming, one that matches may yet be among them.
     if request.close && !snapshot.scanning && found.as_ref().is_some_and(|f| f.total == 0) {
         found = query.loosely(snapshot.clone(), late).or(found);
+    }
+    if found.is_none() {
+        // What it had is let go of: a part would pass for all there is.
+        reply.error = Some("the search took too long. Name a folder or add a filter".into());
     }
     if let Some(found) = found {
         reply.close = found.loose;
@@ -893,6 +919,31 @@ mod tests {
         assert!(ask_at(&file, &Request::default()).is_none());
         assert!(!file.exists());
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_search_that_ran_out_of_time_says_so() {
+        let mut dir = Directory::new(Arc::from(Path::new("/home/me")));
+        for i in 0..ANSWERED + 5 {
+            dir.push(&format!("note {i}.txt"), false, 1, 1);
+        }
+        let data = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let request = Request {
+            text: "note".into(),
+            limit: 50_000,
+            ..Request::default()
+        };
+        let late = answer_within(&data, &[], &request, Some(Duration::ZERO), ANSWERED);
+        assert!(late.error.is_some_and(|e| e.contains("too long")));
+        assert!(late.total == 0 && late.hits.is_empty());
+        // Nor is there an end to what a program finds for itself.
+        for (reply, listed) in [
+            (answer(&data, &[], &request), ANSWERED),
+            (answer_whole(&data, &[], &request), ANSWERED + 5),
+        ] {
+            assert!(reply.error.is_none());
+            assert_eq!((reply.total, reply.hits.len()), (ANSWERED + 5, listed));
+        }
     }
 
     #[test]
