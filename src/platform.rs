@@ -428,8 +428,27 @@ pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    io::Write::write_all(&mut open.open(&tmp)?, bytes)?;
-    fs::rename(tmp, path)
+    let mut file = open.open(&tmp)?;
+    // On the disk before it has the name. A power cut could otherwise leave
+    // the name on a file of zeros.
+    let written = io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let done = written.and_then(|()| fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+#[test]
+fn a_file_that_cannot_be_put_in_place_leaves_nothing_behind() {
+    let folder = std::env::temp_dir().join(format!("bit-put-{}", std::process::id()));
+    let file = folder.join("some.json");
+    // A folder with something in it is not replaced.
+    fs::create_dir_all(file.join("kept")).unwrap();
+    assert!(put(&file, b"{}").is_err());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 #[cfg(unix)]
