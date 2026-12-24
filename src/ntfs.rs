@@ -458,7 +458,8 @@ pub mod made {
 
     // What `ask` finds out from the journal, if its volume is there.
     fn with<T>(ask: impl FnOnce(&Journal) -> T) -> Option<T> {
-        let journal = JOURNAL.lock().unwrap();
+        // A test that failed must not take the others with it.
+        let journal = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
         journal.as_ref().filter(|j| j.root.exists()).map(ask)
     }
 

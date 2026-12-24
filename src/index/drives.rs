@@ -293,17 +293,21 @@ mod journal {
     use super::*;
     use crate::ntfs::made::{JOURNAL, Journal, record};
 
+    // There is one journal for the whole program, so these tests take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
     // The journal of `drive` until this is dropped.
-    struct Kept;
+    struct Kept(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl Kept {
         fn new(drive: &Path) -> Self {
-            *JOURNAL.lock().unwrap() = Some(Journal {
+            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            *JOURNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Journal {
                 root: drive.to_owned(),
                 id: 7,
                 first: 0,
                 records: vec![],
             });
-            Self
+            Self(turn)
         }
     }
     impl Drop for Kept {
