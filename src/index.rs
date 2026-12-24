@@ -1339,6 +1339,10 @@ fn load(
     tests::slow(path);
     #[cfg(test)]
     drives::looked(path);
+    #[cfg(test)]
+    if drives::missed(path) {
+        return (None, Loaded::Gone);
+    }
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
@@ -2244,6 +2248,16 @@ impl Shard<'_> {
             if !root && self.left(&path) {
                 return true;
             }
+            // A location that is as it is held went and came back before this
+            // was heard, which a Mac can tell of long after. What is known of
+            // it stays, and is compared.
+            let held = self.tree.dirs.id(&path);
+            if root && held == system::stamp(&path).map(|s| s.id) {
+                if !self.again.contains(&path) {
+                    self.again.push(path);
+                }
+                return false;
+            }
             if root && !path.exists() {
                 self.retire(&path);
             }
@@ -2751,6 +2765,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if tests::lost(roots) {
             s.lose();
         }
+        #[cfg(test)]
+        heard.extend(drives::late(roots).map(|root| watch::Change::At(root, true)));
         let began = Instant::now();
         // Catching up is part of a scan, and takes what it takes.
         let caught = catching;

@@ -25,6 +25,12 @@ pub fn listed(path: &Path) {
     count(path, |c| c.1 += 1);
 }
 
+// A location reported to have moved while this file stands beside it, once.
+pub fn late(roots: &[PathBuf]) -> Option<PathBuf> {
+    let told = |root: &&PathBuf| fs::remove_file(root.with_file_name("late")).is_ok();
+    roots.iter().find(told).cloned()
+}
+
 // Folders looked at and listed beneath `at` since this was last asked.
 fn counted(at: &Path) -> (usize, usize) {
     let mut all = COUNTS.lock().unwrap();
@@ -617,6 +623,46 @@ mod journal {
             fs::write(drive.join("1/61/made.txt"), "1").unwrap();
             record(&drive.join("1/61"));
             until("a change", || held(&now(), &drive) == disk(&drive));
+        });
+    }
+}
+
+// A Mac can report that a location moved after it is back, and after the app
+// was started.
+#[test]
+fn a_late_word_of_a_move_hides_nothing() {
+    let tmp = Temp::new("bit-late-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    grow(&drive, 300);
+    let cache = tmp.0.join("cache").join("index.bin");
+    let all = disk(&drive).len();
+    launched(&[drive.clone()], Some(cache.clone()), |now| {
+        until("the scan", || !now().scanning);
+        until("the save", || cache.exists());
+    });
+    for running in [false, true] {
+        let tell = || {
+            shift(&drive, &away);
+            fs::write(away.join(format!("0/7/while {running}.txt")), "1").unwrap();
+            shift(&away, &drive);
+            fs::write(tmp.0.join("late"), "").unwrap();
+        };
+        if !running {
+            tell();
+        }
+        launched(&[drive.clone()], Some(cache.clone()), |now| {
+            if running {
+                until("the launch", || !now().scanning);
+                quiet(&tmp.0);
+                tell();
+            }
+            until("what came", || {
+                let shown = held(&now(), &drive);
+                assert!(shown.is_empty() || shown.len() >= all);
+                assert!(!shown.is_empty() || now().scanning);
+                shown == disk(&drive)
+            });
+            assert!(!tmp.0.join("late").exists());
         });
     }
 }
