@@ -449,10 +449,6 @@ def main():
         away()
 
     def usage(hwnd):
-        click(*client(hwnd, 400, 39))
-        chord(0x11, 0x41)  # Ctrl+A
-        key(0x2E)  # Delete
-        key(0x2E, True)
         chord(0x11, 0x55)  # Ctrl+U
         away()
         time.sleep(2)
@@ -460,9 +456,10 @@ def main():
     session(exe, out, roots, "Light", [
         ("1-search-light.png", lambda h: search(h, "invoice")),
         ("3-inside-files-light.png", lambda h: search(h, "content:revenue ext:txt")),
-        ("6-disk-usage-light.png", usage),
         ("5-settings-light.png", settings),
     ])
+    # In a window of its own, with nothing typed.
+    session(exe, out, roots, "Light", [("6-disk-usage-light.png", usage)])
     session(exe, out, roots, "Dark", [
         ("2-filters-dark.png", lambda h: search(h, "report ext:pdf")),
         ("4-pattern-dark.png", lambda h: search(h, r"regex:^IMG_41[0-4]\d\.jpg$")),
