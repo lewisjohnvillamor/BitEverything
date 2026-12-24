@@ -57,8 +57,19 @@ fn key(path: &Path) -> Key {
 
 #[test]
 fn an_unmounted_location_is_kept_for_its_return() {
+    apart("an_unmounted_location_is_kept_for_its_return", unmounted);
+}
+
+#[test]
+fn a_drive_is_known_from_another_in_its_place() {
+    apart("a_drive_is_known_from_another_in_its_place", swapped);
+}
+
+// Run `scene`, which is what the test of this name does, where only it sees
+// what it mounts.
+fn apart(test: &str, scene: fn()) {
     if std::env::var_os("BIT_MOUNTS").is_some() {
-        return unmounted();
+        return scene();
     }
     let able = Command::new("unshare").args(APART).arg("true").output();
     if !able.is_ok_and(|o| o.status.success()) {
@@ -68,11 +79,122 @@ fn an_unmounted_location_is_kept_for_its_return() {
     let again = Command::new("unshare")
         .args(APART)
         .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "an_unmounted_location_is_kept_for_its_return"])
+        .args(["--exact", test])
         .arg("--nocapture")
         .env("BIT_MOUNTS", "1")
         .status();
     assert!(again.unwrap().success());
+}
+
+fn swapped() {
+    const FOLDERS: usize = 400;
+    let tmp = std::env::temp_dir().join(format!("bit-swapped-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let tmp = Temp(index::real(&tmp));
+    let [one, other, drive] = ["one", "other", "drive"].map(|name| tmp.0.join(name));
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    fs::create_dir(&drive).unwrap();
+    for store in [&one, &other] {
+        fs::create_dir(store).unwrap();
+        run("mount", &["-t", "tmpfs", "none", &text(store)]);
+        for n in 0..FOLDERS {
+            let folder = store.join(format!("{n}/deeper"));
+            fs::create_dir_all(&folder).unwrap();
+            let name = store.file_name().unwrap().to_str().unwrap();
+            fs::write(folder.join(name), "1").unwrap();
+        }
+    }
+    let bind = |store: &Path| run("mount", &["--bind", &text(store), &text(&drive)]);
+    // Both are drives of their own with the same number for their top folder.
+    let number = |path: &Path| fs::metadata(path).unwrap().ino();
+    assert_eq!(number(&one), number(&other));
+    bind(&one);
+
+    let settings = Settings {
+        roots: vec![drive.clone()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    // The latest state, and how often a scan began.
+    let newest = Mutex::new((Arc::<Snapshot>::default(), 0));
+    std::thread::scope(|scope| {
+        let quit = stop.clone();
+        let newest = &newest;
+        scope.spawn(move || {
+            index::run(settings, None, quit, |snapshot| {
+                let mut last = newest.lock().unwrap();
+                last.1 += usize::from(snapshot.scanning && !last.0.scanning);
+                last.0 = snapshot;
+            })
+        });
+        struct End(Arc<AtomicBool>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _end = End(stop);
+        let now = || newest.lock().unwrap().0.clone();
+        let scans = || newest.lock().unwrap().1;
+        let exact = |store: &Path| {
+            let (s, mut files) = (now(), vec![]);
+            s.each(|f| {
+                let names = f.entries().iter().map(|e| f.name(e).into_owned());
+                files.extend(names.map(|name| f.path().join(name)));
+            });
+            let mut wanted = vec![];
+            walk(store, &mut wanted);
+            let mut wanted: Vec<_> = (wanted.iter())
+                .map(|p| drive.join(p.strip_prefix(store).unwrap()))
+                .collect();
+            files.sort();
+            wanted.sort();
+            !s.scanning && files == wanted
+        };
+        let gone = || {
+            run("umount", &[&text(&drive)]);
+            wait_for("news of it", || now().find(&drive.join("5")).is_none());
+        };
+        wait_for("index", || exact(&one));
+        // The first return is a scan. After that the same drive rests for five
+        // seconds or more, where the system says when it was made.
+        let begun = Instant::now();
+        for turn in 0..6 {
+            gone();
+            fs::write(one.join(format!("{turn}/deeper/new")), "1").unwrap();
+            fs::remove_dir_all(one.join(format!("{}", 100 + turn))).unwrap();
+            bind(&one);
+            wait_for("return", || {
+                now().find(&drive.join("5")).is_some() && !now().scanning
+            });
+        }
+        let most = 2 + begun.elapsed().as_secs() as usize / 5;
+        let told = fs::metadata(&one).unwrap().created().is_ok();
+        assert!(!told || scans() <= most, "{} scans of {most}", scans());
+        wait_for("change", || exact(&one));
+        // Another one is, however soon it comes, and so is the first again.
+        for store in [&other, &one] {
+            gone();
+            let before = scans();
+            bind(store);
+            wait_for("return", || now().find(&drive.join("5")).is_some());
+            wait_for("other drive", || exact(store));
+            assert!(scans() > before, "taken for the drive there before");
+        }
+    });
+    run("umount", &["--lazy", &text(&drive)]);
+    run("umount", &["--lazy", &text(&one)]);
+    run("umount", &["--lazy", &text(&other)]);
+}
+
+fn walk(at: &Path, all: &mut Vec<PathBuf>) {
+    for item in fs::read_dir(at).unwrap().flatten() {
+        if item.path().is_dir() {
+            walk(&item.path(), all);
+        }
+        all.push(item.path());
+    }
 }
 
 fn unmounted() {

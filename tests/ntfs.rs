@@ -1038,3 +1038,226 @@ fn a_live_volume_reports_its_changes_and_its_file_table() {
     assert_eq!(found, walked);
     fs::remove_dir_all(&tmp).unwrap();
 }
+
+// Drives that go away and come back, on a real volume with a real journal.
+#[cfg(windows)]
+mod back {
+    use super::*;
+    use biteverything::index::{self, Snapshot};
+    use std::{
+        fs,
+        path::PathBuf,
+        process::Command,
+        sync::{Arc, Mutex, atomic::Ordering},
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
+    type Tree = BTreeMap<PathBuf, Option<u64>>;
+
+    fn held(s: &Snapshot) -> Tree {
+        let mut all = Tree::new();
+        for dir in &s.listings() {
+            for e in &dir.entries {
+                let size = (e.kind() != index::Kind::Folder).then_some(e.size());
+                all.insert(dir.path.join(&*dir.name(e)), size);
+            }
+        }
+        all
+    }
+
+    // What a drive has on it, but for what Windows keeps there for itself.
+    fn disk(at: &Path, all: &mut Tree) {
+        for item in fs::read_dir(at).into_iter().flatten().flatten() {
+            let (path, Ok(meta)) = (item.path(), item.metadata()) else {
+                continue;
+            };
+            all.insert(path.clone(), (!meta.is_dir()).then_some(meta.len()));
+            if meta.is_dir() {
+                disk(&path, all);
+            }
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed().as_secs() < 90, "{what} took over 90 s");
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    // Windows moves no folder while something in it is open.
+    fn shift(from: &Path, to: &Path) {
+        let began = Instant::now();
+        while let Err(e) = fs::rename(from, to) {
+            assert!(began.elapsed().as_secs() < 90, "{e}");
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn grow(at: &Path) {
+        for i in 0..300 {
+            let folder = at.join(format!("{}/{i}", i / 50));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("file.txt"), "1").unwrap();
+        }
+    }
+
+    // Changes of every kind, each time in other folders.
+    fn change(at: &Path, turn: usize) {
+        let folder = |i: usize| at.join(format!("{}/{i}", i / 50));
+        fs::write(folder(turn).join("made.txt"), "12").unwrap();
+        fs::remove_dir_all(folder(100 + turn)).unwrap();
+        fs::write(folder(200 + turn).join("file.txt"), "now longer").unwrap();
+        fs::rename(folder(150 + turn), at.join(format!("moved-{turn}"))).unwrap();
+        fs::create_dir_all(folder(250 + turn).join("new/deep")).unwrap();
+        fs::write(folder(250 + turn).join("new/deep/a.txt"), "123").unwrap();
+    }
+
+    // Index `root` while `scene` runs, which is given the latest state and how
+    // often a scan began.
+    fn indexed(root: &Path, scene: impl FnOnce(&dyn Fn() -> (Arc<Snapshot>, usize))) {
+        let settings = Settings {
+            roots: vec![root.to_owned()],
+            hidden: true,
+            excluded: vec!["System Volume Information".into(), "$RECYCLE.BIN".into()]
+                .into_iter()
+                .map(|name: PathBuf| root.join(name))
+                .collect(),
+        };
+        let last = Mutex::new((Arc::<Snapshot>::default(), 0));
+        let stop = Arc::new(AtomicBool::new(false));
+        struct End(Arc<AtomicBool>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|threads| {
+            let _end = End(stop.clone());
+            threads.spawn(|| {
+                index::run(settings, None, stop.clone(), |s| {
+                    let mut last = last.lock().unwrap();
+                    last.1 += usize::from(s.scanning && !last.0.scanning);
+                    last.0 = s;
+                })
+            });
+            scene(&|| last.lock().unwrap().clone());
+        });
+    }
+
+    fn exact(s: &Snapshot, root: &Path) -> bool {
+        let mut wanted = Tree::new();
+        disk(root, &mut wanted);
+        wanted.retain(|path, _| {
+            let top = path.strip_prefix(root).unwrap().components().next();
+            let top = top.unwrap().as_os_str().to_ascii_lowercase();
+            top != "system volume information" && top != "$recycle.bin"
+        });
+        let mut held = held(s);
+        held.retain(|path, _| wanted.contains_key(path) || path.exists());
+        !s.scanning && held == wanted
+    }
+
+    #[test]
+    fn a_location_that_is_back_goes_on_in_the_journal() {
+        let tmp = std::env::temp_dir().join(format!("bit-back-{}", std::process::id()));
+        fs::create_dir_all(tmp.join("drive")).unwrap();
+        let tmp = index::real(&tmp);
+        let (drive, away) = (tmp.join("drive"), tmp.join("away"));
+        if ntfs::Volume::open(&drive).is_none_or(|v| v.journal().is_none()) {
+            println!("skipped: there is no journal here");
+            return;
+        }
+        grow(&drive);
+        indexed(&drive, |now| {
+            let proven = || !now().0.cursors.is_empty();
+            until("the scan", || proven() && exact(&now().0, &drive));
+            for turn in 0..4 {
+                shift(&drive, &away);
+                until("its going", || now().0.find(&drive).is_none());
+                change(&away, turn);
+                shift(&away, &drive);
+                until("its return", || now().0.find(&drive).is_some());
+                until("its changes", || proven() && exact(&now().0, &drive));
+            }
+            assert_eq!(now().1, 1, "every folder was compared as in a scan");
+        });
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    // A disk in a file, which only an administrator can attach.
+    struct Disk(PathBuf, PathBuf);
+    impl Disk {
+        fn part(&self, commands: &str) -> bool {
+            let script = self.0.with_extension("txt");
+            let disk = self.0.display();
+            fs::write(
+                &script,
+                format!("select vdisk file=\"{disk}\"\n{commands}\n"),
+            )
+            .unwrap();
+            let done = Command::new("diskpart").arg("/s").arg(&script).output();
+            let _ = fs::remove_file(&script);
+            done.is_ok_and(|o| o.status.success())
+        }
+    }
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            self.part("detach vdisk");
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_disk_attached_again_and_again_ends_exact() {
+        let letter = ('G'..='Z').rev().map(|l| PathBuf::from(format!("{l}:\\")));
+        let Some(root) = letter.into_iter().find(|root| !root.exists()) else {
+            return;
+        };
+        let file = std::env::temp_dir().join(format!("bit-disk-{}.vhd", std::process::id()));
+        let disk = Disk(file.clone(), root.clone());
+        let letter = root.to_str().unwrap()[..1].to_owned();
+        let made = fs::write(file.with_extension("make"), {
+            let file = file.display();
+            format!(
+                "create vdisk file=\"{file}\" maximum=64 type=fixed\nattach vdisk\n\
+                 create partition primary\nformat fs=ntfs quick\nassign letter={letter}\n"
+            )
+        });
+        made.unwrap();
+        let done = Command::new("diskpart")
+            .arg("/s")
+            .arg(file.with_extension("make"))
+            .output();
+        let _ = fs::remove_file(file.with_extension("make"));
+        if !done.is_ok_and(|o| o.status.success()) || !disk.1.exists() {
+            println!("skipped: no disk can be attached here");
+            return;
+        }
+        // A new volume has no journal until one is asked for.
+        let journal = ["usn", "createjournal", "m=8388608", "a=1048576"];
+        let journal = Command::new("fsutil")
+            .args(journal)
+            .arg(format!("{letter}:"))
+            .output();
+        assert!(journal.unwrap().status.success());
+        grow(&root);
+        indexed(&root, |now| {
+            until("the scan", || exact(&now().0, &root));
+            for turn in 0..4 {
+                assert!(disk.part("detach vdisk"));
+                until("its going", || now().0.find(&root).is_none());
+                assert!(disk.part("attach vdisk"));
+                until("the drive", || root.exists());
+                change(&root, turn);
+                until("its return", || now().0.find(&root).is_some());
+            }
+            until("the last changes", || exact(&now().0, &root));
+            // Whether Windows had written its journal out before the disk went
+            // decides whether that can be gone on in.
+            println!("{} scans in 4 returns", now().1);
+        });
+    }
+}

@@ -127,7 +127,25 @@ fn writer() {
             }
         }
     };
-    if how == "tree" {
+    if how == "drives" {
+        // Something changes at every location, over and over: files saved and
+        // written to, some that come and go, and now and then a folder.
+        let mut i = 0;
+        while !over() {
+            for drive in 0..DRIVES {
+                let folder = tree.join(format!("{drive}/{}", place(i * 31 % (FOLDERS / 3))));
+                let _ = fs::write(folder.join("0.txt"), "1".repeat(i % 90));
+                let _ = fs::write(folder.join(format!("new-{i}.txt")), "12");
+                let _ = fs::remove_file(folder.join(format!("new-{}.txt", i - i % 7)));
+                if i % 10 == drive {
+                    let _ = fs::create_dir(folder.join(format!("made-{i}")));
+                }
+            }
+            i += 1;
+            fs::write(tmp.join("begun"), "").unwrap();
+            sleep(Duration::from_millis(200));
+        }
+    } else if how == "tree" {
         std::thread::scope(|s| {
             s.spawn(|| write(0));
             s.spawn(|| write(1));
@@ -138,6 +156,7 @@ fn writer() {
 }
 
 const FOLDERS: usize = 1500;
+const DRIVES: usize = 6;
 
 fn place(i: usize) -> String {
     let i = i % FOLDERS;
@@ -164,9 +183,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn start(root: &Path, cache: Option<PathBuf>) -> Self {
+    fn start(roots: &[PathBuf], cache: Option<PathBuf>) -> Self {
         let settings = Settings {
-            roots: vec![root.to_owned()],
+            roots: roots.to_vec(),
             hidden: true,
             excluded: vec![],
         };
@@ -234,9 +253,9 @@ fn disk(at: &Path, all: &mut Listing) {
 }
 
 // How long after things went quiet the index holds what the disk does.
-fn agrees(engine: &Engine, tree: &Path) -> Duration {
+fn agrees(engine: &Engine, roots: &[PathBuf]) -> Duration {
     let mut wanted = Listing::new();
-    disk(tree, &mut wanted);
+    roots.iter().for_each(|root| disk(root, &mut wanted));
     let began = Instant::now();
     loop {
         let held = listing(&engine.now());
@@ -285,11 +304,11 @@ fn scene() {
     match &*scene {
         "tree" => {
             let writer = Writer::start(&tmp, "tree");
-            let engine = Engine::start(&tree, None);
+            let engine = Engine::start(std::slice::from_ref(&tree), None);
             let settled = engine.settle();
             let share = share(&engine, 6);
             drop(writer);
-            let agreed = agrees(&engine, &tree);
+            let agreed = agrees(&engine, std::slice::from_ref(&tree));
             assert_eq!(engine.scans(), 1);
             eprintln!(
                 "settled after {settled:.1?}, {share:.2} of a processor, right {agreed:.1?} after it went quiet"
@@ -302,20 +321,37 @@ fn scene() {
             let cache = tmp.join(format!("index-{}", std::process::id()));
             for _ in 0..2 {
                 let writer = Writer::start(&tmp, "tree");
-                let engine = Engine::start(&tree, Some(cache.clone()));
+                let engine = Engine::start(std::slice::from_ref(&tree), Some(cache.clone()));
                 engine.settle();
                 sleep(Duration::from_millis(700));
                 drop(engine);
                 drop(writer);
             }
-            let engine = Engine::start(&tree, Some(cache));
+            let engine = Engine::start(std::slice::from_ref(&tree), Some(cache));
             engine.settle();
-            let agreed = agrees(&engine, &tree);
+            let agreed = agrees(&engine, std::slice::from_ref(&tree));
             eprintln!("right {agreed:.1?} after the launch");
+        }
+        "drives" => {
+            let roots: Vec<_> = (0..DRIVES).map(|i| tree.join(i.to_string())).collect();
+            roots.iter().for_each(|root| grow(root, FOLDERS / 3));
+            // What a scan of all of it takes here, to compare with.
+            let before = spent();
+            let engine = Engine::start(&roots, None);
+            engine.settle();
+            let scan = spent() - before;
+            let writer = Writer::start(&tmp, "drives");
+            let share = share(&engine, 8);
+            drop(writer);
+            let agreed = agrees(&engine, &roots);
+            eprintln!(
+                "a scan took {scan:.2} s of a processor, {DRIVES} locations that change {share:.3} of one, right {agreed:.1?} after they went quiet"
+            );
+            assert!(share < 0.4, "{share:.2} of a processor");
         }
         _ => {
             // Listing it again at every turn takes most of a processor.
-            let engine = Engine::start(&tree, None);
+            let engine = Engine::start(std::slice::from_ref(&tree), None);
             engine.settle();
             let writer = Writer::start(&tmp, "folder");
             let share = share(&engine, 6);
@@ -334,7 +370,7 @@ fn scene() {
                 })
             });
             drop(writer);
-            let agreed = agrees(&engine, &tree);
+            let agreed = agrees(&engine, std::slice::from_ref(&tree));
             eprintln!(
                 "{share:.2} of a processor, a change elsewhere shown after {shown:.1?}, right {agreed:.1?} after it went quiet"
             );
@@ -343,8 +379,8 @@ fn scene() {
     }
 }
 
-fn grow(tree: &Path) {
-    for i in 0..FOLDERS {
+fn grow(tree: &Path, folders: usize) {
+    for i in 0..folders {
         let folder = tree.join(place(i));
         fs::create_dir_all(&folder).unwrap();
         for file in 0..4 {
@@ -357,7 +393,7 @@ fn grow(tree: &Path) {
 fn constant_writing_everywhere_does_not_keep_the_index_scanning() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = Temp::new("tree");
-    grow(&tmp.0.join("tree"));
+    grow(&tmp.0.join("tree"), FOLDERS);
     play("tree", &tmp.0);
 }
 
@@ -365,7 +401,7 @@ fn constant_writing_everywhere_does_not_keep_the_index_scanning() {
 fn a_stop_while_changes_are_lost_leaves_nothing_wrong() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = Temp::new("stop");
-    grow(&tmp.0.join("tree"));
+    grow(&tmp.0.join("tree"), FOLDERS);
     play("stopped", &tmp.0);
 }
 
@@ -382,6 +418,35 @@ fn a_large_folder_that_always_changes_costs_little() {
     play("folder", &tmp.0);
 }
 
+#[test]
+fn many_locations_that_always_change_cost_little() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = Temp::new("drives");
+    play("drives", &tmp.0);
+    // The same on a drive for each, where the system lets a person mount
+    // some out of sight of everyone else.
+    let apart = || {
+        let mut command = Command::new("unshare");
+        command.args(["--mount", "--map-root-user"]);
+        command
+    };
+    let able = apart().arg("true").output();
+    if !cfg!(target_os = "linux") || !able.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let tree = tmp.0.join("tree");
+    let mount = "for i in \"$0\"/*; do mount -t tmpfs none \"$i\" || exit 1; done; exec \"$@\"";
+    let status = apart()
+        .args(["sh", "-c", mount])
+        .arg(&tree)
+        .arg(std::env::current_exe().unwrap())
+        .args(["scene", "--exact", "--nocapture"])
+        .env("BIT_SCENE", "drives")
+        .env("BIT_PLACE", &tmp.0)
+        .status();
+    assert!(status.unwrap().success(), "on a drive for each");
+}
+
 // How often Windows logs a file as closed before its folder lists the size it
 // was closed with, and for how long. Run by hand.
 #[cfg(windows)]
@@ -392,7 +457,7 @@ fn how_far_a_listing_lags_behind_the_journal() {
     const WHOLE: u32 = 0x8000_0102; // Made, written to and closed.
     let tmp = Temp::new("lag");
     let tree = tmp.0.join("tree");
-    grow(&tree);
+    grow(&tree, FOLDERS);
     let folder = tree.join("watched");
     fs::create_dir(&folder).unwrap();
     let mut volume = Volume::open(&tree).unwrap();
