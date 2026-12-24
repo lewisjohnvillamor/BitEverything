@@ -1330,11 +1330,56 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
 /// loop, as it does at sign-out.
 #[cfg(windows)]
 fn last(worker: &Worker, album: &Arc<Album>) -> impl FnOnce() + Send + use<> {
+    // Windows gives an app about 5 seconds at sign-out.
+    const MOST: Duration = Duration::from_secs(4);
     let (finish, album) = (worker.finisher(), album.clone());
     move || {
-        finish();
-        drop(album.set(None));
+        within(
+            MOST,
+            vec![Box::new(finish), Box::new(move || drop(album.set(None)))],
+        );
     }
+}
+
+/// Do all of `jobs` at once, but wait for no longer than `most`. The indexer
+/// ends only when every location has answered, long after the index is saved
+/// where one is a share that is gone. Returns whether all were done.
+#[cfg(any(windows, test))]
+fn within(most: Duration, jobs: Vec<Box<dyn FnOnce() + Send>>) -> bool {
+    let until = Instant::now() + most;
+    let (done, all) = std::sync::mpsc::channel();
+    let count = jobs.len();
+    for job in jobs {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            job();
+            let _ = done.send(());
+        });
+    }
+    (0..count).all(|_| {
+        let left = until.saturating_duration_since(Instant::now());
+        all.recv_timeout(left).is_ok()
+    })
+}
+
+#[test]
+fn the_end_waits_for_what_is_saved_but_not_for_a_dead_share() {
+    let saved = Arc::new(AtomicBool::new(false));
+    let save = saved.clone();
+    let (gone, share) = std::sync::mpsc::channel::<()>();
+    let began = Instant::now();
+    let all = within(
+        Duration::from_millis(300),
+        vec![
+            Box::new(move || _ = share.recv()),
+            Box::new(move || save.store(true, Ordering::Release)),
+        ],
+    );
+    assert!(!all && saved.load(Ordering::Acquire));
+    assert!(began.elapsed() < Duration::from_secs(20));
+    drop(gone);
+    let slow = || std::thread::sleep(Duration::from_millis(50));
+    assert!(within(Duration::from_secs(60), vec![Box::new(slow)]));
 }
 
 impl eframe::App for App {
