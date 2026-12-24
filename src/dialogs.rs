@@ -1057,7 +1057,7 @@ impl App {
         if self.hotkey_problem.is_some() && !wayland() {
             self.register_saved();
             if let Some(problem) = &self.hotkey_problem {
-                self.notify(shortcut_note(problem));
+                self.warn(shortcut_note(problem));
             }
         }
         #[cfg(windows)]

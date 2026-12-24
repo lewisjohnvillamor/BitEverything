@@ -433,6 +433,25 @@ fn settings_say_that_the_shortcut_does_not_work_until_it_does() {
     assert!(!desk.app.hotkey_live && !texts(&mut desk).contains("Not working. "));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn that_the_shortcut_still_does_not_work_after_saving_stays_to_be_read() {
+    let name = "that_the_shortcut_still_does_not_work_after_saving_stays_to_be_read";
+    // There the compositor has the shortcuts.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("still", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    desk.app.prefs.hotkey = "Space".into();
+    desk.app.register_saved();
+    desk.app.settings(&ctx);
+    desk.app.save_options(&ctx).unwrap();
+    desk.app.notify("Something else");
+    let all = desk.app.messages.all();
+    assert!(all[0].0.contains("shortcut") && all.len() == 2, "{all:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn keys_another_app_has_are_named_and_taken_once_it_lets_go() {
