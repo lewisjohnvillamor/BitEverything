@@ -91,6 +91,11 @@ impl Of {
     }
 }
 
+// Letters that search takes for others, or may one day. What becomes of them
+// is kept beside the texts: where it changes, the texts are folded again, or
+// a word typed would not meet the same word kept before.
+const LETTERS: &str = "É ё ς ł ø ß æ œ þ đ ı “ ’ – か\u{3099} \u{1112}\u{1161}\u{11ab}";
+
 // A file that takes the app down with it is given up after this many tries.
 const TRIES: u32 = 3;
 /// No more pages than this are read of one PDF.
@@ -231,8 +236,10 @@ impl Texts {
         }
         // Cut short when the app was stopped. What is added goes after a
         // whole line only.
-        if !whole {
-            let _ = all.write();
+        let letters = fold(LETTERS);
+        let folded = fs::read(all.letters()).is_ok_and(|l| l == letters.as_bytes());
+        if (!whole || !folded) && all.write().is_ok() && !folded {
+            let _ = fs::write(all.letters(), letters);
         }
         all
     }
@@ -243,6 +250,10 @@ impl Texts {
 
     fn body(&self, number: u64) -> PathBuf {
         self.folder.join(format!("{}.{number}.txt", self.of.name()))
+    }
+
+    fn letters(&self) -> PathBuf {
+        self.folder.join(format!("{}.letters", self.of.name()))
     }
 
     fn trying(&self) -> PathBuf {
@@ -261,7 +272,8 @@ impl Texts {
         self.end = about.map_or(0, |m| m.len());
     }
 
-    // Write everything afresh, leaving out what has been replaced.
+    // Write everything afresh, leaving out what has been replaced and folding
+    // what is left as search does now.
     fn write(&mut self) -> io::Result<()> {
         let number = self.number + 1;
         let new = self.list().with_extension("new");
@@ -271,10 +283,11 @@ impl Texts {
         let mut end = 0;
         let mut moved = vec![];
         self.each(|path, text| {
-            body.write_all(text)?;
+            let text = self.of.plain(&String::from_utf8_lossy(text));
+            body.write_all(text.as_bytes())?;
             let r = &self.read[path];
-            line(&mut list, path, r, end)?;
-            moved.push((path.to_owned(), end));
+            line(&mut list, path, r, (end, text.len()))?;
+            moved.push((path.to_owned(), (end, text.len())));
             end += text.len() as u64;
             Ok(())
         })?;
@@ -285,9 +298,9 @@ impl Texts {
         self.number = number;
         self.read = moved
             .into_iter()
-            .filter_map(|(path, at)| {
+            .filter_map(|(path, (at, len))| {
                 let r = self.read.remove(&path)?;
-                Some((path, Read { at, ..r }))
+                Some((path, Read { at, len, ..r }))
             })
             .collect();
         self.open();
@@ -508,7 +521,8 @@ impl Texts {
             } else {
                 let mut out = vec![];
                 // In one go, so that a line is cut short only by a power cut.
-                let _ = line(&mut out, &key, &one, one.at).and_then(|_| log.write_all(&out));
+                let _ =
+                    line(&mut out, &key, &one, (one.at, one.len)).and_then(|_| log.write_all(&out));
             }
             self.end = texts.metadata().map_or(self.end, |m| m.len());
         } else {
@@ -539,7 +553,12 @@ impl Texts {
 
     /// Forget everything.
     pub fn clear(&mut self) {
-        for file in [self.list(), self.body(self.number), self.trying()] {
+        for file in [
+            self.list(),
+            self.body(self.number),
+            self.letters(),
+            self.trying(),
+        ] {
             let _ = fs::remove_file(file);
         }
         *self = Self::load(&self.folder, self.of);
@@ -616,13 +635,14 @@ pub fn arrange(found: &mut Vec<Found>, sort: Sort, among: Option<&HashSet<PathBu
     }
 }
 
-fn line(out: &mut impl Write, path: &Path, r: &Read, at: u64) -> io::Result<()> {
+// `at` is where its text is, and how long.
+fn line(out: &mut impl Write, path: &Path, r: &Read, at: (u64, usize)) -> io::Result<()> {
     let one = (
         path.to_string_lossy(),
         r.size,
         r.modified,
-        at,
-        r.len,
+        at.0,
+        at.1,
         &r.pages,
     );
     serde_json::to_writer(&mut *out, &one)?;

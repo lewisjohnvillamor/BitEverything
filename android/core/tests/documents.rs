@@ -184,3 +184,24 @@ fn documents_read_the_old_way_are_read_again() {
     assert!(!left("documents.jsonl") && !left("documents.3.txt") && left("pictures.jsonl"));
     fs::remove_dir_all(folder).unwrap();
 }
+
+// As when an update of the app has search take ł for l.
+#[test]
+fn texts_are_folded_again_when_search_folds_another_way() {
+    let folder = std::env::temp_dir().join(format!("bite-letters-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let old = "RESUME\u{301} at noon";
+    fs::write(folder.join("pictures.4.txt"), old).unwrap();
+    let list = format!("4\n[\"/a.png\",1,2,0,{},[]]\n", old.len());
+    fs::write(folder.join("pictures.jsonl"), list).unwrap();
+    let kept = |n: u64| fs::read_to_string(folder.join(format!("pictures.{n}.txt")));
+    Texts::load(&folder, Of::Pictures);
+    assert_eq!(kept(5).unwrap(), "resume at noon");
+    // Only once.
+    let mut texts = Texts::load(&folder, Of::Pictures);
+    assert_eq!(texts.progress(None, None), (0, 0));
+    assert!(kept(5).is_ok() && kept(6).is_err());
+    let list = fs::read_to_string(folder.join("pictures.jsonl")).unwrap();
+    assert_eq!(list, "5\n[\"/a.png\",1,2,0,14,[]]\n");
+    fs::remove_dir_all(folder).unwrap();
+}

@@ -6,7 +6,15 @@ use std::io::{self, Write};
 #[path = "../../../src/export.rs"]
 #[allow(dead_code)]
 mod desktop;
-pub(crate) use desktop::{reason, table};
+pub(crate) use desktop::table;
+
+/// Why nothing was written, in plain words where there are any.
+pub fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "You do not have permission to write there.".into(),
+        _ => crate::rename::reason(e),
+    }
+}
 
 /// More rows for a table, of these.
 pub fn more(found: &[Found], out: &mut impl Write) -> io::Result<()> {
