@@ -82,6 +82,9 @@ const CALM: Duration = Duration::from_secs(3);
 /// How long a key pressed right after the last letter waits for the results of
 /// what was typed. Later than that nobody expects a file to open.
 const HOLD: Duration = Duration::from_secs(2);
+/// How long an item just opened is not opened again, about as long as its
+/// window takes to come up.
+const TWICE: Duration = Duration::from_secs(1);
 const MOD: &str = if cfg!(target_os = "macos") {
     "Cmd"
 } else {
@@ -144,6 +147,10 @@ fn files_still_to_be_read_do_not_come_and_go() {
     assert_eq!(still_unread(0, long_ago.map(|at| (9, at))), 0);
 }
 
+/// An item being opened, or shown in its folder where that is set, and since
+/// when it is.
+type Launching = (PathBuf, bool, Option<Instant>);
+
 struct App {
     prefs: preferences::Preferences,
     options: preferences::Preferences,
@@ -181,6 +188,7 @@ struct App {
     naming: String,
     picturing: String,
     dialog: Option<Dialog>,
+    launching: Vec<Launching>,
     error: String,
     // Filled in from another thread each time Settings opens.
     drives: Arc<Mutex<Vec<PathBuf>>>,
@@ -407,6 +415,7 @@ impl App {
             draft: config.clone(),
             config,
             dialog: None,
+            launching: vec![],
             input: String::new(),
             excluding: String::new(),
             naming: String::new(),
@@ -601,28 +610,60 @@ impl App {
     /// Open these in turn, or show one in its folder. A disk that sleeps or
     /// has gone can take long to answer, so none is asked from here.
     fn launch(&mut self, ctx: &Context, paths: &[PathBuf], reveal: bool) {
-        let what = match (reveal, MAC) {
-            (false, _) => "Could not open item.",
-            (true, false) => "Could not show in folder.",
-            (true, true) => "Could not show in Finder.",
-        };
-        let (send, ctx) = (self.news.0.clone(), ctx.clone());
-        let tell = move |news| {
-            let _ = send.send(news);
-            ctx.request_repaint();
-        };
-        let paths = paths.to_vec();
-        std::thread::spawn(move || {
-            for path in paths {
-                let late = tell.clone();
-                let failed = move |e: String| late(News::Failed(format!("{what} {e}")));
-                match platform::launch(&path, reveal, failed) {
-                    Ok(()) if reveal => {}
-                    Ok(()) => tell(News::Opened(path)),
-                    Err(e) => tell(News::Failed(format!("{what} {e}"))),
+        let done = |at: &Option<Instant>| at.is_some_and(|at| at.elapsed() >= TWICE);
+        self.launching.retain(|l| !done(&l.2));
+        let (mut new, mut slow) = (vec![], None);
+        for path in paths {
+            let known = |l: &&Launching| l.0 == *path && l.1 == reveal;
+            match self.launching.iter().find(known) {
+                Some((_, _, Some(_))) => {}
+                Some(_) => slow = Some(path),
+                None => {
+                    self.launching.push((path.clone(), reveal, None));
+                    new.push(path.clone());
                 }
             }
+        }
+        if new.is_empty() {
+            if let Some(path) = slow {
+                self.notify(format!("Still opening {}", actions::quoted(path)));
+            }
+            return;
+        }
+        let (send, ctx) = (self.news.0.clone(), ctx.clone());
+        let tell = move |path, result| {
+            let _ = send.send(News::Launched(path, reveal, result));
+            ctx.request_repaint();
+        };
+        std::thread::spawn(move || {
+            for path in new {
+                let (late, item) = (tell.clone(), path.clone());
+                let failed = move |e: String| late(item, Err(e));
+                let result = platform::launch(&path, reveal, failed);
+                tell(path, result.map_err(|e| e.to_string()));
+            }
         });
+    }
+
+    /// Take in what came of opening an item, or showing it in its folder.
+    fn launched(&mut self, path: PathBuf, reveal: bool, result: Result<(), String>) {
+        let at = |l: &Launching| l.0 == path && l.1 == reveal;
+        if let Err(e) = result {
+            // It can be tried again at once.
+            self.launching.retain(|l| !at(l));
+            let what = match (reveal, MAC) {
+                (false, _) => "Could not open item.",
+                (true, false) => "Could not show in folder.",
+                (true, true) => "Could not show in Finder.",
+            };
+            return self.warn(format!("{what} {e}"));
+        }
+        if let Some(launching) = self.launching.iter_mut().find(|l| at(l)) {
+            launching.2 = Some(Instant::now());
+        }
+        if !reveal {
+            self.remember(&path);
+        }
     }
 
     /// Keep in mind that this was opened, so that it comes first.
@@ -662,10 +703,23 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &Context) {
+        let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        // Settings and Help tell of it, so it works there as well.
+        #[cfg(target_os = "linux")]
+        if key(Modifiers::COMMAND, Key::Q) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        #[cfg(windows)]
+        if key(Modifiers::COMMAND, Key::Q) && !tray::quit() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        // Held down, Enter opens a file once, and does not agree to what the
+        // dialog it brought up asks.
+        ctx.input_mut(|i| i.events.retain(|e| !again(e)));
         if self.dialog.is_some() || Popup::is_any_open(ctx) {
             return;
         }
-        let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
         // Whatever comes next, a key held back for the results is no longer
         // what the person is waiting for.
         if ctx.input(|i| i.events.iter().any(is_input)) {
@@ -717,15 +771,6 @@ impl App {
         }
         if key(cmd, Key::Comma) {
             self.settings(ctx);
-        }
-        #[cfg(target_os = "linux")]
-        if key(cmd, Key::Q) {
-            self.quitting = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-        #[cfg(windows)]
-        if key(cmd, Key::Q) && !tray::quit() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if key(Modifiers::NONE, Key::F1) {
             self.dialog = Some(Dialog::Help)
@@ -1168,6 +1213,18 @@ fn a_drag_that_is_refused_does_not_end_the_app() {
     assert!(went(|| Ok::<(), ()>(())));
     assert!(!went(|| Err(())));
     assert!(!went(|| -> Result<(), ()> { panic!() }));
+}
+
+/// Whether this is Enter held down, or on a Mac the O of Cmd O.
+fn again(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Enter | Key::O,
+            repeat: true,
+            ..
+        }
+    )
 }
 
 /// Whether someone typed or clicked, and not only moved the pointer.

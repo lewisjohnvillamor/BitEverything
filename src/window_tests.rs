@@ -133,7 +133,7 @@ impl Desk {
 
     fn press(&mut self, key: Key) {
         self.frame(vec![stroke(key)]);
-        self.frame(vec![]);
+        self.frame(vec![lift(key)]);
     }
 
     fn click(&mut self, at: Pos2) {
@@ -175,6 +175,16 @@ impl Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn lift(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
     }
 }
 
@@ -297,23 +307,76 @@ fn settings_fit_the_narrowest_window_with_large_text() {
 #[test]
 fn ctrl_q_quits() {
     let mut desk = Desk::new("quit", &["a.sh"]);
-    let app = &mut desk.app;
-    let input = RawInput {
-        modifiers: Modifiers::COMMAND,
-        events: vec![Event::Key {
+    let ctx = desk.ctx.clone();
+    // Also from the dialogs that tell of it, and while a name is typed.
+    for place in ["list", "settings", "help", "name"] {
+        desk.app.dialog = None;
+        match place {
+            "settings" => desk.app.settings(&ctx),
+            "help" => desk.app.dialog = Some(Dialog::Help),
+            "name" => {
+                desk.click(desk.row(0));
+                desk.press(Key::F2);
+                assert!(desk.app.renaming.is_some());
+            }
+            _ => {}
+        }
+        desk.frame(vec![]);
+        desk.frame(vec![Event::Key {
             key: Key::Q,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::COMMAND,
-        }],
-        ..Default::default()
-    };
-    let out = desk.ctx.run(input, |ctx| {
-        app.update(ctx, &mut eframe::Frame::_new_kittest());
-    });
-    let commands = &out.viewport_output[&ViewportId::ROOT].commands;
-    assert!(commands.contains(&ViewportCommand::Close), "{commands:?}");
+        }]);
+        let asked = &desk.asked;
+        assert!(
+            asked.contains(&ViewportCommand::Close),
+            "{place}: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn enter_held_down_does_not_agree_to_what_it_brought_up() {
+    let mut desk = Desk::new("held", &["a.sh"]);
+    // Until the key is let go, egui takes each after the first for a repeated
+    // one.
+    for _ in 0..6 {
+        desk.frame(vec![stroke(Key::Enter)]);
+    }
+    assert!(desk.asked().is_some() && desk.app.launching.is_empty());
+    // Nor is anything opened after the dialog is closed.
+    desk.press(Key::Escape);
+    desk.frame(vec![stroke(Key::Enter)]);
+    assert!(desk.asked().is_none());
+    desk.frame(vec![lift(Key::Enter)]);
+    desk.press(Key::Enter);
+    assert!(desk.asked().is_some());
+}
+
+#[test]
+fn an_item_being_opened_is_not_opened_again() {
+    let mut desk = Desk::new("twice", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    let slow = desk.folder.join("gone.txt");
+    // Its disk has yet to answer.
+    desk.app.launching.push((slow.clone(), false, None));
+    desk.app.launch(&ctx, std::slice::from_ref(&slow), false);
+    assert_eq!(desk.app.launching.len(), 1);
+    assert!(desk.app.messages.all()[0].0.starts_with("Still opening"));
+    // Opened, it is still left alone for a moment, though not shown.
+    desk.app.launched(slow.clone(), false, Ok(()));
+    desk.app.launch(&ctx, std::slice::from_ref(&slow), false);
+    assert!(desk.app.launching[0].2.is_some());
+    desk.app.launch(&ctx, std::slice::from_ref(&slow), true);
+    assert_eq!(desk.app.launching.len(), 2);
+    // What failed can be tried again at once, and what was opened later on.
+    desk.until(|app| app.launching.len() == 1);
+    desk.app.launching[0].2 = Instant::now().checked_sub(TWICE);
+    desk.app.launch(&ctx, std::slice::from_ref(&slow), false);
+    assert!(desk.app.launching[0].2.is_none());
+    desk.until(|app| app.launching.is_empty());
 }
 
 // How high the text is, on screen or scrolled out of it.
@@ -592,25 +655,32 @@ fn reading_pictures_is_not_saved_without_a_folder() {
     assert!(desk.app.pictures_have_folder());
 }
 
-// Only Linux takes these folders from the environment, and it is given to a
-// process of its own, as the other tests share this one.
+/// Run a test in a process of its own, with settings and an index of its own,
+/// as the others share this one. There it gets their folder, and here nothing.
+/// Only Linux takes these folders from the environment.
+#[cfg(target_os = "linux")]
+fn at_home(test: &str) -> Option<PathBuf> {
+    let home = std::env::temp_dir().join(format!("bit-desk-home-{test}"));
+    if std::env::var_os("XDG_CONFIG_HOME").as_deref() == Some(home.join("config").as_os_str()) {
+        return Some(home);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    let done = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("window_tests::{test}")])
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(done.status.success(), "{done:?}");
+    None
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn locations_that_got_lost_take_no_picture_words_with_them() {
-    let home = std::env::temp_dir().join("bit-desk-lost-home");
-    if std::env::var_os("XDG_CONFIG_HOME").as_deref() != Some(home.join("config").as_os_str()) {
-        let _ = std::fs::remove_dir_all(&home);
-        let name = "window_tests::locations_that_got_lost_take_no_picture_words_with_them";
-        let done = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name])
-            .env("XDG_CONFIG_HOME", home.join("config"))
-            .env("XDG_CACHE_HOME", home.join("cache"))
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(done.status.success(), "{done:?}");
-        return;
-    }
+    let name = "locations_that_got_lost_take_no_picture_words_with_them";
+    let Some(home) = at_home(name) else { return };
     let mut desk = Desk::new("lost", &["a.sh"]);
     let ctx = desk.ctx.clone();
     let settings = platform::config().unwrap();

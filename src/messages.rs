@@ -9,7 +9,8 @@ pub(super) enum News {
     Done(String),
     // Why something could not be done, or what cannot be brought back.
     Failed(String),
-    Opened(PathBuf),
+    // Whether an item was opened, or shown in its folder where that is set.
+    Launched(PathBuf, bool, Result<(), String>),
     // A new name for a file, whether it was entered, and where the file is
     // now or why it is not.
     Renamed(actions::Renaming, bool, Result<PathBuf, String>),
@@ -101,7 +102,7 @@ impl App {
         match news {
             News::Done(text) => self.notify(text),
             News::Failed(text) => self.warn(text),
-            News::Opened(path) => self.remember(&path),
+            News::Launched(path, reveal, result) => self.launched(path, reveal, result),
             News::Renamed(renaming, entered, to) => self.renamed(renaming, entered, to),
         }
     }

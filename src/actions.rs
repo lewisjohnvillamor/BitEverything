@@ -109,7 +109,7 @@ fn name(path: &Path) -> String {
 }
 
 /// A name in a sentence, not longer than a message has room for.
-fn quoted(path: &Path) -> String {
+pub(super) fn quoted(path: &Path) -> String {
     let name = name(path);
     if name.chars().count() <= 40 {
         return format!("“{name}”");
