@@ -43,8 +43,10 @@ fn key_hints_give_way_from_the_first_on() {
 
 impl App {
     pub fn switch_mode(&mut self, ctx: &Context, quick: bool) {
-        if !self.quick && quick {
-            self.full_size = ctx.screen_rect().size();
+        self.left = (self.quick && !quick).then(|| ctx.screen_rect().size());
+        // Either of the two can be maximized, and only then is told not to be.
+        if maximized(ctx) || (quick && !self.quick && self.maximized) {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         self.quick = quick;
         self.disk = None;
@@ -58,7 +60,23 @@ impl App {
         };
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        // Last, so that the size above is the one it goes back to.
+        if !quick && self.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+    /// Keep in mind how the full window is, for when quick search is left.
+    pub fn measure(&mut self, ctx: &Context) {
+        let size = ctx.screen_rect().size();
+        if self.quick || self.left == Some(size) || out_of_sight(ctx) {
+            return;
+        }
+        self.left = None;
+        self.maximized = maximized(ctx);
+        if !self.maximized {
+            self.full_size = size;
+        }
     }
     pub fn quick_panel(&mut self, ui: &mut Ui) {
         let w = ui.available_width();

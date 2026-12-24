@@ -12,6 +12,9 @@ struct Desk {
     names: Vec<String>,
     size: Vec2,
     minimized: bool,
+    maximized: bool,
+    // What the last frame asked of the window.
+    asked: Vec<ViewportCommand>,
     // No other test hides a window meanwhile.
     #[cfg(windows)]
     _shown: std::sync::RwLockReadGuard<'static, ()>,
@@ -51,6 +54,8 @@ impl Desk {
             names: names.iter().map(|n| n.to_string()).collect(),
             size: vec2(1080., 720.),
             minimized: false,
+            maximized: false,
+            asked: vec![],
             #[cfg(windows)]
             _shown: shown,
         };
@@ -81,14 +86,17 @@ impl Desk {
         };
         let viewport = input.viewports.entry(input.viewport_id).or_default();
         viewport.minimized = Some(self.minimized);
+        viewport.maximized = Some(self.maximized);
         let app = &mut self.app;
-        let _ = self.ctx.run(input, |ctx| {
+        let mut out = self.ctx.run(input, |ctx| {
             app.update(ctx, &mut eframe::Frame::_new_kittest());
         });
+        let window = out.viewport_output.remove(&ViewportId::ROOT);
+        self.asked = window.map(|w| w.commands).unwrap_or_default();
     }
 
-    // Where a button or a message with this text is, if it is on screen.
-    fn find(&mut self, text: &str) -> Option<Pos2> {
+    // What a screen reader is told of what has this text.
+    fn told(&mut self, text: &str) -> Option<accesskit::Node> {
         self.ctx.enable_accesskit();
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -99,11 +107,13 @@ impl Desk {
             app.update(ctx, &mut eframe::Frame::_new_kittest());
         });
         let tree = shown.platform_output.accesskit_update.unwrap();
-        let node = tree
-            .nodes
-            .iter()
-            .find(|n| n.1.label().or(n.1.value()) == Some(text))?;
-        let r = node.1.bounds().unwrap();
+        let mut nodes = tree.nodes.into_iter().map(|n| n.1);
+        nodes.find(|n| n.label().or(n.value()) == Some(text))
+    }
+
+    // Where a button or a message with this text is, if it is on screen.
+    fn find(&mut self, text: &str) -> Option<Pos2> {
+        let r = self.told(text)?.bounds().unwrap();
         Some(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.))
     }
 
@@ -650,4 +660,79 @@ fn locations_that_got_lost_take_no_picture_words_with_them() {
     desk.app.prefs.read_pictures = Some(false);
     desk.app.read_pictures(false).unwrap();
     assert!(!words.exists());
+}
+
+#[test]
+fn quick_search_gives_the_window_back_as_it_was() {
+    use ViewportCommand::{InnerSize, Maximized, MinInnerSize};
+    let mut desk = Desk::new("back", &["a.sh"]);
+    let toggle = Event::Key {
+        key: Key::J,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    // What is asked about its size, in the order it is asked.
+    let asked = |desk: &Desk| -> Vec<ViewportCommand> {
+        let ours = |c: &&ViewportCommand| matches!(c, InnerSize(_) | Maximized(_));
+        assert!(matches!(
+            desk.asked.iter().find(|c| !matches!(c, Maximized(_))),
+            Some(MinInnerSize(_))
+        ));
+        desk.asked.iter().filter(ours).cloned().collect()
+    };
+    let (normal, quick, whole) = (vec2(1000., 650.), vec2(660., 422.), vec2(1920., 1017.));
+    desk.size = normal;
+    desk.frame(vec![]);
+    for maximized in [true, false, true] {
+        desk.maximized = maximized;
+        desk.size = if maximized { whole } else { normal };
+        desk.frame(vec![]);
+        desk.frame(vec![toggle.clone()]);
+        let mut want = vec![InnerSize(quick)];
+        if maximized {
+            want.insert(0, Maximized(false));
+        }
+        assert_eq!(asked(&desk), want);
+        (desk.maximized, desk.size) = (false, quick);
+        // Put away and called back.
+        desk.minimized = true;
+        desk.frame(vec![]);
+        desk.minimized = false;
+        desk.frame(vec![]);
+        desk.frame(vec![toggle.clone()]);
+        let mut want = vec![InnerSize(normal)];
+        if maximized {
+            want.push(Maximized(true));
+        }
+        assert_eq!(asked(&desk), want);
+        // The window takes a moment to have that size.
+        desk.frame(vec![]);
+        assert_eq!(desk.app.full_size, normal);
+    }
+}
+
+#[test]
+fn a_window_put_away_maximized_is_maximized_after_quick_search() {
+    let mut desk = Desk::new("away", &["a.sh"]);
+    desk.maximized = true;
+    desk.size = vec2(1920., 1017.);
+    desk.frame(vec![]);
+    // One minimized or hidden does not say that it was maximized.
+    (desk.maximized, desk.minimized) = (false, true);
+    desk.frame(vec![]);
+    desk.minimized = false;
+    desk.app.called = Some(Arc::new(AtomicBool::new(true)));
+    desk.frame(vec![]);
+    assert!(desk.app.quick);
+    assert!(desk.asked.contains(&ViewportCommand::Maximized(false)));
+    let ctx = desk.ctx.clone();
+    desk.app.switch_mode(&ctx, false);
+    desk.frame(vec![]);
+    assert!(
+        desk.asked
+            .contains(&ViewportCommand::InnerSize(place::FULL))
+    );
+    assert!(desk.asked.contains(&ViewportCommand::Maximized(true)));
 }

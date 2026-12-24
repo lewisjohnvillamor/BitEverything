@@ -162,7 +162,12 @@ struct App {
     #[cfg(target_os = "linux")]
     picking: Option<(dialogs::List, dialogs::Picked)>,
     quick: bool,
+    // How the full window was when last seen: its size while it was not
+    // maximized, and whether it was. And the size the quick window had, which
+    // it can have for a moment more.
     full_size: Vec2,
+    maximized: bool,
+    left: Option<Vec2>,
     // Files a drag was begun with.
     drag: Vec<PathBuf>,
     initial: bool,
@@ -393,6 +398,8 @@ impl App {
             picking: None,
             quick: false,
             full_size: place::FULL,
+            maximized: false,
+            left: None,
             drag: vec![],
             initial: true,
             row_focus: false,
@@ -1191,6 +1198,19 @@ fn minimized(ctx: &Context) -> bool {
     !MAC && ctx.input(|i| i.viewport().minimized == Some(true))
 }
 
+/// Whether the window is.
+fn maximized(ctx: &Context) -> bool {
+    ctx.input(|i| i.viewport().maximized == Some(true))
+}
+
+/// Whether nobody can see the window.
+fn out_of_sight(ctx: &Context) -> bool {
+    let away = HIDDEN.load(Ordering::Acquire) || minimized(ctx);
+    #[cfg(windows)]
+    let away = away || tray::hidden();
+    away
+}
+
 /// Put the window out of sight while the app keeps running.
 #[cfg(unix)]
 fn hide(ctx: &Context) {
@@ -1291,10 +1311,14 @@ impl eframe::App for App {
             .called
             .as_ref()
             .is_some_and(|c| c.swap(false, Ordering::AcqRel));
-        if self.shortcut.take()
+        let called = self.shortcut.take()
             || called
-            || (self.initial && std::env::args_os().any(|a| a == "--quick"))
-        {
+            || (self.initial && std::env::args_os().any(|a| a == "--quick"));
+        // One called back from out of sight may no longer be as it was.
+        if !called || self.initial {
+            self.measure(ctx);
+        }
+        if called {
             // The window may have been hidden by closing it or by
             // --background, and the Linux shortcut only restores it.
             #[cfg(target_os = "linux")]
@@ -1339,9 +1363,7 @@ impl eframe::App for App {
         }
         // The first frame comes before a start out of sight has taken effect.
         let first = std::mem::take(&mut self.initial);
-        let away = HIDDEN.load(Ordering::Acquire) || minimized(ctx);
-        #[cfg(windows)]
-        let away = away || tray::hidden();
+        let away = out_of_sight(ctx);
         self.worker.show(!away);
         // Moving in the text typed gives the keys back to the search box.
         let typing = [
