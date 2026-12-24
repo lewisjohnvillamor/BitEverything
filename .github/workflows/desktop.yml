@@ -237,6 +237,29 @@ jobs:
           }
       - if: runner.os == 'Windows'
         run: ./packaging/windows.ps1
+      # Hosted runners have no graphics card. Mesa's software renderer is for
+      # this runner only and not part of any package, see screenshots.yml. A
+      # download that fails holds nothing up, and the next step then says so.
+      - name: Software OpenGL for the runner
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/pal1000/mesa-dist-win/releases/latest | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match 'release-msvc\.7z$' } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP/mesa.7z"
+          7z x "$env:RUNNER_TEMP/mesa.7z" "-o$env:RUNNER_TEMP/mesa" | Out-Null
+          if (-not (Test-Path "$env:RUNNER_TEMP/mesa/x64/opengl32.dll")) { throw 'No OpenGL in the download' }
+          "BIT_OPENGL=$env:RUNNER_TEMP/mesa/x64" | Add-Content $env:GITHUB_ENV
+      - name: Install, update while it runs and remove
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/setup-test.ps1 -OpenGL $env:BIT_OPENGL
+        env:
+          GALLIUM_DRIVER: llvmpipe
       - name: Build the Microsoft Store package and install it here
         if: runner.os == 'Windows'
         run: ./packaging/msix.ps1 -Test
