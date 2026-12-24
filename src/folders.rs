@@ -2058,6 +2058,20 @@ impl Folders {
         all.into_iter().map(|p| p.1).collect()
     }
 
+    /// The live folders at or beneath `root` in path order, from `from` on and
+    /// then those before it. Held like those of `disk_order`.
+    pub fn path_order(&mut self, root: &Path, from: &Path) -> Vec<Place> {
+        self.pin();
+        let (mut all, mut before) = (vec![], 0);
+        walk_within(&self.runs, true, Some(bytes(root)), |r, block, i, path| {
+            before += usize::from(order(path, bytes(from)) == Ordering::Less);
+            let o = self.runs[r].starts[block] + i;
+            all.push(Place::Run(r as u32, o as u32));
+        });
+        all.rotate_left(before);
+        all
+    }
+
     /// Take in a run read whole, such as a volume's file table, where none
     /// of its folders is held. The next save writes everything.
     pub fn adopt(&mut self, run: Run) {
@@ -2756,6 +2770,25 @@ mod frozen_marks {
         let order = folders.disk_order(u64::MAX, &["/r".into()]);
         assert!(!folders.fresh_at(order[0]), "frozen copy still fresh");
         assert!(folders.disk_order(u64::MAX, &["/s".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_visit_goes_on_where_the_last_one_was_cut_short() {
+        let mut folders = Folders::with_ids(false);
+        for path in ["/r/b", "/r", "/s", "/r/a", "/r/c", "/r/a/x"] {
+            folders.insert(Arc::new(Directory::new(Arc::from(Path::new(path)))));
+        }
+        let mut visit = |from: &str| -> Vec<String> {
+            let all = folders.path_order(Path::new("/r"), Path::new(from));
+            let path = |&place: &Place| folders.path_at(place).unwrap();
+            let text = |p: PathBuf| p.to_str().unwrap().to_owned();
+            all.iter().map(path).map(text).collect()
+        };
+        assert_eq!(visit("/r"), ["/r", "/r/a", "/r/a/x", "/r/b", "/r/c"]);
+        assert_eq!(visit("/r/b"), ["/r/b", "/r/c", "/r", "/r/a", "/r/a/x"]);
+        // That folder is gone by now, and so are all after it.
+        assert_eq!(visit("/r/aa"), ["/r/b", "/r/c", "/r", "/r/a", "/r/a/x"]);
+        assert_eq!(visit("/r/d")[0], "/r");
     }
 }
 

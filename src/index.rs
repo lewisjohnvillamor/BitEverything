@@ -1496,6 +1496,11 @@ struct Shard<'a> {
     // are held as they are meanwhile.
     order: Vec<Place>,
     swept: usize,
+    // The folder to go on from in each location that went away before all of
+    // its folders were compared. `order` is by path if it began at these, as
+    // some systems number the folders anew each time a drive is back.
+    cut: HashMap<PathBuf, PathBuf>,
+    onward: bool,
     verified: usize,
     // The locations `order` is about.
     about: Vec<PathBuf>,
@@ -1564,6 +1569,7 @@ impl Shard<'_> {
     // A location has gone away, as a drive does when unplugged. Set what
     // was known of it aside, so that its return costs a check, not a scan.
     fn retire(&mut self, root: &Path) {
+        self.cut_short(root);
         // The empty folder a drive leaves behind can go too. What was on the
         // drive is still what to keep.
         let empty = |d: Arc<Directory>| d.entries.is_empty();
@@ -1580,6 +1586,49 @@ impl Shard<'_> {
                 journal,
                 next,
             });
+        }
+    }
+
+    // Keep the place in `order` where comparing or reading this location ends
+    // for now, so that a drive that never stays for all of it still gets there.
+    fn cut_short(&mut self, root: &Path) {
+        if !self.about.iter().any(|r| r == root) || !self.tree.dirs.contains(root) {
+            return;
+        }
+        let left = &self.order[self.swept.min(self.order.len())..];
+        if !left.is_empty() {
+            let mut ahead = left.iter().filter_map(|&p| self.tree.dirs.path_at(p));
+            let next = match self.onward {
+                true => ahead.find(|path| path.starts_with(root)),
+                false => Some(root.to_owned()),
+            };
+            match next {
+                Some(next) => self.cut.insert(root.to_owned(), next),
+                None => self.cut.remove(root),
+            };
+        } else if self.verified < self.order.len()
+            && !(self.about.iter()).any(|r| r != root && self.tree.dirs.contains(r))
+        {
+            // Nothing else is lined up.
+            self.offset = (self.offset + self.verified) % self.order.len();
+            self.verified = self.order.len();
+        }
+    }
+
+    // Every folder lined up has been compared. They are read again by place on
+    // the disk, which `offset` is about.
+    fn compared(&mut self) {
+        for root in &self.about {
+            if self.tree.dirs.contains(root) {
+                self.cut.remove(root);
+            }
+        }
+        if std::mem::take(&mut self.onward) {
+            self.order = self.tree.dirs.disk_order(RECORD, &self.about);
+            self.swept = self.order.len();
+            if self.order.is_empty() {
+                self.tree.dirs.unpin();
+            }
         }
     }
 
@@ -1624,7 +1673,17 @@ impl Shard<'_> {
         self.tree.dirs.unpin();
         self.about = std::mem::take(&mut self.owed);
         self.tree.dirs.stale(&self.about);
-        self.order = self.tree.dirs.disk_order(RECORD, &self.about);
+        self.onward = self.about.iter().any(|root| self.cut.contains_key(root));
+        if self.onward {
+            self.about.sort_by_key(|root| !self.cut.contains_key(root));
+            self.order.clear();
+            for root in &self.about {
+                let from = self.cut.get(root).unwrap_or(root);
+                self.order.extend(self.tree.dirs.path_order(root, from));
+            }
+        } else {
+            self.order = self.tree.dirs.disk_order(RECORD, &self.about);
+        }
         (self.swept, self.verified, self.lost) = (0, 0, false);
         self.took = Duration::ZERO;
     }
@@ -1635,6 +1694,11 @@ impl Shard<'_> {
     fn unline(&mut self) {
         if self.order.is_empty() {
             return;
+        }
+        if self.swept < self.order.len() {
+            for root in self.about.clone() {
+                self.cut_short(&root);
+            }
         }
         if self.verified < self.order.len() {
             self.offset = (self.offset + self.verified) % self.order.len();
@@ -2223,6 +2287,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             .map_or(0, |t| t.as_secs() as usize / 60),
         order: vec![],
         swept: 0,
+        cut: HashMap::new(),
+        onward: false,
         verified: 0,
         about: vec![],
         journal,
@@ -2723,9 +2789,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                     .filter_map(|&p| s.tree.dirs.path_at(p))
                     .map(|p| Arc::from(p.as_path()))
                     .collect();
-                s.swept = end;
                 let why = if s.checking { Why::Check } else { Why::Sweep };
                 changed |= s.read(batch, why);
+                // Only now, as none of it counts if the drive went meanwhile.
+                s.swept = end;
                 if !s.checking || end == s.order.len() || began.elapsed() >= SLICE {
                     break;
                 }
@@ -2733,10 +2800,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             }
             let took = began.elapsed();
             s.spent(took);
+            let ended = s.swept == s.order.len();
+            if ended {
+                s.compared();
+            }
             if s.checking {
                 // At half speed.
                 reading = Instant::now() + took;
-                if s.swept == s.order.len() {
+                if ended {
                     s.checking = false;
                     if s.recheck {
                         let rest = rest(s.took, TIMES, RECHECK);
