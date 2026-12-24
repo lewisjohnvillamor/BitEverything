@@ -909,3 +909,23 @@ fn a_file_saved_twice_in_one_second_is_read_twice() {
     let next = q.keep_up(&q, &first.basis(), data, true, || false).unwrap();
     assert_eq!((next.total, next.owes(&q)), (1, false));
 }
+
+#[test]
+fn a_word_with_a_slash_is_a_path_or_text_in_a_file() {
+    let t = Temp::new("slash");
+    let mut files = Files::new(&t.0);
+    files
+        .put("notes/speed.txt", "it does 90 km/h")
+        .put("notes/km/hour.txt", "nothing")
+        .put("notes/other.txt", "km and h");
+    let data = files.index();
+    assert_eq!(
+        rows(&run(&inside("km/h"), &data)),
+        ["hour.txt", "speed.txt*"]
+    );
+    let plain = Query {
+        inside: false,
+        ..inside("km/h")
+    };
+    assert_eq!(rows(&run(&plain, &data)), ["hour.txt"]);
+}

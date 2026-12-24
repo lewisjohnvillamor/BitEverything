@@ -551,3 +551,249 @@ fn the_best_alternative_puts_a_name_in_its_place() {
         assert_eq!(r.path(3), Path::new("/home/me/subreports.txt"));
     }
 }
+
+// Files and folders in a home folder, by their paths in it. Those that end
+// with a slash are folders.
+fn home(paths: &[&str]) -> (PathBuf, Arc<Snapshot>) {
+    let home = PathBuf::from(if cfg!(windows) {
+        r"C:\Users\me"
+    } else {
+        "/home/me"
+    });
+    let mut dirs = std::collections::BTreeMap::new();
+    for (i, path) in paths.iter().enumerate() {
+        let folder = path.ends_with('/');
+        let path = path.trim_end_matches('/');
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let above = above.split('/').filter(|s| !s.is_empty());
+        let dir = above.fold(home.clone(), |dir, step| dir.join(step));
+        dirs.entry(dir.clone())
+            .or_insert_with(|| Directory::new(Arc::from(dir)))
+            .push(name, folder, 1, 1_000_000 - i as i64);
+    }
+    let dirs = dirs.into_values().collect();
+    (home, Arc::new(Snapshot::from_dirs(dirs)))
+}
+
+const DESIGN: &[&str] = &[
+    "Design Team/",
+    "Design Team/docs/",
+    "Design Team/docs/brief.txt",
+    "Design Team/docs/brief.txt.bak",
+    "Design Team/docs/2024/",
+    "Design Team/docs/2024/logo (1).png",
+    "Design Team/docs/2024/brief.txt",
+    "docs brief.txt",
+];
+
+// What is found, best first, by its path in the home folder.
+fn paths(r: &Results, home: &Path) -> Vec<String> {
+    let path = |i| r.path(i).strip_prefix(home).unwrap().to_owned();
+    (0..r.total)
+        .map(|i| path(i).to_str().unwrap().replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn a_path_finds_what_it_leads_to() {
+    let (home, data) = home(DESIGN);
+    let find = |text: &str| paths(&q(text).search(data.clone(), || false).unwrap(), &home);
+    let brief = [
+        "Design Team/docs/brief.txt",
+        "Design Team/docs/brief.txt.bak",
+    ];
+    let whole = home.join("Design Team").join("docs").join("brief.txt");
+    let whole = whole.to_str().unwrap();
+    for text in [
+        "docs/brief",
+        "Team/docs/brief.txt",
+        "Design Team/docs/brief.txt",
+        "DESIGN team/docs/brief.txt",
+        "\"Design Team/docs/brief.txt\"",
+        "file:docs/brief",
+        "team/docs/brief !logo",
+        "\"design team/docs/brief\" size:1",
+        "docs/brief|nothing/here",
+        whole,
+        &format!("\"{whole}\""),
+        &format!(" {whole}\n"),
+    ] {
+        assert_eq!(find(text), brief, "{text}");
+    }
+    // A folder comes before what is in it, with a slash after it or not.
+    let docs = home.join("Design Team").join("docs");
+    let docs = docs.to_str().unwrap();
+    for text in [docs, &format!("{docs}/"), "Design Team/docs/", "m/docs"] {
+        let found = find(text);
+        assert_eq!(found.len(), 6, "{text}: {found:?}");
+        assert_eq!(found[0], "Design Team/docs", "{text}");
+    }
+    let logo = "Design Team/docs/2024/logo (1).png";
+    assert_eq!(find("docs/2024/logo (1).png"), [logo]);
+    assert_eq!(find("Design Team/docs/2024/*.png"), [logo]);
+    assert_eq!(find("logo docs/"), [logo]);
+    // Left out by the whole path.
+    assert_eq!(find("brief -\"design team/\""), ["docs brief.txt"]);
+    assert_eq!(find("docs/brief/"), [""; 0]);
+    assert_eq!(find("https://example.com/docs/brief"), [""; 0]);
+    // Of names alone, as ever.
+    assert_eq!(find("docs brief"), ["docs brief.txt"]);
+    assert_eq!(find("regex:docs.brief"), ["docs brief.txt"]);
+}
+
+#[test]
+fn a_parent_path_ends_with_a_slash() {
+    let (home, data) = home(DESIGN);
+    let find = |text: &str| {
+        let mut all = paths(&q(text).search(data.clone(), || false).unwrap(), &home);
+        all.sort();
+        all
+    };
+    assert_eq!(find("path:docs/"), find("path:docs"));
+    assert_eq!(find("path:docs/").len(), 5);
+    assert_eq!(find("path:doc/"), [""; 0]);
+    assert_eq!(
+        find("path:2024/ !logo"),
+        ["Design Team/docs/2024/brief.txt"]
+    );
+    let either = [
+        "Design Team/docs/2024/brief.txt",
+        "Design Team/docs/2024/logo (1).png",
+    ];
+    assert_eq!(find("path:2024/|path:nothing/"), either);
+    assert_eq!(find("path:docs/2024"), either);
+}
+
+// The very paths that have the text in them, whatever it is.
+#[test]
+fn a_path_is_found_wherever_the_text_is_in_it() {
+    let names = ["a", "ab", "b a", "ba", "\u{e9}a", "a.b"];
+    let mut all = vec![];
+    for x in names {
+        all.push(format!("{x}/"));
+        for y in names {
+            all.push(format!("{x}/{y}/"));
+            all.extend(names.map(|z| format!("{x}/{y}/{z}")));
+        }
+    }
+    let (home, data) = home(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    let root = format!(
+        "{}/",
+        home.to_str().unwrap().to_lowercase().replace('\\', "/")
+    );
+    let mut seed = 1_u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % n
+    };
+    for _ in 0..400 {
+        let text: String = (0..2 + next(5))
+            .map(|_| ['a', 'b', '/', ' '][next(4)])
+            .collect();
+        if !text.contains('/') {
+            continue;
+        }
+        let mut want: Vec<String> = all
+            .iter()
+            .filter(|p| format!("{root}{p}").replace('\u{e9}', "e").contains(&text))
+            .map(|p| p.trim_end_matches('/').to_owned())
+            .collect();
+        want.sort();
+        let r = q(&format!("\"{text}\""))
+            .search(data.clone(), || false)
+            .unwrap();
+        let mut found = paths(&r, &home);
+        found.sort();
+        assert_eq!(found, want, "{text:?}");
+        // One entry after the other, as letters are typed.
+        let was = q(&format!("\"{}\"", &text[..text.len() - 1]));
+        let earlier = was.search(data.clone(), || false).unwrap();
+        let now = q(&format!("\"{text}\""));
+        let r = now.follow(&was, &earlier, data.clone(), || false).unwrap();
+        assert_eq!(r.total, want.len(), "{text:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn both_slashes_are_one_on_windows() {
+    let (_, data) = home(DESIGN);
+    let count = |text: &str| q(text).search(data.clone(), || false).unwrap().total;
+    for text in [
+        "docs/brief",
+        r"docs\brief",
+        r"Design Team\docs/brief",
+        "C:/Users/me/Design Team/docs/brief",
+        r#""C:\Users\me\Design Team\docs\brief""#,
+        r"path:team/docs/ brief !path:2024\",
+        r"path:team\docs brief !path:2024/",
+    ] {
+        assert_eq!(count(text), 2, "{text}");
+    }
+    assert_eq!(count(r"C:\"), DESIGN.len());
+    // What a share leads to begins with two.
+    let share = PathBuf::from(r"\\server\files\Design Team");
+    let mut dir = Directory::new(Arc::from(share));
+    dir.push("brief.txt", false, 1, 1);
+    let data = Arc::new(Snapshot::from_dirs(vec![dir]));
+    for text in [
+        r"\\server\files\Design Team\brief.txt",
+        "//server/files/design",
+    ] {
+        assert_eq!(q(text).search(data.clone(), || false).unwrap().total, 1);
+    }
+}
+
+#[test]
+fn close_matches_agree_with_the_filters_too() {
+    let (home, data) = home(DESIGN);
+    let find = |text: &str| {
+        let query = q(text);
+        assert_eq!(
+            query.search(data.clone(), || false).unwrap().total,
+            0,
+            "{text}"
+        );
+        let found = query.loosely(data.clone(), || false);
+        paths(&found.unwrap_or_default(), &home)
+    };
+    let logo = ["Design Team/docs/2024/logo (1).png"];
+    for text in [
+        "docs logo",
+        "docs logo ext:png",
+        "docs logo size:1",
+        "docs logo date:1970",
+        "docs logo file:",
+        "docs logo !draft",
+        "docs logo -old/",
+        "docs logo path:2024",
+        "docs logo path:2024/ !path:draft",
+        "team/ 2024 logo ext:png",
+        "design 2024/logo",
+    ] {
+        assert_eq!(find(text), logo, "{text}");
+    }
+    assert_eq!(find("team 2024 folder:"), ["Design Team/docs/2024"]);
+    for text in [
+        "docs logo ext:txt",
+        "docs logo size:2",
+        "docs logo date:2020",
+        "docs logo folder:",
+        "docs logo !png",
+        "docs logo -docs/",
+        "docs logo !path:docs",
+        "docs logo -<x docs/>",
+        // These are never loosened.
+        "docs logo regex:g",
+        "docs logo <png|jpg>",
+        "docs logo|zz",
+        "ext:png !logo",
+    ] {
+        assert_eq!(find(text), [""; 0], "{text}");
+    }
+    // One word that is the starts of others, too.
+    let find = |text: &str| q(text).loosely(data.clone(), || false).map(|r| r.total);
+    assert_eq!(find("dbr"), Some(1));
+    assert_eq!(find("dbr ext:txt"), Some(1));
+    assert_eq!(find("dbr ext:png"), None);
+}

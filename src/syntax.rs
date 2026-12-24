@@ -3,7 +3,8 @@
 //! closer than a space does: `a b|c` is a, and b or c, as in Everything.
 //! `<` and `>` group, and so do parentheses with a `|` inside. Any others are
 //! part of a name, as in `report (1).pdf`. `-` or `!` before a term turns it
-//! around. What stands in quotes is only text.
+//! around. What stands in quotes is only text. A word with a slash in it is
+//! about the whole path, as no name can hold one.
 use crate::{
     content::Needle,
     filters,
@@ -23,7 +24,9 @@ pub(crate) enum Field {
     Glob(Glob),
     // Text in the path of the folder, and for one among alternatives which
     // bit of `Under` tells whether it is there.
-    Path(Finder<'static>, u8),
+    Path(Above, u8),
+    // What a name begins or ends with, after a slash or before one.
+    Called(Called),
     Extension(Vec<String>),
     // From, to and with the ends. The last says whether only folders can
     // agree with what stands around it, so that it is about what a folder
@@ -100,6 +103,86 @@ const ELSEWHERE: &[&str] = &[
     "ww",
 ];
 
+/// Text asked of the path of the folder an entry is in, which is folded and
+/// ends with a slash.
+pub(crate) struct Above {
+    text: Finder<'static>,
+    // Only at the end of it, and not anywhere.
+    ends: bool,
+}
+
+impl Above {
+    fn new(text: &str, ends: bool) -> Self {
+        let text = Finder::new(text).into_owned();
+        Self { text, ends }
+    }
+
+    pub fn is_in(&self, path: &[u8]) -> bool {
+        self.find(path, 0).is_some()
+    }
+
+    /// Where it ends in `path`, of which it is not in the part before `from`.
+    pub fn find(&self, path: &[u8], from: usize) -> Option<usize> {
+        let len = self.text.needle().len();
+        if self.ends {
+            return path.ends_with(self.text.needle()).then_some(path.len());
+        }
+        // A match may begin in that part.
+        let from = (from + 1).saturating_sub(len.max(1));
+        self.text.find(&path[from..]).map(|at| from + at + len)
+    }
+
+    // Whether every path the other one is in has this too.
+    fn covers(&self, other: &Self) -> bool {
+        let (a, b) = (&self.text, other.text.needle());
+        match self.ends {
+            true => other.ends && b.ends_with(a.needle()),
+            false => a.find(b).is_some(),
+        }
+    }
+}
+
+pub(crate) struct Called {
+    text: String,
+    // Whether the name begins with it, ends with it, or is it.
+    first: bool,
+    last: bool,
+}
+
+impl Called {
+    pub fn is_match(&self, name: &[u8]) -> bool {
+        let text = self.text.as_bytes();
+        (!self.first || name.starts_with(text))
+            && (!self.last || name.ends_with(text))
+            && !(self.first && self.last && name.len() != text.len())
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    // Whether every name the other one matches is matched by this too.
+    fn covers(&self, other: &Self) -> bool {
+        let whole = other.first && other.last;
+        match (self.first, self.last) {
+            (true, true) => whole && self.text == other.text,
+            (true, _) => other.first && other.text.starts_with(&self.text),
+            _ => other.last && other.text.ends_with(&self.text),
+        }
+    }
+}
+
+/// What parts the steps of a path here.
+pub(crate) const SLASH: char = std::path::MAIN_SEPARATOR;
+
+// Text of a path as the index has it: on Windows both slashes are one.
+fn path_text(text: &str) -> String {
+    match cfg!(windows) {
+        true => fold(&text.replace('/', "\\")),
+        false => fold(text),
+    }
+}
+
 pub(crate) struct Glob {
     pattern: Vec<u8>,
     // The longest text every match has in it.
@@ -140,7 +223,7 @@ impl Field {
         match self {
             Field::Folder | Field::Size(..) | Field::Date(..) => 0,
             Field::Extension(_) => 1,
-            Field::Name(_) | Field::Path(..) => 2,
+            Field::Name(_) | Field::Path(..) | Field::Called(_) => 2,
             Field::Glob(_) => 3,
             Field::Regex(_) => 4,
             Field::Any(_) => 5,
@@ -158,8 +241,8 @@ pub(crate) fn any(terms: &[Term], is: &dyn Fn(&Field) -> bool) -> bool {
 }
 
 /// The texts alternatives ask of a folder's path, by the bit each has.
-pub(crate) fn paths(terms: &[Term]) -> Vec<&Finder<'static>> {
-    fn collect<'a>(terms: &'a [Term], into: &mut Vec<&'a Finder<'static>>) {
+pub(crate) fn paths(terms: &[Term]) -> Vec<&Above> {
+    fn collect<'a>(terms: &'a [Term], into: &mut Vec<&'a Above>) {
         for t in terms {
             match &t.field {
                 Field::Path(f, _) => into.push(f),
@@ -175,6 +258,16 @@ pub(crate) fn paths(terms: &[Term]) -> Vec<&Finder<'static>> {
         }
     }
     all
+}
+
+/// Whether something in a folder can agree with the terms, by what `under`
+/// tells of its path.
+pub(crate) fn possible(terms: &[Term], under: Under) -> bool {
+    terms.iter().all(|t| match &t.field {
+        Field::Path(_, bit) => (under >> bit & 1 != 0) != t.negate,
+        Field::Any(all) => all.iter().any(|terms| possible(terms, under)),
+        _ => true,
+    })
 }
 
 /// Whether whatever agrees with all of `now` agrees with `was` too. False
@@ -203,7 +296,8 @@ fn pair(now: &Term, was: &Term) -> bool {
         (Field::Word(a, was), Field::Word(b, now)) => holds(a, b) && now.narrows(was),
         (Field::Name(a), Field::Glob(b)) => b.holds(a),
         (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern && a.apart == b.apart,
-        (Field::Path(a, _), Field::Path(b, _)) => holds(a, b),
+        (Field::Path(a, _), Field::Path(b, _)) => a.covers(b),
+        (Field::Called(a), Field::Called(b)) => a.covers(b),
         (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
         (Field::Size(a, b, of), Field::Size(x, y, now)) => of == now && a <= x && y <= b,
         (Field::Folder, Field::Folder) => true,
@@ -304,6 +398,17 @@ enum End {
     At(usize),
 }
 
+// What plain words are to become.
+#[derive(Clone, Copy, PartialEq)]
+enum Words {
+    // `Name`, or what a path with a slash in it asks.
+    Names,
+    // `Word`.
+    Inside,
+    // `Name`, those with a slash too.
+    Loose,
+}
+
 struct Parser {
     text: Vec<char>,
     at: usize,
@@ -311,21 +416,22 @@ struct Parser {
     groups: std::collections::HashMap<usize, usize>,
     // The groups open around `at`.
     depth: usize,
-    // Whether plain words become `Word`.
-    inside: bool,
+    words: Words,
+    // Whether there was a `|` between two terms.
+    either: bool,
 }
 
 /// The terms of a query, all of which have to agree, or what is wrong with
 /// it in words for the person who typed it. `folders` says whether only
 /// folders are looked for.
 pub(crate) fn parse(text: &str, folders: bool) -> Result<Vec<Term>, String> {
-    read(text, folders, false)
+    Ok(read(text, folders, Words::Names)?.0)
 }
 
 /// The same with each plain word that text inside a file does for as well.
 /// None where there is no such word, or a pattern or `content:` beside it.
 pub(crate) fn parse_inside(text: &str, folders: bool) -> Option<Vec<Term>> {
-    let mut terms = read(text, folders, true).ok()?;
+    let mut terms = read(text, folders, Words::Inside).ok()?.0;
     // A name can only come from `*word*` here.
     let other = |f: &Field| {
         matches!(
@@ -338,6 +444,27 @@ pub(crate) fn parse_inside(text: &str, folders: bool) -> Option<Vec<Term>> {
     }
     settle(&mut terms, false);
     any(&terms, &|f| matches!(f, Field::Word(..))).then_some(terms)
+}
+
+/// The plain words of a query, which may be in the name or in the path of the
+/// folder, and the other terms. None where some term reads files, is a
+/// pattern or has alternatives.
+pub(crate) fn parse_loose(text: &str, folders: bool) -> Option<(Vec<Finder<'static>>, Vec<Term>)> {
+    let (terms, either) = read(text, folders, Words::Loose).ok()?;
+    let (mut words, mut rest) = (vec![], vec![]);
+    for t in terms {
+        match t.field {
+            Field::Name(f) if !t.negate => words.push(f),
+            _ => rest.push(t),
+        }
+    }
+    let other = |f: &Field| match f {
+        Field::Regex(_) | Field::Content(_) => true,
+        // A path left out with a group is not told apart here.
+        Field::Name(f) => f.needle().contains(&(SLASH as u8)),
+        _ => false,
+    };
+    (!either && !any(&rest, &other)).then_some((words, rest))
 }
 
 // Words left out are of names alone. So is one too short to tell a file by,
@@ -354,14 +481,16 @@ fn settle(terms: &mut [Term], long: bool) {
     }
 }
 
-fn read(text: &str, folders: bool, inside: bool) -> Result<Vec<Term>, String> {
+// The terms, and whether there was a `|` between any.
+fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, bool), String> {
     let text: Vec<char> = text.chars().collect();
     let mut parser = Parser {
         groups: brackets(&text),
         text,
         at: 0,
         depth: 0,
-        inside,
+        words,
+        either: false,
     };
     let mut all = Expr::All(parser.all(End::Text)?);
     all.weigh(folders);
@@ -369,7 +498,7 @@ fn read(text: &str, folders: bool, inside: bool) -> Result<Vec<Term>, String> {
     all.terms(false, &mut terms);
     let mut next = 0;
     number(&mut terms, false, &mut next)?;
-    Ok(terms)
+    Ok((terms, parser.either))
 }
 
 // Give each text that alternatives ask of a path the bit `paths` has it at.
@@ -378,7 +507,7 @@ fn number(terms: &mut [Term], inside: bool, next: &mut u8) -> Result<(), String>
         match &mut t.field {
             Field::Path(_, bit) if inside => {
                 if u32::from(*next) == Under::BITS {
-                    return Err("That is too many path: filters with | between them.".into());
+                    return Err("That is too many paths for one search.".into());
                 }
                 *bit = *next;
                 *next += 1;
@@ -450,10 +579,14 @@ impl Parser {
     // Everything up to `end`, and past it.
     fn all(&mut self, end: End) -> Result<Vec<Expr>, String> {
         let mut all = vec![];
+        // Where the plain words last read begin, in `all` and in the text,
+        // and where they end.
+        let mut run: Option<(usize, usize, usize)> = None;
         loop {
             // Terms with `|` between them, one of which may be missing while
             // it is still being typed.
             let mut either = vec![];
+            let (mut began, mut ended) = (self.at, self.at);
             loop {
                 self.space();
                 while self.text.get(self.at) == Some(&'|') {
@@ -463,20 +596,51 @@ impl Parser {
                 if self.ends(end) {
                     break;
                 }
+                began = self.at;
                 either.extend(self.one(end)?);
+                ended = self.at;
                 self.space();
                 if self.text.get(self.at) != Some(&'|') {
                     break;
                 }
             }
+            // The end of a group may be past that of the text.
+            let text = self.text.get(began..ended).unwrap_or_default();
+            let is_plain = matches!(&either[..], [e] if plain(e))
+                && !self.opens(began)
+                && !text.contains(&'"');
+            if is_plain {
+                let (first, from, _) = run.unwrap_or((all.len(), began, ended));
+                run = Some((first, from, ended));
+            } else if let Some(run) = run.take() {
+                self.spaced(&mut all, run);
+            }
+            self.either |= either.len() > 1;
             match either.len() {
                 0 | 1 => all.append(&mut either),
                 _ => all.push(Expr::Either(either)),
             }
             if self.ends(end) {
+                if let Some(run) = run {
+                    self.spaced(&mut all, run);
+                }
                 self.at += 1;
                 return Ok(all);
             }
+        }
+    }
+
+    // Plain words in a row, a slash among them, may be one path with spaces
+    // in it that nobody put in quotes.
+    fn spaced(&self, all: &mut Vec<Expr>, (first, from, to): (usize, usize, usize)) {
+        let text = &self.text[from..to];
+        if self.words == Words::Loose || all.len() - first < 2 || !text.iter().any(slash) {
+            return;
+        }
+        let text: Vec<Letter> = text.iter().map(|c| (*c, false)).collect();
+        if let Ok(Some(whole)) = term(&text, Words::Names) {
+            let apart = Expr::All(all.split_off(first));
+            all.push(Expr::Either(vec![apart, whole]));
         }
     }
 
@@ -546,7 +710,12 @@ impl Parser {
         {
             return Err("Put path: before each, as in <path:a|path:b>.".into());
         }
-        let found = term(word, self.inside)?;
+        // What is left out is left out by its whole path.
+        let words = match self.words {
+            Words::Loose if turned => Words::Names,
+            words => words,
+        };
+        let found = term(word, words)?;
         Ok(found.map(|e| match turned {
             true => Expr::Not(Box::new(e)),
             false => e,
@@ -585,14 +754,61 @@ fn kind(name: &str) -> bool {
     matches!(name, "file" | "files" | "folder" | "folders")
 }
 
-fn is(field: Field) -> Result<Option<Expr>, String> {
-    Ok(Some(Expr::Is(Box::new(Term {
+fn just(field: Field) -> Expr {
+    Expr::Is(Box::new(Term {
         field,
         negate: false,
-    }))))
+    }))
 }
 
-fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
+fn is(field: Field) -> Result<Option<Expr>, String> {
+    Ok(Some(just(field)))
+}
+
+// Whether a word came to be only text or a path, which has alternatives, or
+// a pattern after one.
+fn plain(e: &Expr) -> bool {
+    match e {
+        Expr::Is(t) => matches!(t.field, Field::Name(_) | Field::Word(..)),
+        Expr::Not(e) => plain(e),
+        Expr::Either(_) => true,
+        Expr::All(all) => {
+            matches!(&all[..], [Expr::Is(t), ..] if matches!(t.field, Field::Path(..)))
+        }
+    }
+}
+
+fn slash(c: &char) -> bool {
+    std::path::is_separator(*c)
+}
+
+// The ways a text with a slash in it is part of an entry's whole path: in
+// that of its folder, or up to its own name. A folder's ends with a slash.
+fn place(typed: &str) -> Vec<Expr> {
+    let text = path_text(typed);
+    let open = text.strip_suffix(SLASH).unwrap_or(&text);
+    let closed = open.len() < text.len();
+    let (head, tail) = open.split_at(open.rfind(SLASH).map_or(0, |at| at + 1));
+    let mut ways = vec![just(Field::Path(Above::new(&text, false), 0))];
+    if !tail.is_empty() {
+        let mut all = vec![];
+        if closed {
+            all.push(just(Field::Folder));
+        }
+        if !head.is_empty() {
+            all.push(just(Field::Path(Above::new(head, true), 0)));
+        }
+        all.push(just(Field::Called(Called {
+            text: tail.into(),
+            first: !head.is_empty(),
+            last: closed,
+        })));
+        ways.push(Expr::All(all));
+    }
+    ways
+}
+
+fn term(word: &[Letter], words: Words) -> Result<Option<Expr>, String> {
     let sign = |l: &Letter| !l.1 && matches!(l.0, '*' | '?');
     if let Some((name, value)) = filter(word) {
         let text: String = value.iter().map(|l| l.0).collect();
@@ -609,7 +825,7 @@ fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
             "path" if value.iter().any(sign) => {
                 return Err("path: takes plain text, without * or ?.".into());
             }
-            "path" => return is(Field::Path(Finder::new(&fold(&text)).into_owned(), 0)),
+            "path" => return is(Field::Path(Above::new(&path_text(&text), false), 0)),
             "regex" if text.contains("|regex:") => {
                 return Err("Put a space before the | between two regex: patterns.".into());
             }
@@ -632,7 +848,7 @@ fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
                     field: Field::Folder,
                     negate: name.starts_with("file"),
                 }));
-                return Ok(Some(match term(value, inside)? {
+                return Ok(Some(match term(value, words)? {
                     Some(e) => Expr::All(vec![folder, e]),
                     None => folder,
                 }));
@@ -645,6 +861,19 @@ fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
             _ => {}
         }
     }
+    // A pattern is for a name, and what stands before it for the folder.
+    if word.iter().any(sign)
+        && let Some(at) = word.iter().rposition(|l| slash(&l.0))
+        && !word[..at].iter().any(sign)
+        && at + 1 < word.len()
+    {
+        let head: String = word[..=at].iter().map(|l| l.0).collect();
+        let head = just(Field::Path(Above::new(&path_text(&head), false), 0));
+        let name = term(&word[at + 1..], words)?;
+        return Ok(Some(Expr::All(
+            [Some(head), name].into_iter().flatten().collect(),
+        )));
+    }
     if let [('*', false), ('.', false), rest @ ..] = word
         && !rest.is_empty()
         && !rest.iter().any(sign)
@@ -655,15 +884,29 @@ fn term(word: &[Letter], inside: bool) -> Result<Option<Expr>, String> {
         return is(glob(word, sign));
     }
     let typed: String = word.iter().map(|l| l.0).collect();
-    let text = fold(&typed);
+    let path = typed.chars().any(|c| slash(&c));
+    let text = if path {
+        path_text(&typed)
+    } else {
+        fold(&typed)
+    };
     if text.is_empty() {
         return Ok(None);
     }
     let name = Finder::new(&text).into_owned();
-    is(match inside {
-        true => Field::Word(name, Box::new(Needle::new(&typed))),
-        false => Field::Name(name),
-    })
+    let field = match words {
+        Words::Inside => Field::Word(name, Box::new(Needle::new(&typed))),
+        Words::Names | Words::Loose => Field::Name(name),
+    };
+    if !path || words == Words::Loose {
+        return is(field);
+    }
+    // No name has a slash in it, but the text in a file may.
+    let mut ways = place(&typed);
+    if words == Words::Inside {
+        ways.push(just(field));
+    }
+    Ok(Some(Expr::Either(ways)))
 }
 
 fn extensions(text: &str) -> Result<Option<Expr>, String> {
@@ -740,7 +983,17 @@ mod tests {
                     Field::Name(f) => format!("[{}]", text(f.needle())),
                     Field::Word(f, _) => format!("in[{}]", text(f.needle())),
                     Field::Glob(g) => format!("glob[{}]", text(&g.pattern)),
-                    Field::Path(f, _) => format!("path[{}]", text(f.needle())),
+                    Field::Path(f, _) => {
+                        let end = if f.ends { "$" } else { "" };
+                        format!("path[{}{end}]", text(f.text.needle()))
+                    }
+                    Field::Called(c) => {
+                        let (a, b) = (
+                            if c.first { "^" } else { "" },
+                            if c.last { "$" } else { "" },
+                        );
+                        format!("called[{a}{}{b}]", c.text)
+                    }
                     Field::Extension(all) => format!("ext[{}]", all.join(",")),
                     Field::Size(a, b, total) => {
                         format!("size{}[{a},{b}]", if *total { " in all" } else { "" })
@@ -917,6 +1170,62 @@ mod tests {
         ] {
             assert!(parse_inside(text, false).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_word_with_a_slash_is_about_the_path() {
+        let slashes = |text: &str| text.replace('/', &SLASH.to_string());
+        for (text, want) in [
+            (
+                "Docs/brief",
+                "<path[docs/brief] | path[docs/$] called[^brief]>",
+            ),
+            ("docs/", "<path[docs/] | folder called[docs$]>"),
+            (
+                "\"a b/docs/\"",
+                "<path[a b/docs/] | folder path[a b/$] called[^docs$]>",
+            ),
+            ("/", "path[/]"),
+            ("/a", "<path[/a] | path[/$] called[^a]>"),
+            ("!docs/a", "!path[docs/a] <!path[docs/$] | !called[^a]>"),
+            ("docs/*.pdf", "path[docs/] ext[pdf]"),
+            ("path:docs/ x", "path[docs/] [x]"),
+            // Words in a row may be one path with spaces in it.
+            (
+                "a b/c ext:txt",
+                "<[a] <path[b/c] | path[b/$] called[^c]> | path[a b/c] | path[a b/$] called[^c]> ext[txt]",
+            ),
+            ("\"a\" b/", "[a] <path[b/] | folder called[b$]>"),
+            // These are as they were.
+            ("a b", "[a] [b]"),
+            ("regex:a/b", "regex"),
+            ("content:a/b", "content"),
+        ] {
+            assert_eq!(shown(text), slashes(want), "{text}");
+        }
+        // The text in a file can have a slash.
+        let terms = parse_inside("km/h", false).unwrap();
+        assert!(any(&terms, &|f| matches!(f, Field::Word(..))));
+    }
+
+    #[test]
+    fn a_longer_path_narrows_a_shorter_one() {
+        let narrows = |now: &str, was: &str| {
+            let (now, was) = (parse(now, false).unwrap(), parse(was, false).unwrap());
+            was.iter().all(|w| implies(&now, w))
+        };
+        for text in ["/me/docs/brief.txt", "/me/a b/c"] {
+            for end in 2..text.len() {
+                let (was, now) = (&text[..end], &text[..=end]);
+                // Up to a slash it can be a file, which has none after it.
+                if !now.ends_with(['/', ' ']) {
+                    let quoted = |t: &str| format!("\"{t}\"");
+                    assert!(narrows(&quoted(now), &quoted(was)), "{now}");
+                }
+            }
+        }
+        assert!(!narrows("docs/", "docs/a"));
+        assert!(!narrows("docs/b", "a/docs/b"));
     }
 
     #[test]

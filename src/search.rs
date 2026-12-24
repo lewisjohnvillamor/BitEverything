@@ -4,7 +4,7 @@ use crate::{
     index::{Entry, Kind, Snapshot},
     pictures::words::Words,
     sizes::{Listed, Totals},
-    syntax::{self, Field, Term, Under, parse},
+    syntax::{self, Above, Field, SLASH, Term, Under, parse},
 };
 use memchr::memmem::Finder;
 use std::{
@@ -248,6 +248,7 @@ fn agrees(field: &Field, block: &Block, e: &Entry, takes: impl Fn() -> Option<u6
                 || e.case() == crate::index::ORIGINAL
                     && g.is_match_apart(|| crate::index::spelled(&block.names, e))
         }
+        Field::Called(c) => c.is_match(name()),
         // A pattern sees accents, which the folded name has shed where its
         // own spelling is kept.
         Field::Regex(r) if e.case() == crate::index::ORIGINAL => r.is_match(
@@ -297,13 +298,30 @@ fn all_agree(
     })
 }
 
+// A folder's path as terms are compared with it: folded, with the slash
+// that stands before what is in it.
+fn above(path: &[u8]) -> Vec<u8> {
+    let mut folded = match path.is_ascii() {
+        true => path.to_ascii_lowercase(),
+        false => crate::index::fold(&String::from_utf8_lossy(path)).into(),
+    };
+    close(&mut folded);
+    folded
+}
+
+fn close(path: &mut Vec<u8>) {
+    if path.last() != Some(&(SLASH as u8)) {
+        path.push(SLASH as u8);
+    }
+}
+
 // Which of the texts that alternatives ask of a path this one has.
-fn under(texts: &[&Finder<'static>], path: &[u8]) -> Under {
+fn under(texts: &[&Above], path: &[u8]) -> Under {
     if texts.is_empty() {
         return 0;
     }
-    let folded = crate::index::fold(&String::from_utf8_lossy(path));
-    let has = |f: &&Finder| Under::from(f.find(folded.as_bytes()).is_some());
+    let folded = above(path);
+    let has = |f: &&Above| Under::from(f.is_in(&folded));
     texts.iter().rev().fold(0, |all, f| all << 1 | has(f))
 }
 
@@ -345,6 +363,7 @@ impl<'a> Way<'a> {
         if finders.is_empty() {
             let text = terms.iter().find_map(|t| match &t.field {
                 Field::Glob(g) if !t.negate && !g.literal().is_empty() => Some(g.literal()),
+                Field::Called(c) if !t.negate => Some(c.text()),
                 _ => None,
             });
             finders.extend(text.map(|t| Finder::new(t.as_bytes()).into_owned()));
@@ -752,7 +771,7 @@ fn trim(hits: &mut Vec<Hit>, limit: usize, order: &Order<'_>) {
 struct Trail<'a> {
     terms: &'a [Term],
     path: Vec<u8>,
-    // The path folded, for as long as it is plain ASCII.
+    // The path folded, for as long as it is plain ASCII, and a slash.
     folded: Vec<u8>,
     // Where the first match of each term in `folded` ends.
     ends: Vec<Option<usize>>,
@@ -776,22 +795,22 @@ impl<'a> Trail<'a> {
         if !rest.is_ascii() {
             self.folded.clear();
             self.ends.fill(None);
-            let folded = crate::index::fold(&String::from_utf8_lossy(&self.path));
-            return self.terms.iter().all(|t| {
-                matches!(&t.field, Field::Path(f, _) if f.find(folded.as_bytes()).is_some() != t.negate)
-            });
+            let folded = above(&self.path);
+            return self
+                .terms
+                .iter()
+                .all(|t| matches!(&t.field, Field::Path(f, _) if f.is_in(&folded) != t.negate));
         }
         self.folded.extend(rest.iter().map(u8::to_ascii_lowercase));
+        close(&mut self.folded);
         let mut all = true;
         for (t, end) in self.terms.iter().zip(&mut self.ends) {
             let Field::Path(f, _) = &t.field else {
                 continue;
             };
-            let len = f.needle().len();
             if end.is_none_or(|e| e > shared) {
                 // No match lies within what is shared alone.
-                let from = (shared + 1).saturating_sub(len.max(1));
-                *end = f.find(&self.folded[from..]).map(|at| from + at + len);
+                *end = f.find(&self.folded, shared);
             }
             all &= end.is_some() != t.negate;
         }
@@ -1033,23 +1052,30 @@ impl Query {
 
     /// What a query that found nothing may have meant. Several words may name
     /// the folder too, as `atlas readme` does Atlas/README.md. One word may
-    /// be the starts of words, as `qr26` is of Quarterly Report 2026. None
-    /// when there is nothing like it either.
+    /// be the starts of words, as `qr26` is of Quarterly Report 2026. Filters
+    /// and words left out hold as they are. None when there is nothing like it
+    /// either.
     pub fn loosely(
         &self,
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
         let start = Instant::now();
-        let terms: Vec<Finder> = self
-            .terms()
-            .ok()?
+        let (terms, rest) = syntax::parse_loose(&self.text, self.kind == Some(Kind::Folder))?;
+        let (paths, rest): (Vec<_>, Vec<_>) = rest
             .into_iter()
-            .map(|t| match t.field {
-                Field::Name(f) if !t.negate => Some(f),
-                _ => None,
+            .partition(|t| matches!(t.field, Field::Path(..)));
+        let texts = syntax::paths(&rest);
+        // Of a word with a slash in it, what the folder's path is to end with
+        // and the name to begin with.
+        let edges: Vec<Option<(&[u8], Finder)>> = terms
+            .iter()
+            .map(|f| {
+                let word = f.needle();
+                let (head, tail) = word.split_at(memchr::memrchr(SLASH as u8, word)? + 1);
+                (!tail.is_empty()).then(|| (head, Finder::new(tail).into_owned()))
             })
-            .collect::<Option<_>>()?;
+            .collect();
         let short = match &terms[..] {
             _ if !self.within.is_empty() || terms.len() > 16 => return None,
             [] => return None,
@@ -1063,6 +1089,7 @@ impl Query {
             _ => None,
         };
         let order = self.order(&snapshot);
+        let weighs = syntax::any(&rest, &|f| matches!(f, Field::Size(.., true)));
         let look = |shelves: &std::ops::Range<usize>| -> Option<(usize, Vec<Hit>)> {
             let (mut total, mut hits) = (0, vec![]);
             let mut path = Vec::new();
@@ -1074,22 +1101,37 @@ impl Query {
                 let names = block.names.as_bytes();
                 let mut walk = block.paths();
                 let mut listed = order.listed(block);
+                let weighed = order.totals.as_deref().filter(|_| weighs);
+                let weighed = weighed.map(|totals| RefCell::new(Listed::new(totals, block)));
                 let mut vendors = Vendors::default();
                 let mut at = 0;
                 for fi in snapshot.live(si, self.scope.as_deref()) {
                     // The terms the folder's own path has, a bit each.
                     let mut has = 0_u16;
-                    if short.is_none() {
+                    // Those of which it has the end.
+                    let mut ends = 0_u16;
+                    let mut beneath = 0;
+                    if short.is_none() || !paths.is_empty() || !texts.is_empty() {
                         while at <= fi {
                             walk.next_into(&mut path);
                             at += 1;
                         }
-                        let folded = crate::index::fold(&String::from_utf8_lossy(&path));
-                        for (i, f) in terms.iter().enumerate() {
-                            has |= u16::from(f.find(folded.as_bytes()).is_some()) << i;
+                        let folded = above(&path);
+                        let holds = |t: &Term| match &t.field {
+                            Field::Path(f, _) => f.is_in(&folded) != t.negate,
+                            _ => true,
+                        };
+                        if !paths.iter().all(holds) {
+                            continue;
+                        }
+                        beneath = under(&texts, &path);
+                        for (i, (f, edge)) in terms.iter().zip(&edges).enumerate() {
+                            has |= u16::from(f.find(&folded).is_some()) << i;
+                            let edge = edge.as_ref().is_some_and(|e| folded.ends_with(e.0));
+                            ends |= u16::from(edge) << i;
                         }
                         // No name has them all, so the folder has to help.
-                        if has == 0 {
+                        if short.is_none() && has | ends == 0 {
                             continue;
                         }
                     }
@@ -1108,18 +1150,32 @@ impl Query {
                                 let start = e.start as usize;
                                 let name = &names[start..start + e.len()];
                                 let mut here = 0_u16;
-                                for (i, f) in terms.iter().enumerate() {
-                                    here |= u16::from(f.find(name).is_some()) << i;
+                                for (i, (f, edge)) in terms.iter().zip(&edges).enumerate() {
+                                    let found = match edge {
+                                        Some((_, tail)) => {
+                                            ends >> i & 1 != 0 && name.starts_with(tail.needle())
+                                        }
+                                        None => f.find(name).is_some(),
+                                    };
+                                    here |= u16::from(found) << i;
                                 }
                                 // The name itself is at least one of them.
                                 if here == 0 || (here | has).count_ones() < terms.len() as u32 {
                                     continue;
                                 }
-                                let own = terms.iter().enumerate();
+                                let own = terms.iter().zip(&edges).enumerate();
                                 let own = own.filter(|(i, _)| here >> i & 1 != 0);
-                                fit(names, e, own.map(|(_, f)| (f, None)))
+                                let text = |(f, edge)| match edge {
+                                    &Some((_, ref tail)) => tail,
+                                    None => f,
+                                };
+                                fit(names, e, own.map(|(_, t)| (text(t), None)))
                             }
                         };
+                        let takes = || weighed.as_ref()?.borrow_mut().of(ei);
+                        if !all_agree(&rest, block, e, beneath, &takes, &mut |_| None) {
+                            continue;
+                        }
                         if *noisy.get_or_insert_with(|| {
                             block.noisy(fi)
                                 || block.vendored(fi) && vendors.hold(&snapshot, block, fi)
@@ -1622,6 +1678,14 @@ impl Query {
                 {
                     continue;
                 }
+                let mut has = vec![];
+                if !texts.is_empty() {
+                    let (mut walk, mut path) = (block.paths(), vec![]);
+                    has.extend((0..block.len()).map(|_| {
+                        walk.next_into(&mut path);
+                        under(&texts, &path)
+                    }));
+                }
                 // The entries of folders that can match, those of folders
                 // next to each other as one.
                 spans.clear();
@@ -1630,13 +1694,15 @@ impl Query {
                         || ranges
                             .iter()
                             .any(|r| r.start <= span.start && span.end <= r.end));
-                if all && paths.is_empty() {
+                if all && paths.is_empty() && has.is_empty() {
                     spans.push(0..block.entries.len());
                 } else {
                     let mut walk = block.paths();
                     let mut trail = Trail::new(&paths);
                     for fi in 0..block.len() {
-                        if !paths.is_empty() && !trail.step(&mut walk) {
+                        if !paths.is_empty() && !trail.step(&mut walk)
+                            || has.get(fi).is_some_and(|&u| !syntax::possible(&terms, u))
+                        {
                             continue;
                         }
                         let ordinal = shelf.start + fi;
@@ -1652,14 +1718,6 @@ impl Query {
                             _ => spans.push(r),
                         }
                     }
-                }
-                let mut has = vec![];
-                if !texts.is_empty() {
-                    let (mut walk, mut path) = (block.paths(), vec![]);
-                    has.extend((0..block.len()).map(|_| {
-                        walk.next_into(&mut path);
-                        under(&texts, &path)
-                    }));
                 }
                 let names = block.names.as_bytes();
                 // Where entry `i`'s name starts, or the names end.
@@ -2070,7 +2128,7 @@ struct Reading<'a> {
     snapshot: &'a Arc<Snapshot>,
     terms: &'a [Term],
     // What alternatives ask of a folder's path.
-    texts: &'a [&'a Finder<'static>],
+    texts: &'a [&'a Above],
     // How many of the best to keep, and how many of them a page shows.
     limit: usize,
     page: usize,
