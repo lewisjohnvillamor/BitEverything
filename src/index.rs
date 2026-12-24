@@ -1963,7 +1963,7 @@ impl Shard<'_> {
         // Comparing a location that comes and goes rests, but not the first
         // time, nor when another volume may have come in its place.
         let now = Instant::now();
-        let (mut until, mut rested) = (now, false);
+        let (mut until, mut first) = (now, false);
         for root in back {
             let which = system::identity(root);
             match self.rests.get(root) {
@@ -1972,7 +1972,7 @@ impl Shard<'_> {
                 }
                 _ => {
                     self.rests.insert(root.clone(), (now, which));
-                    rested = true;
+                    first = true;
                 }
             }
             self.owe(root);
@@ -1990,7 +1990,7 @@ impl Shard<'_> {
                     self.list(path);
                 }
             }
-        } else if rested {
+        } else if first {
             return self.compare();
         } else {
             (self.lost, self.proven, self.safe) = (true, false, None);
