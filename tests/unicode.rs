@@ -214,7 +214,9 @@ fn a_letter_no_keyboard_has_is_found_by_what_is_typed_for_it() {
 
 #[test]
 fn a_name_is_found_however_its_accents_are_written() {
-    let data = snapshot(Path::new("/data"), &NAMES);
+    // As the index holds a location: with the system's own slashes.
+    let root = if cfg!(windows) { r"C:\data" } else { "/data" };
+    let data = snapshot(Path::new(root), &NAMES);
     let resumes = sorted(&[
         "Résumé.pdf",
         "Re\u{301}sume\u{301} old.pdf",
