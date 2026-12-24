@@ -37,8 +37,9 @@
         <uap:DefaultTile Wide310x150Logo="Images\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
-        <!-- Off until the person turns it on in Settings, Apps, Startup. -->
-        <uap5:Extension Category="windows.startupTask">
+        <!-- Off until the person turns it on in Settings, Apps, Startup.
+             SignIn.exe only starts the app in the tray. -->
+        <uap5:Extension Category="windows.startupTask" Executable="SignIn.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:StartupTask TaskId="BitEverythingAtSignIn" Enabled="false" DisplayName="BitEverything" />
         </uap5:Extension>
         <!-- `bite` in any terminal. A package may give each app one alias

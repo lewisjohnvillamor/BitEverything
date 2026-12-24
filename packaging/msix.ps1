@@ -18,6 +18,14 @@ $layout = 'target/msix'
 Remove-Item -Recurse -Force $layout -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$layout/Images", dist | Out-Null
 Copy-Item target/BitEverything.exe, target/bite.exe, LICENSE, assets/Inter-OFL.txt $layout
+# What Windows starts at sign-in. It carries the manifest windows.ps1 made for
+# the command line tool, and needs no runtime of its own.
+$carry = if (Test-Path target/bite.res) {
+    '-C', "link-arg=$((Resolve-Path target/bite.res).Path)", '-C', 'link-arg=/MANIFEST:NO'
+}
+rustc --edition 2024 -C opt-level=s -C panic=abort -C strip=symbols -C target-feature=+crt-static `
+    @carry -o "$layout/SignIn.exe" packaging/msix/sign-in.rs
+if ($LASTEXITCODE) { throw 'Could not build the program for sign-in' }
 (Get-Content -Raw packaging/msix/AppxManifest.xml).Replace('VERSION', $version) |
     Set-Content -Encoding utf8 "$layout/AppxManifest.xml"
 
@@ -110,6 +118,31 @@ if ($Test) {
     if ($app -and $app.Path -notlike '*\WindowsApps\*') { throw "BitEverything runs from $($app.Path), not its package" }
     Write-Host "From the package: running $([bool]$app) (outside it: running $plainRuns)"
     if ($app) { $app | Format-Table Id, Path; $app | Stop-Process }
+    # What a sign-in starts has to start the app in the tray, in the package.
+    # Where the window cannot be shown the app ends soon, so look all along.
+    $begun = [Diagnostics.Stopwatch]::StartNew()
+    $seen = $null
+    $watch = Start-Job {
+        for ($i = 0; $i -lt 150; $i++) {
+            $found = Get-CimInstance Win32_Process -Filter "Name='BitEverything.exe'" |
+                Where-Object { $_.CommandLine -like '*--tray*' } | Select-Object -First 1
+            if ($found) { return $found.CommandLine }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    while ($watch.State -eq 'NotStarted') { Start-Sleep -Milliseconds 100 }
+    Start-Sleep 3
+    # A machine that is slow to look can miss a short run, so try it again.
+    while (-not $seen -and $begun.Elapsed.TotalSeconds -lt 25 -and $watch.State -eq 'Running') {
+        Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId BitEverything `
+            -Command "$($installed.InstallLocation)\SignIn.exe" -PreventBreakaway
+        $seen = $watch | Wait-Job -Timeout 5 | Receive-Job
+    }
+    if (-not $seen) { $seen = $watch | Wait-Job -Timeout 5 | Receive-Job }
+    $watch | Remove-Job -Force
+    Get-Process BitEverything -ErrorAction SilentlyContinue | Stop-Process -Force
+    if ($seen -notlike '*\WindowsApps\*--tray*') { throw "A sign-in did not start the app in the tray: '$seen'" }
+    Write-Host "At sign-in: $seen"
     # The command line search through its alias, from inside the package.
     $bite = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\bite.exe'
     & $bite --help | Select-Object -First 1

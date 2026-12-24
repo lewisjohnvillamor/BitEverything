@@ -117,9 +117,9 @@ fn remember(file: Option<PathBuf>) {
 }
 
 /// Find out whether this start is to stay in the tray: one at sign-in, by the
-/// startup entry or by the package's StartupTask.
+/// startup entry or by the starter in the Store package.
 pub fn begin() {
-    let quiet = std::env::args_os().any(|a| a == "--tray") || crate::activation::at_sign_in();
+    let quiet = std::env::args_os().any(|a| a == "--tray");
     QUIET.store(quiet, Ordering::Relaxed);
 }
 

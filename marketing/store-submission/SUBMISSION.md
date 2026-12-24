@@ -105,7 +105,7 @@ Source: the *Store certification check* run [50256239908](https://github.com/lew
 | PublisherDisplayName / DisplayName | `Lewis Software Solutions` / `BitEverything` | OK |
 | TargetDeviceFamily | `Windows.Desktop`, MinVersion `10.0.17763.0`, MaxVersionTested `10.0.26100.0` | OK |
 | Capabilities | only `rescap:runFullTrust` | OK, needs the justification below |
-| StartupTask | `TaskId="BitEverythingAtSignIn" Enabled="false" DisplayName="BitEverything"` | OK, off until the user turns it on |
+| StartupTask | `SignIn.exe`, which starts the app in the tray; `TaskId="BitEverythingAtSignIn" Enabled="false" DisplayName="BitEverything"` | OK, off until the user turns it on |
 | App execution aliases | `biteverything.exe` (app), `bite.exe` (console, `AppListEntry="none"`) | OK |
 | Administrator rights | No `requireAdministrator` manifest in either executable | OK |
 | Resources | `resources.pri` and `resources.scale-200.pri` present | OK |
