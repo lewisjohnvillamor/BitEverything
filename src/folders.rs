@@ -510,10 +510,6 @@ impl Block {
         }
     }
 
-    fn all_stale(&self) {
-        self.fresh.iter().for_each(|w| w.store(0, Relaxed));
-    }
-
     // Where folder i's names start and end in the block's names.
     pub(crate) fn names_of(&self, i: usize) -> std::ops::Range<usize> {
         let r = self.range(i);
@@ -1688,16 +1684,36 @@ impl Folders {
         }
     }
 
-    /// Mark every folder as not read by this process.
-    pub fn all_stale(&self) {
-        // The table as last frozen for a snapshot becomes a run on the next
-        // flush, so it is marked too.
-        for run in self.runs.iter().chain(&self.frozen) {
-            run.blocks.iter().for_each(|b| b.all_stale());
+    /// Mark every folder at or beneath `roots` as not to be trusted before it
+    /// is compared with the disk or read.
+    pub fn stale(&mut self, roots: &[PathBuf]) {
+        self.flush();
+        for run in &self.runs {
+            for o in roots.iter().flat_map(|root| run.subtree_of(root)) {
+                let (b, i) = run.locate(o);
+                run.blocks[b].set_fresh(i, false);
+            }
+        }
+    }
+
+    /// The folders at or beneath `roots` that a listing names and that are
+    /// not held themselves.
+    pub fn unheld(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut all = vec![];
+        for run in &self.runs {
+            for o in roots.iter().flat_map(|root| run.subtree_of(root)) {
+                if !run.dead(o) {
+                    all.extend(run.directory(o).folders());
+                }
+            }
         }
         for dir in self.table.values() {
-            dir.fresh.store(false, Relaxed);
+            if roots.iter().any(|root| dir.path.starts_with(root)) {
+                all.extend(dir.folders());
+            }
         }
+        all.retain(|path| !self.contains(path));
+        all
     }
 
     /// The path of the live folder with this id.
@@ -1968,6 +1984,14 @@ impl Folders {
         self.ids
     }
 
+    /// Know folders by id from here on, as when a journal can be read again.
+    pub fn keep_ids(&mut self) {
+        self.flush();
+        self.ids = true;
+        self.table_ids = Some(HashMap::new());
+        self.runs.iter_mut().for_each(Run::index_ids);
+    }
+
     /// Stop knowing folders by id, as when the journal is lost.
     pub fn drop_ids(&mut self) {
         self.ids = false;
@@ -2018,11 +2042,18 @@ impl Folders {
         out.finish()
     }
 
-    /// Every live folder in the order its id gives, as on a disk. The runs
-    /// are held as they are until `unpin`, so each place stays valid.
-    pub fn disk_order(&mut self, mask: u64) -> Vec<Place> {
+    /// Every live folder at or beneath `roots` in the order its id gives, as
+    /// on a disk. The runs are held as they are until `unpin`, so each place
+    /// stays valid.
+    pub fn disk_order(&mut self, mask: u64, roots: &[PathBuf]) -> Vec<Place> {
         self.pin();
         let mut all = self.places();
+        let within = |run: &Run| roots.iter().map(|root| run.subtree_of(root)).collect();
+        let within: Vec<Vec<_>> = self.runs.iter().map(within).collect();
+        all.retain(|(_, place)| match place {
+            Place::Run(r, o) => (within[*r as usize].iter()).any(|w| w.contains(&(*o as usize))),
+            Place::Table => false,
+        });
         all.sort_unstable_by_key(|p| p.0 & mask);
         all.into_iter().map(|p| p.1).collect()
     }
@@ -2714,16 +2745,17 @@ mod frozen_marks {
 
     // A distrust after a published view: every folder must read as stale.
     #[test]
-    fn all_stale_reaches_the_frozen_table() {
+    fn stale_reaches_the_frozen_table() {
         let mut folders = Folders::with_ids(false);
         let d = Directory::new(Arc::from(Path::new("/r")));
         d.fresh.store(true, Relaxed);
         folders.insert(Arc::new(d));
         let _published = folders.view();
-        folders.all_stale();
+        folders.stale(&["/r".into()]);
         assert_eq!(folders.fresh(Path::new("/r")), Some(false));
-        let order = folders.disk_order(u64::MAX);
+        let order = folders.disk_order(u64::MAX, &["/r".into()]);
         assert!(!folders.fresh_at(order[0]), "frozen copy still fresh");
+        assert!(folders.disk_order(u64::MAX, &["/s".into()]).is_empty());
     }
 }
 

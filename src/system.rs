@@ -298,6 +298,39 @@ pub fn device(path: &Path) -> Option<u64> {
     stamp(path).map(|s| s.volume)
 }
 
+/// What tells the volume at a location from any other, also after it was
+/// away: the number Windows gives it as it is formatted, on Linux the one the
+/// system lists a disk by or the server a share is on, and otherwise when its
+/// top folder was made. None when nothing does.
+pub fn identity(path: &Path) -> Option<u64> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hash = |name: &std::ffi::OsStr| {
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(name.as_encoded_bytes())
+    };
+    #[cfg(windows)]
+    return stamp(path).map(|s| hash(format!("{:x}", s.volume).as_ref()));
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(source) = mount(path).map(|m| m.source) {
+        if source.contains(':') || source.starts_with("//") {
+            return Some(hash(source.as_ref()));
+        }
+        let disk = std::fs::canonicalize(&source).ok();
+        let known = std::fs::read_dir("/dev/disk/by-uuid").into_iter().flatten();
+        let this = |link: &std::fs::DirEntry| {
+            disk.is_some() && std::fs::canonicalize(link.path()).ok() == disk
+        };
+        if let Some(link) = known.flatten().find(this) {
+            return Some(hash(&link.file_name()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let made = std::fs::metadata(path).ok()?.created().ok()?;
+        let made = made.duration_since(UNIX_EPOCH).ok()?;
+        (!made.is_zero()).then(|| hash(format!("{made:?}").as_ref()))
+    }
+}
+
 /// Whether every create, delete and rename inside a folder moves the
 /// folder's own times. FAT and exFAT make no such promise and a network
 /// server may answer from a cache, so those are always read again. None

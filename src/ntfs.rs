@@ -119,6 +119,25 @@ pub fn mend(tries: u32, was: (u64, i64), now: Option<(u64, i64)>, holds: bool) -
     }
 }
 
+/// Where to go on from in the journal of a volume that is back, or None when
+/// every folder has to be compared. `held` is the journal and the position its
+/// folders were exact for when it went away, `now` the journal it has and its
+/// newest position, and `holds` whether that one still has every record from
+/// `held` on.
+///
+/// This is as safe as going on at a launch. Windows gives a journal its
+/// number as it is made, so another volume, or one formatted or whose journal
+/// was made anew, has another number. A position past the newest one means
+/// the volume was set back to an earlier state. Another computer with Windows
+/// writes to the same journal, and its changes are among the records. Other
+/// systems write none, or do away with the journal. What they changed, and
+/// the rare rest, such as an exact copy of a volume, only a comparison of
+/// folder times can tell, so whoever goes on from here owes one.
+pub fn resume(held: Option<(u64, i64)>, now: Option<(u64, i64)>, holds: bool) -> Option<i64> {
+    let ((was, from), (id, newest)) = (held?, now?);
+    (holds && id == was && from <= newest).then_some(from)
+}
+
 #[cfg(windows)]
 pub use live::Volume;
 
@@ -365,10 +384,10 @@ mod live {
 }
 
 /// Only Windows hands out what this module reads.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, test)))]
 pub enum Volume {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, test)))]
 impl Volume {
     pub fn open(_: &std::path::Path) -> Option<Self> {
         None
@@ -401,6 +420,96 @@ impl Volume {
     }
 }
 
+#[cfg(all(test, not(windows)))]
+pub use made::Volume;
+
+/// A journal a test writes itself, so that what follows one can be tested
+/// where there is none.
+#[cfg(all(test, not(windows)))]
+pub mod made {
+    use super::{Change, NAMES};
+    use std::{
+        io,
+        path::{Path, PathBuf},
+        sync::Mutex,
+        time::Duration,
+    };
+
+    pub struct Journal {
+        /// The top folder of the volume it is on.
+        pub root: PathBuf,
+        pub id: u64,
+        /// The oldest position still held, and the folder each record names,
+        /// by its position.
+        pub first: i64,
+        pub records: Vec<u64>,
+    }
+
+    pub static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+
+    /// Write down that something in `folder` changed.
+    pub fn record(folder: &Path) {
+        let id = crate::system::stamp(folder).unwrap().id;
+        let mut journal = JOURNAL.lock().unwrap();
+        journal.as_mut().unwrap().records.push(id);
+    }
+
+    pub struct Volume;
+
+    // What `ask` finds out from the journal, if its volume is there.
+    fn with<T>(ask: impl FnOnce(&Journal) -> T) -> Option<T> {
+        let journal = JOURNAL.lock().unwrap();
+        journal.as_ref().filter(|j| j.root.exists()).map(ask)
+    }
+
+    impl Volume {
+        pub fn open(root: &Path) -> Option<Self> {
+            with(|j| root.starts_with(&j.root))?.then_some(Self)
+        }
+        pub fn journal(&self) -> Option<(u64, i64)> {
+            with(|j| (j.id, j.records.len() as i64))
+        }
+        pub fn holds(&self, id: u64, from: i64) -> bool {
+            let newest = |j: &Journal| j.records.len() as i64;
+            with(|j| id == j.id && (j.first..=newest(j)).contains(&from)) == Some(true)
+        }
+        pub fn changes(
+            &mut self,
+            id: u64,
+            from: i64,
+            mut each: impl FnMut(Change),
+        ) -> io::Result<(i64, bool)> {
+            if !self.holds(id, from) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            let records = with(|j| j.records[from as usize..].to_vec()).unwrap_or_default();
+            let next = from + records.len() as i64;
+            for (usn, parent) in (from..).zip(records) {
+                each(Change {
+                    usn,
+                    time: 0,
+                    id: 0,
+                    parent,
+                    reason: NAMES,
+                });
+            }
+            Ok((next, false))
+        }
+        pub fn since(&mut self, _: u64, _: Duration) -> io::Result<i64> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub fn survey(
+            &self,
+            _: &Path,
+            _: &crate::index::Settings,
+            _: &std::sync::atomic::AtomicBool,
+            _: usize,
+        ) -> Option<(Vec<crate::index::Directory>, usize)> {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +536,21 @@ mod tests {
             _ => Ok((from + 10, true)),
         };
         assert_eq!(follow(5, 100, &stop, fails), (25, false));
+    }
+
+    #[test]
+    fn a_volume_that_is_back_goes_on_only_in_its_own_journal() {
+        let (held, now) = (Some((1, 50)), Some((1, 90)));
+        assert_eq!(resume(held, now, true), Some(50));
+        assert_eq!(resume(held, held, true), Some(50));
+        // The records in between are gone.
+        assert_eq!(resume(held, now, false), None);
+        // Another volume or another journal, or one set back.
+        assert_eq!(resume(held, Some((2, 90)), true), None);
+        assert_eq!(resume(held, Some((1, 40)), true), None);
+        // It was not exact when it went, or its journal cannot be read.
+        assert_eq!(resume(None, now, true), None);
+        assert_eq!(resume(held, None, true), None);
     }
 
     #[test]

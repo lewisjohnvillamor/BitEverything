@@ -1047,7 +1047,7 @@ const QUICK: u32 = 4;
 
 const PATIENCE: Duration = Duration::from_secs(3);
 // How often an idle index looks whether its locations are where they were.
-const LOOK: Duration = Duration::from_secs(5);
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 // How often folders without a watch are compared with the disk.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const PATROL: Duration = Duration::from_secs(60);
@@ -1323,6 +1323,8 @@ fn load(
 ) -> (Option<bool>, Loaded) {
     #[cfg(test)]
     tests::slow(path);
+    #[cfg(test)]
+    drives::looked(path);
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
@@ -1360,6 +1362,8 @@ fn load(
             .entry(stamp.volume)
             .or_insert_with(|| system::dated(path))
     };
+    #[cfg(test)]
+    let dated = dated.map(|d| d && !drives::undated(path));
     // What a kernel makes up as it is asked is not for indexing.
     let Some(dated) = dated else {
         return (watch, Loaded::Gone);
@@ -1374,6 +1378,8 @@ fn load(
         return (watch, Loaded::Kept);
     }
     let mut skipped = 0;
+    #[cfg(test)]
+    drives::listed(path);
     let read = read(path.clone(), &stamp, settings, &mut skipped, stop);
     (watch, Loaded::Read(read, skipped))
 }
@@ -1466,11 +1472,19 @@ struct Shard<'a> {
     found: Found,
     // Folders reported to have changed.
     changes: Changes,
-    // Changes were lost, so one more pass over every folder is owed. It
-    // begins once the scan or pass under way is done, and not before the
-    // time given.
-    owed: bool,
+    // The locations one more pass is owed over, as changes there were lost
+    // or they were away. It begins once the scan or pass under way is done,
+    // and not before the time given.
+    owed: Vec<PathBuf>,
     resting: Instant,
+    // Whether that is because their listings may be wrong. A journal that
+    // was resumed vouches for them, but for what other systems wrote.
+    lost: bool,
+    // The locations that have been away, until when comparing each again
+    // rests, and which volume was there when that was last begun.
+    rests: HashMap<PathBuf, (Instant, Option<u64>)>,
+    // Neither the journal nor the file table is to be read.
+    bare: bool,
     // The pass over `order` makes up for lost changes, and how long
     // comparing its folders has taken so far.
     recheck: bool,
@@ -1483,6 +1497,8 @@ struct Shard<'a> {
     order: Vec<Place>,
     swept: usize,
     verified: usize,
+    // The locations `order` is about.
+    about: Vec<PathBuf>,
     // The journal and the position applied to the tree so far.
     journal: Option<(u64, i64)>,
     // Every listing is known to match the disk as of that position.
@@ -1557,6 +1573,7 @@ impl Shard<'_> {
         let copy = self.tree.dirs.copy_off(root);
         self.dormant.remove(root, |_, _| {});
         self.dormant.join(copy);
+        self.kept.retain(|c| c.root != *root);
         if let (Some((journal, _)), Some(next)) = (self.journal, self.safe) {
             self.kept.push(Cursor {
                 root: root.to_owned(),
@@ -1566,9 +1583,31 @@ impl Shard<'_> {
         }
     }
 
-    // Stop trusting every listing: compare each folder with the disk in
-    // disk order, then read again whatever that comparison could not prove.
+    // Whether the location that holds `path` has gone away, which it is then
+    // set aside for. What was just seen there may be the drive going, not
+    // files being deleted, and is to be forgotten.
+    fn left(&mut self, path: &Path) -> bool {
+        let Some(root) = self.roots.iter().find(|root| path.starts_with(root)) else {
+            return false;
+        };
+        let held = self.tree.dirs.id(root);
+        if held.is_none() || held == system::stamp(root).map(|s| s.id) {
+            return false;
+        }
+        self.retire(root);
+        self.tree.remove(root)
+    }
+
+    // Stop trusting every listing.
     fn distrust(&mut self) {
+        self.owed = self.roots.to_vec();
+        self.compare();
+    }
+
+    // As part of a scan, compare each folder a pass is owed over with the disk
+    // in disk order, then read again whatever that could not prove.
+    fn compare(&mut self) {
+        self.unline();
         self.begin();
         (self.proven, self.safe, self.settled) = (false, None, false);
         (self.checking, self.recheck) = (false, false);
@@ -1579,36 +1618,76 @@ impl Shard<'_> {
         }
     }
 
-    // Line up every folder to be compared with the disk. What was lost up
-    // to now is made up for by that.
+    // Line up every folder a pass is owed over. What was lost up to now is
+    // made up for by that.
     fn begin(&mut self) {
         self.tree.dirs.unpin();
-        self.tree.dirs.all_stale();
-        self.order = self.tree.dirs.disk_order(RECORD);
-        (self.swept, self.verified, self.owed) = (0, 0, false);
+        self.about = std::mem::take(&mut self.owed);
+        self.tree.dirs.stale(&self.about);
+        self.order = self.tree.dirs.disk_order(RECORD, &self.about);
+        (self.swept, self.verified, self.lost) = (0, 0, false);
+        self.took = Duration::ZERO;
+    }
+
+    // Give up what is lined up and owe it instead. The reading after the next
+    // pass goes on where this one ends it, so that it gets round to every
+    // folder however often that happens.
+    fn unline(&mut self) {
+        if self.order.is_empty() {
+            return;
+        }
+        if self.verified < self.order.len() {
+            self.offset = (self.offset + self.verified) % self.order.len();
+            (self.lost, self.proven, self.safe) = (true, false, None);
+        }
+        for root in std::mem::take(&mut self.about) {
+            self.owe(&root);
+        }
+        self.order = vec![];
+        (self.swept, self.verified, self.checking) = (0, 0, false);
+    }
+
+    fn owe(&mut self, root: &Path) {
+        if !self.owed.iter().any(|r| r == root) {
+            self.owed.push(root.to_owned());
+        }
+    }
+
+    // Comparing the locations lined up took this much more. Those that come
+    // and go rest for a multiple of all of it.
+    fn spent(&mut self, took: Duration) {
+        self.took += took;
+        let until = Instant::now() + rest(self.took, TIMES, RECHECK);
+        for root in &self.about {
+            if let Some(rests) = self.rests.get_mut(root) {
+                rests.0 = until;
+            }
+        }
     }
 
     // Reports of changes were dropped, so any folder may have changed. A scan
     // or pass under way is not begun again for that, or it would never end
     // where changes are lost all the time. Another pass follows it.
     fn lose(&mut self) {
-        (self.owed, self.proven, self.safe) = (true, false, None);
+        self.owed = self.roots.to_vec();
+        (self.lost, self.proven, self.safe) = (true, false, None);
     }
 
-    // Make up for lost changes: compare every folder with the disk in the
+    // Begin the pass that is owed: compare folders with the disk in the
     // background, while the results stay as settled as they were.
     fn recheck(&mut self) {
         let began = Instant::now();
-        // The reading after the last pass goes on where this one ends it,
-        // so that it gets round to every folder however often that happens.
-        if self.verified < self.order.len() {
-            self.offset = (self.offset + self.verified) % self.order.len();
-        }
+        self.unline();
+        let lost = self.lost;
         self.begin();
+        if !lost {
+            // Sizes and dates are right by the journal.
+            self.verified = self.order.len();
+        }
         (self.checking, self.recheck) = (!self.order.is_empty(), true);
         self.took = began.elapsed();
         self.resting = Instant::now() + RECHECK;
-        trace(|| format!("{:?}: checking for lost changes", self.roots));
+        trace(|| format!("{:?}: checking for lost changes", self.about));
     }
 
     // Take in what waits in `changes` for as long as a turn may take.
@@ -1632,7 +1711,9 @@ impl Shard<'_> {
                     .get(&path)?
                     .patch_files(&names, self.settings)
             });
-            if let Some(next) = next {
+            if next.is_some() && self.left(&path) {
+                changed = true;
+            } else if let Some(next) = next {
                 self.tree.insert(Arc::new(next));
                 self.changes.done(&path, at.elapsed());
                 changed = true;
@@ -1666,10 +1747,34 @@ impl Shard<'_> {
             let loaded = load(path, old.as_deref(), sweep, tree, settings, stop);
             (loaded, began.elapsed())
         });
-        let mut changed = false;
+        // All of it was read while the drive was there if it still is.
+        let mut asked = HashSet::new();
+        let mut away = vec![];
+        for ((old, path), ((_, loaded), _)) in jobs.iter().zip(&loaded) {
+            let root = self.roots.iter().find(|root| path.starts_with(root));
+            // Another folder in the place of a location is seen to below.
+            let same = match loaded {
+                Loaded::Kept => false,
+                Loaded::Read(Ok((dir, _)), _) => {
+                    root.is_none_or(|r| **r != **path)
+                        || old.as_ref().is_some_and(|old| old.id == dir.id)
+                }
+                _ => true,
+            };
+            if let Some(root) = root.filter(|_| same)
+                && asked.insert(root)
+                && self.left(root)
+            {
+                away.push(root);
+            }
+        }
+        let mut changed = !away.is_empty();
         for ((old, path), ((watch, loaded), took)) in jobs.into_iter().zip(loaded) {
             let began = Instant::now();
             let had = old.is_some();
+            if away.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
             if self.roots.iter().any(|root| **root == *path) {
                 match &loaded {
                     // Gone, or an empty folder where another was, as a
@@ -1703,7 +1808,7 @@ impl Shard<'_> {
     // Outside Linux one watch covers a whole location. Set it on every
     // location already held before any folder is compared with the disk,
     // whichever of them comes first there.
-    fn guard(&mut self) {
+    fn guard(&mut self, roots: &[PathBuf]) {
         let Some(watcher) = self
             .tree
             .watcher
@@ -1712,7 +1817,7 @@ impl Shard<'_> {
         else {
             return;
         };
-        for root in self.roots {
+        for root in roots {
             // A location that has gone away is no failure to watch.
             if self.tree.dirs.contains(root) {
                 let path = Arc::from(root.as_path());
@@ -1801,23 +1906,18 @@ impl Shard<'_> {
     // Locations come and go without a word: a drive is unplugged or comes
     // back, a folder above one is renamed. Compare each with what is held.
     // Returns whether anything the index holds has changed.
-    fn look(&mut self) -> bool {
-        let mut changed = false;
+    fn look(&mut self, volume: &mut Option<Volume>, catching: &mut bool) -> bool {
+        let (mut changed, mut back) = (false, vec![]);
         for root in self.roots {
             let now = system::stamp(root).map(|s| s.id);
             if now == self.tree.dirs.id(root) {
                 continue;
             }
+            // What comes in the place of another drive may date its folders
+            // differently.
+            self.tree.dated.lock().unwrap().clear();
             if now.is_some() && now == self.dormant.id(root) {
-                // Back as it was known. Take up what was set aside for it,
-                // and check that against the disk.
-                self.tree.remove(root);
-                let back = self.dormant.split_off(root);
-                self.tree.dirs.join(back);
-                self.kept.retain(|c| c.root != *root);
-                self.restored = true;
-                self.distrust();
-                self.guard();
+                back.push(root.clone());
             } else if now.is_some() && self.tree.dirs.id(root).is_none() {
                 // A location that was not there before is scanned like one
                 // there at the launch, once it is known that it can be read.
@@ -1829,7 +1929,110 @@ impl Shard<'_> {
                 self.found.push(0, root.clone());
             }
         }
-        changed
+        if back.is_empty() {
+            return changed;
+        }
+        self.take_back(&back, volume, catching);
+        true
+    }
+
+    // These locations are back as they were known. Take up what was set aside
+    // for them, and check it by the journal or by comparing it with the disk.
+    fn take_back(&mut self, back: &[PathBuf], volume: &mut Option<Volume>, catching: &mut bool) {
+        // Folders are lined up by where they are held, which changes now.
+        self.unline();
+        for root in back {
+            self.tree.remove(root);
+        }
+        let from = self.resume(back, volume);
+        for root in back {
+            let was = self.dormant.split_off(root);
+            self.tree.dirs.join(was);
+            self.kept.retain(|c| c.root != *root);
+        }
+        self.tree.dirs.stale(back);
+        self.restored = true;
+        self.guard(back);
+        // A drive can go while its folders are being read. One that a listing
+        // names and that was never read shows by no time and in no journal.
+        for path in self.tree.dirs.unheld(back) {
+            if self.settings.allows(&path) {
+                self.pending.push(0, path);
+            }
+        }
+        // Comparing a location that comes and goes rests, but not the first
+        // time, nor when another volume may have come in its place.
+        let now = Instant::now();
+        let (mut until, mut rested) = (now, false);
+        for root in back {
+            let which = system::identity(root);
+            match self.rests.get(root) {
+                Some((rests, was)) if *rests > now && which.is_some() && *was == which => {
+                    until = until.max(*rests);
+                }
+                _ => {
+                    self.rests.insert(root.clone(), (now, which));
+                    rested = true;
+                }
+            }
+            self.owe(root);
+        }
+        trace(|| {
+            let rest = until - now;
+            format!("{back:?}: back, journal from {from:?}, {rest:.1?} of rest")
+        });
+        if from.is_some() {
+            // The comparison follows in the background, as at a launch.
+            *catching = true;
+            for path in self.tree.dirs.undated() {
+                self.list(path);
+            }
+        } else if rested {
+            return self.compare();
+        } else {
+            (self.lost, self.proven, self.safe) = (true, false, None);
+        }
+        self.resting = self.resting.max(until);
+    }
+
+    // Go on in the journal from where these locations, about to be taken back,
+    // were exact. Returns that position, or None if every folder has to be
+    // compared instead.
+    fn resume(&mut self, back: &[PathBuf], volume: &mut Option<Volume>) -> Option<i64> {
+        // One watcher or journal serves all locations here. While others are
+        // held it stays the one there is.
+        let others = !self.tree.dirs.is_empty();
+        if self.bare || (others && self.journal.is_none()) {
+            return None;
+        }
+        // The handle there was does not outlive the drive going away.
+        let again = Volume::open(back.first()?)?;
+        let (id, newest) = again.journal()?;
+        if others && self.journal.is_some_and(|j| j.0 != id) {
+            return None;
+        }
+        let held = |root: &PathBuf| {
+            let was = (self.kept.iter().find(|c| c.root == *root)).map(|c| (c.journal, c.next));
+            let holds = was.is_some_and(|(id, from)| again.holds(id, from));
+            ntfs::resume(was, Some((id, newest)), holds)
+        };
+        let from: Option<Vec<i64>> = back.iter().map(held).collect();
+        let from = from.and_then(|all| all.into_iter().min());
+        *volume = Some(again);
+        if !others {
+            self.tree.watcher = None;
+            self.tree.watch_failed = false;
+            self.tree.dirs.keep_ids();
+            self.journal = Some((id, from.unwrap_or(newest)));
+            (self.proven, self.safe) = (from.is_some(), from);
+            self.owed.clear();
+            self.lost = false;
+        } else if let (Some(from), Some((_, at))) = (from, &mut self.journal) {
+            // Taking in again what the others know already changes nothing.
+            *at = from.min(*at);
+            self.safe = self.safe.map(|safe| safe.min(from));
+        }
+        from
     }
 
     // Queue a folder to be read again before the scan is done.
@@ -1842,7 +2045,7 @@ impl Shard<'_> {
     // someone empties, a location that is an empty folder after that has gone
     // away, and one that is as it was set aside is back.
     // Returns whether anything the index holds has changed.
-    fn mounted(&mut self, path: PathBuf) -> bool {
+    fn mounted(&mut self, path: PathBuf, volume: &mut Option<Volume>, catching: &mut bool) -> bool {
         if self.roots.contains(&path)
             && let Some(now) = system::stamp(&path).map(|s| s.id)
             && self.tree.dirs.id(&path).is_some_and(|held| held != now)
@@ -1850,7 +2053,8 @@ impl Shard<'_> {
             if is_empty(&path) {
                 self.retire(&path);
             } else if self.dormant.id(&path) == Some(now) {
-                return self.look();
+                // Not in the middle of a scan. It is looked at again after.
+                return self.settled && self.look(volume, catching);
             }
         }
         self.note(path, true)
@@ -1873,7 +2077,11 @@ impl Shard<'_> {
             }
         }
         if self.tree.dirs.contains(&path) && (structural || !path.exists()) {
-            if self.roots.contains(&path) && !path.exists() {
+            let root = self.roots.contains(&path);
+            if !root && self.left(&path) {
+                return true;
+            }
+            if root && !path.exists() {
                 self.retire(&path);
             }
             self.tree.remove(&path);
@@ -1998,8 +2206,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         pending: Queue::default(),
         found: Found::default(),
         changes: Changes::default(),
-        owed: false,
+        owed: vec![],
         resting: Instant::now(),
+        lost: false,
+        rests: HashMap::new(),
+        bare,
         recheck: false,
         took: Duration::ZERO,
         // Start the background pass somewhere new each launch, so short
@@ -2010,6 +2221,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         order: vec![],
         swept: 0,
         verified: 0,
+        about: vec![],
         journal,
         proven: false,
         safe: None,
@@ -2151,7 +2363,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         volume.as_ref()?.holds(id, from).then_some(from)
     });
     let mut catching = false;
-    s.guard();
+    s.guard(roots);
     if let (Some(from), Some((id, _))) = (resume, s.journal) {
         s.journal = Some((id, from));
         (s.proven, s.safe) = (true, Some(from));
@@ -2166,7 +2378,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         // folder's time is still compared in the background, so that such
         // changes surface as well.
         if threads > 1 {
-            s.order = s.tree.dirs.disk_order(RECORD);
+            s.about = roots.to_vec();
+            s.order = s.tree.dirs.disk_order(RECORD, roots);
             (s.verified, s.checking) = (s.order.len(), true);
         }
     } else if s.tree.dirs.any_stale() {
@@ -2230,14 +2443,18 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             // Names are right from here. Whoever shares this disk need not
             // wait for the background pass as well.
             done.store(true, Ordering::Relaxed);
-            if s.owed && !waiting && s.swept >= s.order.len() && Instant::now() >= s.resting {
+            if !s.owed.is_empty()
+                && !waiting
+                && s.swept >= s.order.len()
+                && Instant::now() >= s.resting
+            {
                 s.recheck();
             }
         }
         let sweeping = s.swept < s.order.len();
         let unread = !s.found.is_empty();
         let busy = working || sweeping || unread;
-        if !busy && !s.owed && s.verified >= s.order.len() && !s.proven {
+        if !busy && !s.lost && s.verified >= s.order.len() && !s.proven {
             // Nothing is left unchecked. From here a journal position is
             // enough to resume.
             s.proven = true;
@@ -2329,7 +2546,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             } else if s.swept.min(s.verified) < s.order.len() {
                 pause = pause.min(until(reading));
             }
-            if s.owed {
+            if !s.owed.is_empty() && s.swept >= s.order.len() {
                 pause = pause.min(until(s.resting));
             }
             if show || changed {
@@ -2373,7 +2590,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         for change in heard {
             match change {
                 watch::Change::At(path, named) => changed |= s.note(path, named),
-                watch::Change::Mount(path) => changed |= s.mounted(path),
+                watch::Change::Mount(path) => {
+                    changed |= s.mounted(path, &mut volume, &mut catching);
+                }
                 watch::Change::Lost => s.lose(),
             }
         }
@@ -2433,11 +2652,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                     Mend::Anew(id, next) => (volume, s.journal) = (again, Some((id, next))),
                     Mend::Without => {
                         // Fall back to watching.
-                        (volume, s.journal) = (None, None);
+                        (volume, s.journal, tries) = (None, None, 0);
                         s.tree.dirs.drop_ids();
                         s.tree.watcher = Watcher::new();
                         s.tree.watch_failed = s.tree.watcher.is_none();
-                        s.guard();
+                        s.guard(roots);
                     }
                 }
                 if next != Mend::Again {
@@ -2472,10 +2691,14 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         let working = working || catching || !s.settled;
         if !working && s.swept >= s.order.len() && looked.elapsed() >= LOOK {
             looked = Instant::now();
-            changed |= s.look();
+            changed |= s.look(&mut volume, &mut catching);
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if !working && s.swept >= s.order.len() && s.journal.is_none() {
+        if !working
+            && s.swept >= s.order.len()
+            && !s.owed.iter().any(|r| s.rests.contains_key(r))
+            && s.journal.is_none()
+        {
             changed |= s.patrol(every);
         }
 
@@ -2505,10 +2728,10 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 }
                 most *= 2;
             }
+            let took = began.elapsed();
+            s.spent(took);
             if s.checking {
                 // At half speed.
-                let took = began.elapsed();
-                s.took += took;
                 reading = Instant::now() + took;
                 if s.swept == s.order.len() {
                     s.checking = false;
@@ -2543,8 +2766,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                     changed |= s.read(vec![Arc::from(path.as_path())], Why::Look);
                 }
             }
-            let times = if s.recheck { TIMES } else { 1 };
-            reading = Instant::now() + began.elapsed() * times;
+            let (took, times) = (began.elapsed(), if s.recheck { TIMES } else { 1 });
+            reading = Instant::now() + took * times;
+            s.spent(took);
         }
         if s.swept >= s.order.len() && s.verified >= s.order.len() && !s.order.is_empty() {
             s.order = vec![];
@@ -2849,6 +3073,9 @@ pub fn run(
         }
     });
 }
+
+#[cfg(test)]
+mod drives;
 
 #[cfg(all(test, unix))]
 #[test]

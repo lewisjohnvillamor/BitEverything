@@ -1,0 +1,453 @@
+//! Locations that come and go, and many that change at once. Reads are
+//! counted here, so that how much work was done does not depend on how fast
+//! the machine is.
+use super::*;
+
+// Folders beneath a name like this keep times nobody can rely on, as on exFAT.
+const UNDATED: &str = "bit-undated-";
+pub fn undated(path: &Path) -> bool {
+    path.to_string_lossy().contains(UNDATED)
+}
+
+// How often each folder was looked at and listed, in the tests that ask.
+type Counts = BTreeMap<PathBuf, (usize, usize)>;
+static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
+
+fn count(path: &Path, add: impl Fn(&mut (usize, usize))) {
+    if let Some(all) = COUNTS.lock().unwrap().as_mut() {
+        add(all.entry(path.to_owned()).or_default());
+    }
+}
+pub fn looked(path: &Path) {
+    count(path, |c| c.0 += 1);
+}
+pub fn listed(path: &Path) {
+    count(path, |c| c.1 += 1);
+}
+
+// Folders looked at and listed beneath `at` since this was last asked.
+fn counted(at: &Path) -> (usize, usize) {
+    let mut all = COUNTS.lock().unwrap();
+    let mut sum = (0, 0);
+    all.get_or_insert_default().retain(|path, c| {
+        let here = path.starts_with(at);
+        if here {
+            sum = (sum.0 + c.0, sum.1 + c.1);
+        }
+        !here
+    });
+    sum
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{tag}{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(real(&path))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// A location of `folders` folders with a file in each, and one on top.
+fn grow(at: &Path, folders: usize) {
+    for i in 0..folders {
+        let folder = at.join(format!("{}/{i}", i / 50));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("file.txt"), "1").unwrap();
+    }
+}
+
+// Index `roots` while `scene` runs, which can look at the latest state.
+fn indexed(roots: &[PathBuf], scene: impl FnOnce(&dyn Fn() -> Arc<Snapshot>)) {
+    launched(roots, None, scene);
+}
+
+// The same with a saved index.
+fn launched(
+    roots: &[PathBuf],
+    cache: Option<PathBuf>,
+    scene: impl FnOnce(&dyn Fn() -> Arc<Snapshot>),
+) {
+    // The share of watches is one for the whole program, and so are the counts.
+    #[cfg(unix)]
+    let _alone = watch::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let last = Mutex::new(Arc::new(Snapshot {
+        scanning: true,
+        ..Snapshot::default()
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let settings = Settings {
+        roots: roots.to_vec(),
+        hidden: true,
+        excluded: vec![],
+    };
+    struct End(Arc<AtomicBool>);
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    std::thread::scope(|threads| {
+        let _end = End(stop.clone());
+        threads.spawn(|| run(settings, cache, stop.clone(), |s| *last.lock().unwrap() = s));
+        scene(&|| last.lock().unwrap().clone());
+    });
+}
+
+fn until(what: &str, done: impl Fn() -> bool) -> Duration {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed().as_secs() < 90, "{what} took over 90 s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    began.elapsed()
+}
+
+// Windows moves no folder while something in it is open.
+fn shift(from: &Path, to: &Path) {
+    let began = Instant::now();
+    while let Err(e) = fs::rename(from, to) {
+        assert!(began.elapsed().as_secs() < 90, "{e}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// Wait for the last news of what was made before the scan.
+fn quiet(at: &Path) {
+    counted(at);
+    until("the news", || {
+        std::thread::sleep(Duration::from_secs(1));
+        counted(at) == (0, 0)
+    });
+}
+
+type Listing = BTreeMap<PathBuf, Option<u64>>;
+
+fn held(s: &Snapshot, at: &Path) -> Listing {
+    let mut all = Listing::new();
+    for dir in s.listings().iter().filter(|d| d.path.starts_with(at)) {
+        for e in &dir.entries {
+            let size = (e.kind() != Kind::Folder).then_some(e.size());
+            all.insert(dir.path.join(&*dir.name(e)), size);
+        }
+    }
+    all
+}
+
+fn disk(at: &Path) -> Listing {
+    let mut all = Listing::new();
+    for item in fs::read_dir(at).unwrap().flatten() {
+        let meta = item.metadata().unwrap();
+        all.insert(item.path(), (!meta.is_dir()).then_some(meta.len()));
+        if meta.is_dir() {
+            all.extend(disk(&item.path()));
+        }
+    }
+    all
+}
+
+// How many folders there are at and beneath `at`.
+fn folders(at: &Path) -> usize {
+    disk(at).values().filter(|size| size.is_none()).count() + 1
+}
+
+// A drive that comes back again and again, changed each time while it was
+// away, beside a location that stays.
+fn comes_and_goes(tag: &str) {
+    const TURNS: usize = 12;
+    let tmp = Temp::new(tag);
+    let [drive, away, still] = ["drive", "away", "still"].map(|name| tmp.0.join(name));
+    grow(&drive, 1500);
+    grow(&still, 200);
+    let folders = folders(&drive);
+    indexed(&[drive.clone(), still.clone()], |now| {
+        until("the scan", || !now().scanning);
+        quiet(&tmp.0);
+        let began = Instant::now();
+        for turn in 0..TURNS {
+            shift(&drive, &away);
+            until("its going", || now().find(&drive).is_none());
+            // Every kind of change, each time in other folders.
+            let folder = |i: usize| away.join(format!("{}/{i}", i / 50));
+            fs::write(folder(turn).join("made.txt"), "12").unwrap();
+            fs::remove_dir_all(folder(100 + turn)).unwrap();
+            fs::write(folder(200 + turn).join("file.txt"), "now longer").unwrap();
+            fs::create_dir_all(folder(300 + turn).join("new/deep")).unwrap();
+            fs::write(folder(300 + turn).join("new/deep/a.txt"), "123").unwrap();
+            shift(&away, &drive);
+            until("its return", || {
+                now().find(&drive).is_some() && !now().scanning
+            });
+        }
+        let flapped = began.elapsed();
+        until("the last comparison", || {
+            held(&now(), &drive) == disk(&drive)
+        });
+        let settled = began.elapsed() - flapped;
+        let ((looks, lists), (others, _)) = (counted(&drive), counted(&still));
+        eprintln!(
+            "{tag}: {TURNS} returns of {folders} folders in {flapped:.1?}, {looks} looks and {lists} \
+             listings, right {settled:.1?} after the last"
+        );
+        // One comparison at the first return, one when it stays, and in
+        // between no more than the least rest allows. Each looks at every
+        // folder and may read every one again after.
+        let most = 2. + began.elapsed().as_secs_f64() / RECHECK.as_secs_f64();
+        let took = looks as f64 / (2 * folders) as f64;
+        assert!(took <= most, "{took:.1} comparisons, {most:.1} at most");
+        assert_eq!(others, 0, "a location that stayed was compared as well");
+        assert_eq!(held(&now(), &still), disk(&still));
+        assert!(!now().scanning);
+    });
+}
+
+#[test]
+fn a_drive_that_comes_and_goes_is_not_compared_each_time() {
+    comes_and_goes("bit-back-");
+}
+
+#[test]
+fn nor_is_one_that_does_not_date_its_folders() {
+    comes_and_goes("bit-undated-back-");
+}
+
+// A drive that goes in the middle of being compared takes folders with it
+// that are not deleted.
+#[test]
+fn a_drive_that_goes_while_it_is_read_is_kept_whole() {
+    let tmp = Temp::new("bit-slow-bit-undated-cut-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    // Read in several goes.
+    let all = system::cores() * 128 * 3;
+    grow(&drive, all);
+    let wanted = folders(&drive);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        shift(&drive, &away);
+        until("its going", || now().find(&drive).is_none());
+        let before = now().scanning;
+        counted(&drive);
+        shift(&away, &drive);
+        let mut looks = 0;
+        while looks < all / 2 {
+            std::thread::sleep(Duration::from_millis(1));
+            looks += counted(&drive).0;
+        }
+        shift(&drive, &away);
+        until("its going again", || now().find(&drive).is_none());
+        let mut aside = 0;
+        now().each_dormant(|_| aside += 1);
+        assert!(!before && looks < wanted, "gone too late, after {looks}");
+        assert_eq!(aside, wanted, "folders were lost with the drive");
+        shift(&away, &drive);
+        until("the last comparison", || {
+            !now().scanning && held(&now(), &drive) == disk(&drive)
+        });
+    });
+}
+
+// Programs change files on each of several drives all the time, and one
+// location stays as it is.
+#[test]
+fn a_location_that_does_not_change_is_not_read_beside_busy_ones() {
+    let tmp = Temp::new("bit-many-");
+    let roots: Vec<_> = (0..6).map(|i| tmp.0.join(i.to_string())).collect();
+    roots.iter().for_each(|root| grow(root, 200));
+    indexed(&roots, |now| {
+        until("the scan", || !now().scanning);
+        quiet(&tmp.0);
+        let mut written = 0;
+        for turn in 0..60 {
+            for root in &roots[1..] {
+                // A few folders each, as programs do.
+                let folder = root.join(format!("0/{}", turn % 3));
+                fs::write(folder.join(format!("{}.txt", turn % 10)), "1".repeat(turn)).unwrap();
+                written += 1;
+            }
+            assert!(!now().scanning, "scanning again");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        until("the last change", || {
+            roots.iter().all(|root| held(&now(), root) == disk(root))
+        });
+        let still = counted(&roots[0]);
+        let (_, lists) = counted(&tmp.0);
+        eprintln!("{written} files written, {lists} listings, {still:?} of the quiet location");
+        assert_eq!(still, (0, 0));
+        assert!(
+            lists <= written * 2,
+            "{lists} listings for {written} changes"
+        );
+    });
+}
+
+// With a journal, which these tests write themselves.
+#[cfg(unix)]
+mod journal {
+    use super::*;
+    use crate::ntfs::made::{JOURNAL, Journal, record};
+
+    // The journal of `drive` until this is dropped.
+    struct Kept;
+    impl Kept {
+        fn new(drive: &Path) -> Self {
+            *JOURNAL.lock().unwrap() = Some(Journal {
+                root: drive.to_owned(),
+                id: 7,
+                first: 0,
+                records: vec![],
+            });
+            Self
+        }
+    }
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            *JOURNAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    fn proven(s: &Snapshot) -> bool {
+        !s.scanning && !s.cursors.is_empty()
+    }
+
+    // Changes on the drive while it is away, each in the journal.
+    fn change(away: &Path, turn: usize) {
+        let folder = |i: usize| away.join(format!("{}/{i}", i / 50));
+        fs::write(folder(turn).join("made.txt"), "12").unwrap();
+        fs::remove_file(folder(100 + turn).join("file.txt")).unwrap();
+        fs::create_dir_all(folder(200 + turn).join("new/deep")).unwrap();
+        fs::write(folder(200 + turn).join("new/deep/a.txt"), "123").unwrap();
+        for i in [turn, 100 + turn, 200 + turn] {
+            record(&folder(i));
+        }
+    }
+
+    #[test]
+    fn a_drive_that_is_back_goes_on_in_its_journal() {
+        const TURNS: usize = 12;
+        let tmp = Temp::new("bit-undated-journal-");
+        let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+        grow(&drive, 1000);
+        let _kept = Kept::new(&drive);
+        let folders = folders(&drive);
+        // What was just made has no time to go by yet, and is read again.
+        std::thread::sleep(Duration::from_secs(3));
+        indexed(std::slice::from_ref(&drive), |now| {
+            until("the scan", || proven(&now()));
+            counted(&drive);
+            let (began, mut most) = (Instant::now(), Duration::ZERO);
+            for turn in 0..TURNS {
+                shift(&drive, &away);
+                until("its going", || now().find(&drive).is_none());
+                change(&away, turn);
+                shift(&away, &drive);
+                let wanted = disk(&drive);
+                let took = until("its changes", || {
+                    assert!(!now().scanning, "every folder is compared as in a scan");
+                    held(&now(), &drive) == wanted
+                });
+                most = most.max(took);
+            }
+            // The comparison that follows the first return, and what the least
+            // rest allows after it, beside the folders that changed.
+            let (_, lists) = counted(&drive);
+            let allowed = 2. + began.elapsed().as_secs_f64() / RECHECK.as_secs_f64();
+            let took = lists as f64 / folders as f64;
+            assert!(
+                took <= allowed,
+                "{took:.1} comparisons, {allowed:.1} at most"
+            );
+            // Another system writes no journal. Its changes are found as well.
+            shift(&drive, &away);
+            until("its going", || now().find(&drive).is_none());
+            fs::write(away.join("3/160/other.txt"), "1").unwrap();
+            shift(&away, &drive);
+            let found = until("a change no journal has", || {
+                held(&now(), &drive) == disk(&drive)
+            });
+            eprintln!(
+                "{TURNS} returns, {took:.1} times all folders listed, right after {most:.1?} at most, unheard of after {found:.1?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_journal_in_doubt_is_not_gone_on_in() {
+        let tmp = Temp::new("bit-doubt-");
+        let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+        grow(&drive, 200);
+        let wanted = folders(&drive);
+        let _kept = Kept::new(&drive);
+        let doubts: [fn(&mut Journal); 3] = [
+            // Made anew.
+            |j| (j.id, j.records) = (8, vec![0; 90]),
+            // Set back to an earlier state.
+            |j| j.records.clear(),
+            // What came next is no longer held.
+            |j| {
+                j.records.resize(j.records.len() + 9, 0);
+                j.first = j.records.len() as i64;
+            },
+        ];
+        for doubt in doubts {
+            indexed(std::slice::from_ref(&drive), |now| {
+                for i in 0..5 {
+                    record(&drive.join(format!("0/{i}")));
+                }
+                until("the scan", || proven(&now()));
+                shift(&drive, &away);
+                until("its going", || now().find(&drive).is_none());
+                fs::write(away.join("1/60/file.txt"), "changed and longer").unwrap();
+                fs::write(away.join("1/60").join("made.txt"), "1").unwrap();
+                counted(&drive);
+                doubt(JOURNAL.lock().unwrap().as_mut().unwrap());
+                shift(&away, &drive);
+                until("its changes", || held(&now(), &drive) == disk(&drive));
+                assert!(counted(&drive).0 >= wanted, "not every folder was compared");
+                // And from there on by the journal there is now.
+                until("its end", || proven(&now()));
+                fs::write(drive.join("1/61/made.txt"), "1").unwrap();
+                record(&drive.join("1/61"));
+                until("a change", || held(&now(), &drive) == disk(&drive));
+                fs::remove_file(drive.join("1/61/made.txt")).unwrap();
+                record(&drive.join("1/61"));
+            });
+        }
+    }
+
+    // Plugged in some time after the launch.
+    #[test]
+    fn a_drive_away_at_the_launch_goes_on_as_well() {
+        let tmp = Temp::new("bit-later-");
+        let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+        let cache = tmp.0.join("index.bin");
+        grow(&drive, 1000);
+        let _kept = Kept::new(&drive);
+        let roots = std::slice::from_ref(&drive);
+        launched(roots, Some(cache.clone()), |now| {
+            until("the scan", || proven(&now()));
+        });
+        shift(&drive, &away);
+        change(&away, 0);
+        launched(roots, Some(cache), |now| {
+            until("the launch", || !now().scanning);
+            assert!(now().find(&drive).is_none());
+            shift(&away, &drive);
+            until("its changes", || {
+                assert!(!now().scanning, "every folder is compared as in a scan");
+                held(&now(), &drive) == disk(&drive)
+            });
+            until("its journal", || proven(&now()));
+            // What comes next is told by the journal.
+            fs::write(drive.join("1/61/made.txt"), "1").unwrap();
+            record(&drive.join("1/61"));
+            until("a change", || held(&now(), &drive) == disk(&drive));
+        });
+    }
+}
