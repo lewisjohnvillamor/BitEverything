@@ -131,7 +131,7 @@ impl Needle {
 
 /// Whether a file is kept only in the cloud, as OneDrive, iCloud Drive and
 /// Dropbox do to save room. Reading it would download it.
-pub(crate) fn online_only(file: &std::fs::Metadata) -> bool {
+pub fn online_only(file: &std::fs::Metadata) -> bool {
     #[cfg(target_os = "macos")]
     {
         const SF_DATALESS: u32 = 0x4000_0000;

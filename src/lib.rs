@@ -22,6 +22,7 @@ mod system;
 mod watch;
 mod wild;
 
+pub use content::online_only;
 #[cfg(unix)]
 pub use system::NO_FOLLOW;
 pub use system::usage;

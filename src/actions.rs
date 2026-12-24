@@ -685,7 +685,7 @@ impl App {
         }
         match action {
             Action::Preview if many => self.notify("Select one item to preview it"),
-            Action::Preview => self.preview(paths[0].clone()),
+            Action::Preview => self.preview(ctx, paths[0].clone()),
             Action::Reveal if many => {
                 self.notify(format!("Select one item to {}", REVEAL.to_lowercase()))
             }

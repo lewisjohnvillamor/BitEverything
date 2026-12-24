@@ -225,6 +225,10 @@ struct App {
     // What came of something done away from the window, such as why an item
     // could not be opened.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    // The text of the file being previewed, until it is read. None where the
+    // system shows the file itself. With each file it is another channel, so
+    // what comes late for one before goes nowhere.
+    previewing: Option<mpsc::Receiver<Option<String>>>,
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
     usage: (Instant, Duration, String, Duration),
@@ -430,6 +434,7 @@ impl App {
             offset: 0.,
             toast: message.map(|s| (s, None)),
             failed: mpsc::channel(),
+            previewing: None,
             usage: (
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
@@ -1232,6 +1237,7 @@ impl eframe::App for App {
                 ctx.repaint_causes()
             )
         });
+        self.hear_preview();
         self.poll();
         while let Ok(problem) = self.failed.1.try_recv() {
             self.notify(problem);

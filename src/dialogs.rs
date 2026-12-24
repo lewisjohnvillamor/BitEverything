@@ -942,37 +942,40 @@ impl App {
             self.notify("Could not save searches")
         }
     }
-    pub fn preview(&mut self, path: PathBuf) {
-        #[cfg(target_os = "macos")]
-        if let Ok(mut child) = std::process::Command::new("qlmanage")
-            .arg("-p")
-            .arg(&path)
-            .spawn()
-        {
-            std::thread::spawn(move || child.wait());
-            return;
+    /// Show how a file begins. It is read away from the window, as a disk that
+    /// sleeps or has gone can take long to answer.
+    pub fn preview(&mut self, ctx: &Context, path: PathBuf) {
+        let (send, text) = mpsc::channel();
+        let (file, ctx) = (path.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(previewed(&file, biteverything::online_only));
+            ctx.request_repaint();
+        });
+        // Most files are read before the window is drawn.
+        let early = text.recv_timeout(WAIT);
+        self.previewing = early.is_err().then_some(text);
+        if let Some(text) = early.unwrap_or_else(|_| Some("Reading…".into())) {
+            self.dialog = Some(Dialog::Preview(path, text));
         }
-        let mut body = "No text preview available".to_string();
-        if let Ok(m) = path.symlink_metadata()
-            && m.is_file()
-        {
-            use std::io::Read;
-            body = format!("{}   ·   {}", platform::bytes(m.len()), body);
-            let mut data = Vec::new();
-            if let Ok(file) = std::fs::File::open(&path)
-                && file.take(16385).read_to_end(&mut data).is_ok()
-                && !data.contains(&0)
-            {
-                let more = data.len() > 16384;
-                data.truncate(16384);
-                body = String::from_utf8_lossy(&data).into_owned();
-                if more {
-                    body.push_str("\n…")
-                }
-            }
-        }
-        self.dialog = Some(Dialog::Preview(path, body))
     }
+
+    /// Take in the text of the file being previewed, if someone still waits
+    /// for it.
+    pub(super) fn hear_preview(&mut self) {
+        let Some(Dialog::Preview(_, shown)) = &mut self.dialog else {
+            self.previewing = None;
+            return;
+        };
+        let Some(text) = self.previewing.as_ref().and_then(|p| p.try_recv().ok()) else {
+            return;
+        };
+        self.previewing = None;
+        match text {
+            Some(text) => *shown = text,
+            None => self.dialog = None,
+        }
+    }
+
     // Put the shortcut, sign-in and both files to what is chosen. What went
     // through before something failed is put back, so that what is in force is
     // what the files say.
@@ -1066,6 +1069,68 @@ fn shortcut_about(problem: Option<&str>) -> String {
         None => "Opens quick search from any app. Leave empty for none.".to_owned(),
         Some(problem) => format!("Not working. {problem} Choose other keys, or Save to try again."),
     }
+}
+
+/// How the file at `path` begins, or why that is not shown. None where the
+/// system shows it in a window of its own.
+fn previewed(path: &Path, online_only: impl Fn(&std::fs::Metadata) -> bool) -> Option<String> {
+    use std::io::Read;
+    let none = "No text preview available";
+    let meta = path.symlink_metadata();
+    if let Ok(m) = &meta
+        && online_only(m)
+    {
+        // Reading it would download it.
+        let size = platform::bytes(m.len());
+        let why = "This file is only online. Open it to download it.";
+        return Some(format!("{size}   ·   {why}"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(mut child) = std::process::Command::new("qlmanage")
+        .arg("-p")
+        .arg(path)
+        .spawn()
+    {
+        std::thread::spawn(move || child.wait());
+        return None;
+    }
+    let Some(m) = meta.ok().filter(std::fs::Metadata::is_file) else {
+        return Some(none.into());
+    };
+    let mut data = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(16385).read_to_end(&mut data));
+    if read.is_err() || data.contains(&0) {
+        return Some(format!("{}   ·   {none}", platform::bytes(m.len())));
+    }
+    let more = data.len() > 16384;
+    data.truncate(16384);
+    let mut text = String::from_utf8_lossy(&data).into_owned();
+    if more {
+        text.push_str("\n…")
+    }
+    Some(text)
+}
+
+#[test]
+fn a_file_that_is_only_online_is_not_read_for_a_preview() {
+    let file = std::env::temp_dir().join(format!("bit-preview-{}.txt", std::process::id()));
+    std::fs::write(&file, "secret").unwrap();
+    let told = previewed(&file, |_| true).unwrap();
+    assert!(told.contains("only online") && !told.contains("secret"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(previewed(&file, |_| false).unwrap(), "secret");
+    // As Windows marks a file that is kept elsewhere.
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let name: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+        // The name is NUL terminated and outlives the call.
+        assert!(unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_OFFLINE) } != 0);
+        let told = previewed(&file, biteverything::online_only).unwrap();
+        assert!(told.contains("only online"), "{told}");
+    }
+    std::fs::remove_file(&file).unwrap();
 }
 
 // What could not be done, and why. A message of the app's own says both.

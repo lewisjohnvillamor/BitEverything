@@ -470,3 +470,32 @@ fn reading_pictures_is_not_saved_without_a_folder() {
     desk.app.options.picture_folders = vec![desk.folder.join("in")];
     assert!(desk.app.pictures_have_folder());
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_preview_shows_only_the_file_asked_for_last() {
+    let mut desk = Desk::new("preview", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    let shown = |desk: &Desk| match &desk.app.dialog {
+        Some(Dialog::Preview(_, text)) => Some(text.clone()),
+        _ => None,
+    };
+    let file = desk.folder.join("a.sh");
+    desk.app.preview(&ctx, file.clone());
+    desk.until(|app| app.previewing.is_none());
+    assert_eq!(shown(&desk).as_deref(), Some("1"));
+    // A disk that is slow to answer, and another file meanwhile.
+    let (slow, text) = mpsc::channel();
+    desk.app.previewing = Some(text);
+    desk.app.preview(&ctx, file);
+    desk.until(|app| app.previewing.is_none());
+    assert!(slow.send(Some("late".into())).is_err());
+    assert_eq!(shown(&desk).as_deref(), Some("1"));
+    // Closed before the answer.
+    let (slow, text) = mpsc::channel();
+    desk.app.previewing = Some(text);
+    desk.app.dialog = None;
+    desk.frame(vec![]);
+    assert!(slow.send(Some("late".into())).is_err());
+    assert_eq!(shown(&desk), None);
+}
