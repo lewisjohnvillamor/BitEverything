@@ -824,8 +824,9 @@ fn a_window_put_away_maximized_is_maximized_after_quick_search() {
     desk.maximized = true;
     desk.size = vec2(1920., 1017.);
     desk.frame(vec![]);
-    // One minimized or hidden does not say that it was maximized.
-    (desk.maximized, desk.minimized) = (false, true);
+    // One minimized or hidden does not say that it was maximized. On a Mac
+    // neither is ever said anew, only what the app last asked for.
+    (desk.maximized, desk.minimized) = (MAC, true);
     desk.frame(vec![]);
     desk.minimized = false;
     desk.app.called = Some(Arc::new(AtomicBool::new(true)));
