@@ -222,6 +222,8 @@ fn a_renamed_top_row_stays_the_one_picked_and_is_then_let_go() {
     assert_eq!(desk.targets(), ["a old.sh"]);
     desk.press(Key::F2);
     desk.call_it("zz");
+    // A slow disk is not waited for by the window.
+    desk.until(|app| app.renamed.is_some());
     assert!(desk.folder.join("zz.sh").exists());
     desk.names[0] = "zz.sh".into();
     desk.index();
