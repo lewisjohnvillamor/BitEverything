@@ -59,19 +59,28 @@ fn close_matches_are_listed_and_said_to_be() {
         &["atlas", "readme"][..],
         &["atlas readme", "ext:md"],
         &["-l", "atlas readme"],
-        &["--json", "atlas readme"],
     ] {
         let (out, err, code) = run(args);
         assert_eq!((&*out, code), ("", Some(1)));
         assert!(err.contains("close matches"), "{err}");
     }
+    // What reads JSON gets the object it gets when nothing is close either.
+    let nothing = run(&["--json", "atlas budget"]);
+    assert!(nothing.2 == Some(1) && !nothing.1.contains("close"));
+    let (out, err, code) = run(&["--json", "atlas readme"]);
+    assert_eq!((&out, code), (&nothing.0, Some(1)));
+    assert!(err.contains("close matches"), "{err}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(json["total"], 0);
+    assert_eq!(json["hits"], serde_json::json!([]));
+    assert!(json.get("close").is_none() && json["roots"][0].is_string());
     // A person sees them.
     let (shown, code) = on_terminal(&home, &["atlas", "readme"]);
     assert!(shown.contains("These are close matches"), "{shown}");
     assert!(shown.contains(line.trim()) && code == Some(1), "{shown}");
     let (shown, code) = on_terminal(&home, &["--json", "atlas readme"]);
     assert!(
-        shown.contains("\"close\":true") && code == Some(1),
+        shown.contains("\"total\":0,\"hits\":[]") && code == Some(1),
         "{shown}"
     );
     // Nothing of that where something matches, as this path does.

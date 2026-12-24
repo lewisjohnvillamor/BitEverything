@@ -53,8 +53,8 @@ While the app runs it lists at most 10000 results, and bite says on stderr
 when there are more.
 
 When nothing matched, a terminal shows close matches, such as those with a word
-in the folder instead, and bite says so on stderr. In JSON they have
-\"close\": true. A script or a file gets nothing on stdout then.
+in the folder instead, and bite says so on stderr. A script or a file gets
+nothing on stdout then, and --json its usual object with a total of 0.
 
 Exit status is 0 when something matched, 1 when nothing did, close matches or
 not, and 2 when the search could not be understood, took too long or could not
@@ -325,7 +325,7 @@ fn main() -> ExitCode {
         eprintln!("bite: {problem}");
         return ExitCode::from(2);
     }
-    let reply = match share::ask(&o.request) {
+    let mut reply = match share::ask(&o.request) {
         Some(reply) => {
             if reply.scanning {
                 eprintln!("bite: BitEverything is still indexing; more may match.");
@@ -372,12 +372,19 @@ fn main() -> ExitCode {
         );
     }
     let terminal = io::IsTerminal::is_terminal(&io::stdout());
-    if reply.close && !terminal {
+    if reply.close && (o.json || !terminal) {
         // Whatever reads this would take them for matches.
-        eprintln!("bite: nothing matched. There are close matches, which only a terminal shows.");
-        return ExitCode::from(1);
-    }
-    if reply.close {
+        let why = match terminal {
+            true => "--json leaves out",
+            false => "only a terminal shows",
+        };
+        eprintln!("bite: nothing matched. There are close matches, which {why}.");
+        if !o.json {
+            return ExitCode::from(1);
+        }
+        (reply.total, reply.close) = (0, false);
+        reply.hits.clear();
+    } else if reply.close {
         eprintln!("bite: nothing matched. These are close matches.");
     }
     if reply.hits.len() < reply.total.min(o.request.limit) {
