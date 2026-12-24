@@ -435,7 +435,9 @@ impl App {
                         });
                     }
                     divider(ui);
-                    setting(ui, "Global shortcut", "Opens quick search from any app. Leave empty for none.", CONTROL, |ui| {
+                    let typed = self.options.hotkey == self.prefs.hotkey;
+                    let about = shortcut_about(self.hotkey_problem.as_deref().filter(|_| typed && !wayland()));
+                    setting(ui, "Global shortcut", &about, CONTROL, |ui| {
                         field(ui, &mut self.options.hotkey, "None", CONTROL);
                     });
                     #[cfg(target_os = "linux")]
@@ -955,6 +957,7 @@ impl App {
         if shortcut {
             self.shortcut.set(&self.options.hotkey)?;
             self.hotkey_live = !self.options.hotkey.is_empty();
+            self.hotkey_problem = None;
         }
         let mut stored = Ok(());
         if startup {
@@ -976,10 +979,15 @@ impl App {
             }
         }
         if stored.is_err() && shortcut {
-            let back = self.shortcut.set(&self.prefs.hotkey).is_ok();
-            self.hotkey_live = back && !self.prefs.hotkey.is_empty();
+            self.register_saved();
         }
         stored
+    }
+
+    // Register the shortcut of the saved preferences, and keep why not.
+    pub fn register_saved(&mut self) {
+        self.hotkey_problem = self.shortcut.set(&self.prefs.hotkey).err();
+        self.hotkey_live = self.hotkey_problem.is_none() && !self.prefs.hotkey.is_empty();
     }
 
     fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
@@ -988,6 +996,14 @@ impl App {
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
         self.prefs = self.options.clone();
+        // The app that had the keys may be gone by now. If not, all else is
+        // saved all the same.
+        if self.hotkey_problem.is_some() && !wayland() {
+            self.register_saved();
+            if let Some(problem) = &self.hotkey_problem {
+                self.notify(shortcut_note(problem));
+            }
+        }
         if !self.prefs.remember_opened {
             self.forget_opened();
         }
@@ -1001,6 +1017,27 @@ impl App {
             self.notify(e);
         }
         Ok(())
+    }
+}
+
+// Whether the compositor alone gives shortcuts, so that Settings cannot help.
+fn wayland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+// A message of what is wrong with the shortcut.
+pub fn shortcut_note(problem: &str) -> String {
+    if wayland() {
+        return problem.to_owned();
+    }
+    format!("{problem} You can change the shortcut in Settings.")
+}
+
+// What Settings says of the shortcut, given what is wrong with it.
+fn shortcut_about(problem: Option<&str>) -> String {
+    match problem {
+        None => "Opens quick search from any app. Leave empty for none.".to_owned(),
+        Some(problem) => format!("Not working. {problem} Choose other keys, or Save to try again."),
     }
 }
 

@@ -126,7 +126,7 @@ impl Shortcut {
                         let _ = conn.ungrab_key(key, *root, *old);
                     }
                     let _ = conn.flush();
-                    return Err("Shortcut unavailable. Choose another combination.".into());
+                    return Err(in_use(s));
                 }
             }
         }

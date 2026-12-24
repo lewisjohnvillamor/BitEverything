@@ -209,6 +209,11 @@ fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
     }
 }
 
+/// What keeps the keys `s` from being the shortcut.
+fn in_use(s: &str) -> String {
+    format!("{} is used by another app.", s.trim())
+}
+
 #[cfg(target_os = "linux")]
 #[path = "x11_shortcut.rs"]
 mod x11;
@@ -261,9 +266,13 @@ impl Shortcut {
         }
         let manager = self.manager.as_ref().unwrap();
         if let Some(key) = new {
-            manager
-                .register(key)
-                .map_err(|_| "Shortcut unavailable. Choose another combination.".to_string())?;
+            manager.register(key).map_err(|e| match e {
+                // A key Windows has no code for.
+                global_hotkey::Error::FailedToRegister(_) if cfg!(windows) => {
+                    format!("{} cannot be a shortcut.", s.trim())
+                }
+                _ => in_use(s),
+            })?;
         }
         if let Some(key) = self.key {
             let _ = manager.unregister(key);

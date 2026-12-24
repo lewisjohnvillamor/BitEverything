@@ -263,6 +263,73 @@ fn settings_fit_the_narrowest_window_with_large_text() {
     );
 }
 
+// Every text of the dialog as it is drawn.
+fn texts(desk: &mut Desk) -> String {
+    fn of(shape: &Shape, out: &mut String) {
+        match shape {
+            Shape::Text(text) => {
+                out.push_str(text.galley.text());
+                out.push('\n');
+            }
+            Shape::Vec(all) => all.iter().for_each(|s| of(s, out)),
+            _ => {}
+        }
+    }
+    let app = &mut desk.app;
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, desk.size)),
+        ..Default::default()
+    };
+    let drawn = desk.ctx.run(input, |ctx| {
+        app.update(ctx, &mut eframe::Frame::_new_kittest());
+    });
+    let mut out = String::new();
+    drawn.shapes.iter().for_each(|s| of(&s.shape, &mut out));
+    out
+}
+
+#[test]
+fn settings_say_that_the_shortcut_does_not_work_until_it_does() {
+    // There the compositor has the shortcuts, which another row tells.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let mut desk = Desk::new("keys", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    // Keys no system takes, so that nothing is registered here.
+    desk.app.prefs.hotkey = "Space".into();
+    desk.app.register_saved();
+    assert!(!desk.app.hotkey_live && desk.app.hotkey_problem.is_some());
+    desk.app.settings(&ctx);
+    desk.frame(vec![]);
+    assert!(texts(&mut desk).contains("Not working. "));
+    // Of keys only typed so far nothing is known.
+    desk.app.options.hotkey = "Ctrl+Alt+F".into();
+    assert!(!texts(&mut desk).contains("Not working. "));
+    desk.app.prefs.hotkey.clear();
+    desk.app.options.hotkey.clear();
+    desk.app.register_saved();
+    assert!(!desk.app.hotkey_live && !texts(&mut desk).contains("Not working. "));
+}
+
+#[cfg(windows)]
+#[test]
+fn keys_another_app_has_are_named_and_taken_once_it_lets_go() {
+    use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
+    const KEYS: &str = "Ctrl+Alt+Shift+F22";
+    let mut desk = Desk::new("taken", &["a.sh"]);
+    let other = GlobalHotKeyManager::new().unwrap();
+    let key: HotKey = KEYS.parse().unwrap();
+    other.register(key).unwrap();
+    desk.app.prefs.hotkey = KEYS.into();
+    desk.app.register_saved();
+    let problem = desk.app.hotkey_problem.clone();
+    assert_eq!(problem.unwrap(), format!("{KEYS} is used by another app."));
+    other.unregister(key).unwrap();
+    desk.app.register_saved();
+    assert!(desk.app.hotkey_live && desk.app.hotkey_problem.is_none());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_chosen_after_settings_closed_is_not_taken() {

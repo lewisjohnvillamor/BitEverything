@@ -148,6 +148,8 @@ struct App {
     // Whether the global shortcut took. Closing keeps the app running on
     // Linux only while it did, so there is a way back to the window.
     hotkey_live: bool,
+    // Why it did not.
+    hotkey_problem: Option<String>,
     // Set by Ctrl Q, which quits even when closing would only hide.
     #[cfg(target_os = "linux")]
     quitting: bool,
@@ -352,7 +354,7 @@ impl App {
         let mut shortcut = preferences::Shortcut::new(ctx.clone());
         let hotkey = shortcut.set(&prefs.hotkey).err();
         let hotkey_live = hotkey.is_none() && !prefs.hotkey.is_empty();
-        let message = unread.or(hotkey);
+        let message = unread.or(hotkey.as_deref().map(dialogs::shortcut_note));
         trace(|| "window: shortcut set".into());
         let opened = preferences::Preferences::opened()
             .filter(|_| prefs.remember_opened)
@@ -370,6 +372,7 @@ impl App {
             prefs,
             shortcut,
             hotkey_live,
+            hotkey_problem: hotkey,
             #[cfg(target_os = "linux")]
             quitting: false,
             #[cfg(target_os = "linux")]
