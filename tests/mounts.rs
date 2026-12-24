@@ -70,6 +70,19 @@ fn a_drive_back_at_once_is_not_read_as_a_new_one() {
     apart("a_drive_back_at_once_is_not_read_as_a_new_one", at_once);
 }
 
+#[test]
+fn a_folder_on_another_drive_is_not_taken_for_the_one_before() {
+    apart(
+        "a_folder_on_another_drive_is_not_taken_for_the_one_before",
+        above,
+    );
+}
+
+#[test]
+fn a_blank_drive_mounted_again_at_once_is_followed() {
+    apart("a_blank_drive_mounted_again_at_once_is_followed", blank);
+}
+
 // Run `scene`, which is what the test of this name does, where only it sees
 // what it mounts.
 fn apart(test: &str, scene: fn()) {
@@ -276,6 +289,109 @@ fn at_once() {
         wait_for("its going", || now().folders() <= 1);
     });
     run("umount", &["--lazy", &text(&store)]);
+}
+
+// Index `root` while `scene` runs, which can ask whether all is as on disk.
+fn followed(root: &Path, scene: impl FnOnce(&dyn Fn() -> bool)) {
+    let settings = Settings {
+        roots: vec![root.to_owned()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let newest = Mutex::new(Arc::<Snapshot>::default());
+    std::thread::scope(|scope| {
+        let quit = stop.clone();
+        let newest = &newest;
+        scope.spawn(move || {
+            index::run(settings, None, quit, |s| *newest.lock().unwrap() = s);
+        });
+        struct End(Arc<AtomicBool>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _end = End(stop);
+        scene(&|| {
+            let s = newest.lock().unwrap().clone();
+            let (mut held, mut wanted) = (vec![], vec![]);
+            s.each(|f| {
+                let names = f.entries().iter().map(|e| f.name(e).into_owned());
+                held.extend(names.map(|name| f.path().join(name)));
+            });
+            if root.exists() {
+                walk(root, &mut wanted);
+            }
+            held.sort();
+            wanted.sort();
+            !s.scanning && s.find(root).is_some() && held == wanted
+        });
+    });
+}
+
+// The location is a folder on the drive that is swapped for another, with
+// folders of the same names.
+fn above() {
+    let tmp = std::env::temp_dir().join(format!("bit-above-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let tmp = Temp(index::real(&tmp));
+    let [drive, other] = ["drive", "other"].map(|name| tmp.0.join(name));
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    for at in [&drive, &other] {
+        fs::create_dir(at).unwrap();
+        run("mount", &["-t", "tmpfs", "none", &text(at)]);
+        if at == &other {
+            // So that the location has another number there.
+            fs::create_dir(at.join("first")).unwrap();
+        }
+        let name = at.file_name().unwrap();
+        for n in 0..50 {
+            let folder = at.join(format!("photos/{n}/deeper"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(name), "1").unwrap();
+        }
+    }
+    let photos = drive.join("photos");
+    followed(&photos, |right| {
+        wait_for("index", right);
+        let (from, to) = (text(&other), text(&drive));
+        let both = format!("umount '{to}' && mount --bind '{from}' '{to}'");
+        run("sh", &["-c", &both]);
+        wait_for("other drive", right);
+        fs::write(photos.join("7/deeper/later"), "1").unwrap();
+        wait_for("later change", right);
+    });
+    run("umount", &["--lazy", &text(&drive)]);
+    run("umount", &["--lazy", &text(&other)]);
+}
+
+// An empty drive in the place of one that is kept for its return.
+fn blank() {
+    let tmp = std::env::temp_dir().join(format!("bit-blank-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let tmp = Temp(index::real(&tmp));
+    let drive = tmp.0.join("drive");
+    let at = drive.to_str().unwrap();
+    fs::create_dir(&drive).unwrap();
+    // The folder beneath is another one than the top of a drive.
+    let mount = || run("mount", &["-t", "tmpfs", "none", at]);
+    mount();
+    fs::create_dir_all(drive.join("some/deeper")).unwrap();
+    followed(&drive, |right| {
+        wait_for("index", right);
+        run("umount", &[at]);
+        wait_for("its going", right);
+        mount();
+        // The app looks at it every five seconds.
+        std::thread::sleep(Duration::from_secs(7));
+        let both = format!("umount '{at}' && mount -t tmpfs none '{at}'");
+        run("sh", &["-c", &both]);
+        std::thread::sleep(Duration::from_secs(1));
+        fs::write(drive.join("photo"), "1").unwrap();
+        wait_for("a file on the blank drive", right);
+    });
+    run("umount", &["--lazy", at]);
 }
 
 fn walk(at: &Path, all: &mut Vec<PathBuf>) {

@@ -1,0 +1,6 @@
+/tmp/claude-0/s/971444992948/scratchpad/next/target-win/x86_64-pc-windows-gnu/debug/deps/deranged-45ee2600b743f081.d: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/unsafe_wrapper.rs
+
+/tmp/claude-0/s/971444992948/scratchpad/next/target-win/x86_64-pc-windows-gnu/debug/deps/libderanged-45ee2600b743f081.rmeta: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/unsafe_wrapper.rs
+
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/lib.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/deranged-0.5.9/src/unsafe_wrapper.rs:

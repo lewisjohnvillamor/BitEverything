@@ -2058,9 +2058,9 @@ impl Folders {
         all.into_iter().map(|p| p.1).collect()
     }
 
-    /// The live folders at or beneath `root` in path order, from `from` on and
-    /// then those before it. Held like those of `disk_order`.
-    pub fn path_order(&mut self, root: &Path, from: &Path) -> Vec<Place> {
+    /// The live folders at or beneath `root` in path order, those from `from` on
+    /// and those before it. Held like those of `disk_order`.
+    pub fn path_order(&mut self, root: &Path, from: &Path) -> (Vec<Place>, Vec<Place>) {
         self.pin();
         let (mut all, mut before) = (vec![], 0);
         walk_within(&self.runs, true, Some(bytes(root)), |r, block, i, path| {
@@ -2068,8 +2068,8 @@ impl Folders {
             let o = self.runs[r].starts[block] + i;
             all.push(Place::Run(r as u32, o as u32));
         });
-        all.rotate_left(before);
-        all
+        let ahead = all.split_off(before);
+        (ahead, all)
     }
 
     /// Take in a run read whole, such as a volume's file table, where none
@@ -2779,7 +2779,8 @@ mod frozen_marks {
             folders.insert(Arc::new(Directory::new(Arc::from(Path::new(path)))));
         }
         let mut visit = |from: &str| -> Vec<String> {
-            let all = folders.path_order(Path::new("/r"), Path::new(from));
+            let (mut all, before) = folders.path_order(Path::new("/r"), Path::new(from));
+            all.extend(before);
             let path = |&place: &Place| folders.path_at(place).unwrap();
             let text = |p: PathBuf| p.to_str().unwrap().to_owned();
             all.iter().map(path).map(text).collect()
