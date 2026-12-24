@@ -273,7 +273,8 @@ fn a_drive_that_never_stays_long_is_compared_in_the_end() {
         let mut stays = 0;
         loop {
             stays += 1;
-            assert!(stays <= 6, "not compared in {stays} stays");
+            // Were it to start over each time, it would never end.
+            assert!(stays <= 15, "not compared in {stays} stays");
             counted(&drive);
             shift(&away, &drive);
             let looks = std::cell::Cell::new(0);

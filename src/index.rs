@@ -1346,8 +1346,14 @@ fn load(
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
+    // One that lost its watch, as with a drive that went, is offered another
+    // whatever it is read for.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let bare = || tree.watcher.as_ref().is_some_and(|w| !w.watching(path));
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let bare = || false;
     let wanted = if cfg!(any(target_os = "linux", target_os = "android")) {
-        old.is_none() || sweep
+        old.is_none() || sweep || bare()
     } else {
         // Elsewhere one watch covers a location. A saved one is watched
         // before any of its folders is compared.
