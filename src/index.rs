@@ -1478,8 +1478,10 @@ struct Shard<'a> {
     owed: Vec<PathBuf>,
     resting: Instant,
     // Whether that is because their listings may be wrong. A journal that
-    // was resumed vouches for them, but for what other systems wrote.
+    // was resumed vouches for them, but for what other systems wrote. The
+    // same of the pass under way.
     lost: bool,
+    vouched: bool,
     // The locations that have been away, until when comparing each again
     // rests, and which volume was there when that was last begun.
     rests: HashMap<PathBuf, (Instant, Option<u64>)>,
@@ -1685,6 +1687,7 @@ impl Shard<'_> {
             self.order = self.tree.dirs.disk_order(RECORD, &self.about);
         }
         (self.swept, self.verified, self.lost) = (0, 0, false);
+        self.vouched = false;
         self.took = Duration::ZERO;
     }
 
@@ -1702,7 +1705,9 @@ impl Shard<'_> {
         }
         if self.verified < self.order.len() {
             self.offset = (self.offset + self.verified) % self.order.len();
-            (self.lost, self.proven, self.safe) = (true, false, None);
+            if !self.vouched {
+                (self.lost, self.proven, self.safe) = (true, false, None);
+            }
         }
         for root in std::mem::take(&mut self.about) {
             self.owe(&root);
@@ -1742,12 +1747,12 @@ impl Shard<'_> {
     fn recheck(&mut self) {
         let began = Instant::now();
         self.unline();
-        let lost = self.lost;
+        let vouched = !self.lost;
         self.begin();
-        if !lost {
-            // Sizes and dates are right by the journal.
-            self.verified = self.order.len();
-        }
+        // Files another system rewrote in place show in no journal and by no
+        // folder's time, so folders are read again even then. The position in
+        // the journal stands meanwhile.
+        self.vouched = vouched;
         (self.checking, self.recheck) = (!self.order.is_empty(), true);
         self.took = began.elapsed();
         self.resting = Instant::now() + RECHECK;
@@ -2276,6 +2281,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         owed: vec![],
         resting: Instant::now(),
         lost: false,
+        vouched: false,
         rests: HashMap::new(),
         bare,
         recheck: false,

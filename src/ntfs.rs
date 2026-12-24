@@ -131,8 +131,9 @@ pub fn mend(tries: u32, was: (u64, i64), now: Option<(u64, i64)>, holds: bool) -
 /// the volume was set back to an earlier state. Another computer with Windows
 /// writes to the same journal, and its changes are among the records. Other
 /// systems write none, or do away with the journal. What they changed, and
-/// the rare rest, such as an exact copy of a volume, only a comparison of
-/// folder times can tell, so whoever goes on from here owes one.
+/// the rare rest, such as an exact copy of a volume, only the folders
+/// themselves can tell, so whoever goes on from here owes a comparison of
+/// their times and then, for files rewritten in place, a reading of each.
 pub fn resume(held: Option<(u64, i64)>, now: Option<(u64, i64)>, holds: bool) -> Option<i64> {
     let ((was, from), (id, newest)) = (held?, now?);
     (holds && id == was && from <= newest).then_some(from)
