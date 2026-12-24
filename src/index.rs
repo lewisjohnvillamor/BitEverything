@@ -210,22 +210,51 @@ include!("marks.rs");
 /// A name as search compares it: lower case, composed, and without accents
 /// on Latin and Greek letters, so résumé, Résumé and resume all fold to
 /// resume, whether a letter comes composed (NFC, as typed) or as a letter
-/// and a combining mark (NFD, as macOS often stores names). Cyrillic keeps
-/// its letters, й apart from и, but ё folds to е as Russian writes it.
+/// and a combining mark (NFD, as macOS often stores names). Letters most
+/// keyboards lack are what is typed for them: ł is l, ø is o, ß is ss, æ is
+/// ae. So are curly quotes, long dashes and spaces that do not break.
+/// Cyrillic keeps its letters, й apart from и, but ё folds to е as Russian
+/// writes it. A change here needs a new `VERSION` in store.rs.
 pub fn fold(text: &str) -> String {
-    folding(text, true)
+    folding(text, Form::Name)
+}
+
+/// The same with every letter one letter still: ß stays ß, not ss.
+pub(crate) fn fold_apart(text: &str) -> String {
+    folding(text, Form::Apart)
 }
 
 /// Text as content and regular expressions compare it: lower case and
 /// composed as `fold` does, but with every accent kept.
 pub fn canonical(text: &str) -> String {
-    folding(text, false)
+    folding(text, Form::Accents)
+}
+
+// What folding makes of text.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Name,
+    Apart,
+    Accents,
 }
 
 /// The one letter that `letter` and a combining `mark` after it make, both
-/// lower case, if Latin, Greek or Cyrillic has it.
+/// lower case, if Latin, Greek or Cyrillic has it. In Korean and Japanese
+/// also the syllable that a part of one and the part or voice mark after it
+/// make.
 pub(crate) fn compose(letter: char, mark: char) -> Option<char> {
     let key = [u32::from(letter), u32::from(mark)];
+    match key {
+        // The sums by which Unicode lays out all Korean syllables.
+        [l @ 0x1100..=0x1112, v @ 0x1161..=0x1175] => {
+            return char::from_u32(0xac00 + ((l - 0x1100) * 21 + v - 0x1161) * 28);
+        }
+        [s @ 0xac00..=0xd7a3, t @ 0x11a8..=0x11c2] if (s - 0xac00) % 28 == 0 => {
+            return char::from_u32(s + t - 0x11a7);
+        }
+        [_, 0x3099 | 0x309a] => return voiced(letter, mark == '\u{309a}'),
+        _ => {}
+    }
     if key[0] > 0xffff {
         return None;
     }
@@ -236,12 +265,37 @@ pub(crate) fn compose(letter: char, mark: char) -> Option<char> {
     char::from_u32(u32::from(rows[at][2]))
 }
 
+// Kana with a voice mark, or with the half-voiced one: か and U+3099 is が.
+// Each comes right after the plain one, but for a few.
+fn voiced(kana: char, half: bool) -> Option<char> {
+    let c = u32::from(kana);
+    // Katakana lie 0x60 after hiragana.
+    let up = if c > 0x30a0 { 0x60 } else { 0 };
+    let to = match c.checked_sub(up)? {
+        0x306f | 0x3072 | 0x3075 | 0x3078 | 0x307b => c + 1 + u32::from(half),
+        _ if half => return None,
+        n @ 0x304b..=0x3061 if n % 2 == 1 => c + 1,
+        0x3064 | 0x3066 | 0x3068 | 0x309d => c + 1,
+        0x3046 => c + 0x4e,
+        0x308f..=0x3092 if up > 0 => c + 8,
+        _ => return None,
+    };
+    char::from_u32(to)
+}
+
 fn is_mark(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
 
-// STRIP spread out over the letters it covers, U+00C0 to U+03FF and U+1E00
-// to U+1FFF, so a letter is looked up at once: 0 where it has no accent.
+/// Whether a character may join the one before it.
+pub(crate) fn joins(c: char) -> bool {
+    is_mark(c)
+        || matches!(c, '\u{1161}'..='\u{1175}' | '\u{11a8}'..='\u{11c2}' | '\u{3099}' | '\u{309a}')
+}
+
+// STRIP and STROKE spread out over the letters they cover, U+00C0 to U+03FF
+// and U+1E00 to U+1FFF, so a letter is looked up at once: 0 where it has no
+// accent.
 const UNACCENTED: [u16; 0x340 + 0x200] = {
     let mut table = [0; 0x340 + 0x200];
     let mut i = 0;
@@ -254,15 +308,25 @@ const UNACCENTED: [u16; 0x340 + 0x200] = {
         }
         i += 2;
     }
+    let mut i = 0;
+    while i < STROKE.len() {
+        table[STROKE[i] as usize - 0xc0] = STROKE[i + 1];
+        i += 2;
+    }
     table
 };
 
-// The letter without its accents, or itself.
+// The letter without its accents, or itself. A sign keyboards lack is the
+// one typed for it.
 fn plain(c: char) -> char {
     let at = match c as usize {
         n @ 0xc0..0x400 => n - 0xc0,
         n @ 0x1e00..0x2000 => n - 0x1e00 + 0x340,
         0x451 => return 'е',
+        0xa0 | 0x2007 | 0x202f => return ' ',
+        0x2010..=0x2015 | 0x2212 => return '-',
+        0x2018..=0x201b => return '\'',
+        0x201c..=0x201f => return '"',
         _ => return c,
     };
     match UNACCENTED[at] {
@@ -277,18 +341,33 @@ fn sheds(c: char) -> bool {
         || matches!(c, '\u{c0}'..='\u{24f}' | '\u{370}'..='\u{3ff}' | '\u{1e00}'..='\u{1fff}')
 }
 
-fn folding(text: &str, accents: bool) -> String {
+// Put a letter at the end of `out` in this form.
+fn put(c: char, form: Form, out: &mut String) {
+    match (form, if form == Form::Accents { c } else { plain(c) }) {
+        (Form::Name, 'ß') => out.push_str("ss"),
+        (Form::Name, 'æ') => out.push_str("ae"),
+        (Form::Name, 'œ') => out.push_str("oe"),
+        (Form::Name, 'þ') => out.push_str("th"),
+        (_, c) => out.push(c),
+    }
+}
+
+fn folding(text: &str, form: Form) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
     let lower = text.to_lowercase();
-    // Only Latin letters from U+00C0, combining marks, Greek, ё, and the
-    // Latin and Greek letters from U+1E00 can change: their UTF-8 starts
-    // with one of these bytes. Most names have none and are done.
-    let Some(first) = lower
-        .bytes()
-        .position(|b| matches!(b, 0xc3..=0xcf | 0xd1 | 0xe1))
-    else {
+    // Only Latin letters from U+00C0, combining marks, Greek, ё, parts of
+    // Korean syllables, the Latin and Greek letters from U+1E00, and quotes,
+    // dashes and spaces can change: their UTF-8 starts with one of these
+    // bytes. So can kana, where a voice mark follows. Most names have none
+    // and are done.
+    let bytes = lower.as_bytes();
+    let Some(first) = bytes.iter().enumerate().position(|(i, b)| match b {
+        0xc2..=0xcf | 0xd1 | 0xe1 | 0xe2 => true,
+        0xe3 => matches!(bytes.get(i + 1..i + 3), Some([0x82, 0x99 | 0x9a])),
+        _ => false,
+    }) else {
         return lower;
     };
     // From the character before, which a combining mark may join.
@@ -316,14 +395,14 @@ fn folding(text: &str, accents: bool) -> String {
         }
         let c = rest[i..].chars().next().unwrap_or_default();
         i += c.len_utf8();
-        if is_mark(c) {
+        if joins(c) {
             if let Some(joined) = compose(last, c) {
                 out.truncate(at);
-                out.push(if accents { plain(joined) } else { joined });
+                put(joined, form, &mut out);
                 last = joined;
                 continue;
             }
-            if accents && sheds(last) {
+            if form != Form::Accents && is_mark(c) && sheds(last) {
                 continue;
             }
         }
@@ -331,7 +410,7 @@ fn folding(text: &str, accents: bool) -> String {
         // lone one, as typed into the search, to σ; folded alike, they meet.
         let c = if c == 'ς' { 'σ' } else { c };
         at = out.len();
-        out.push(if accents { plain(c) } else { c });
+        put(c, form, &mut out);
         last = c;
     }
     out

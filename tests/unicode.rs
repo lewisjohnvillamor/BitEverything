@@ -69,8 +69,33 @@ fn folding_composes_and_drops_accents() {
     assert_eq!(index::fold("Ёлка"), "елка");
     assert_eq!(index::fold("Е\u{308}лка"), "елка");
     // Letters with nothing to compose or drop are only lowered.
-    assert_eq!(index::fold("Straße 日本語"), "straße 日本語");
+    assert_eq!(index::fold("Привет 日本語"), "привет 日本語");
     assert_eq!(index::fold("Report.PDF"), "report.pdf");
+
+    // Letters that Unicode does not take apart, by what is typed for them.
+    assert_eq!(
+        index::fold("Łódź SMØRREBRØD Đorđe"),
+        "lodz smorrebrod dorde"
+    );
+    assert_eq!(
+        index::fold("Straße STRAẞE Ísafjörður"),
+        "strasse strasse isafjordur"
+    );
+    assert_eq!(
+        index::fold("Isparta ısı İzmir Ħal"),
+        "isparta isi izmir hal"
+    );
+    assert_eq!(index::fold("Ærø Œuvre Þór"), "aero oeuvre thor");
+    // With an accent too, in both forms.
+    assert_eq!(
+        index::fold("Ǿ ǽ ø\u{301} æ\u{301} æ\u{304}x"),
+        "o ae o ae aex"
+    );
+    // Signs keyboards lack.
+    assert_eq!(
+        index::fold("‘a’ “b” c–d—e‑f\u{a0}g\u{202f}h"),
+        "'a' \"b\" c-d-e-f g h"
+    );
 
     // The canonical form keeps accents but composes them.
     assert_eq!(index::canonical("Re\u{301}sume\u{301}"), "résumé");
@@ -79,6 +104,112 @@ fn folding_composes_and_drops_accents() {
     assert_eq!(index::canonical("Ἄ"), "ἄ");
     assert_eq!(index::canonical("Α\u{313}\u{301}"), "ἄ");
     assert_eq!(index::canonical("ΟΔΥΣΣΕΥΣ"), "οδυσσευσ");
+}
+
+// Korean and Japanese, as typed and as macOS often keeps names.
+const KANA: [&str; 2] = [
+    "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔゞガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポヴヷヸヹヺヾ",
+    "か\u{3099}き\u{3099}く\u{3099}け\u{3099}こ\u{3099}さ\u{3099}し\u{3099}す\u{3099}せ\u{3099}そ\u{3099}\
+     た\u{3099}ち\u{3099}つ\u{3099}て\u{3099}と\u{3099}は\u{3099}ひ\u{3099}ふ\u{3099}へ\u{3099}ほ\u{3099}\
+     は\u{309a}ひ\u{309a}ふ\u{309a}へ\u{309a}ほ\u{309a}う\u{3099}ゝ\u{3099}\
+     カ\u{3099}キ\u{3099}ク\u{3099}ケ\u{3099}コ\u{3099}サ\u{3099}シ\u{3099}ス\u{3099}セ\u{3099}ソ\u{3099}\
+     タ\u{3099}チ\u{3099}ツ\u{3099}テ\u{3099}ト\u{3099}ハ\u{3099}ヒ\u{3099}フ\u{3099}ヘ\u{3099}ホ\u{3099}\
+     ハ\u{309a}ヒ\u{309a}フ\u{309a}ヘ\u{309a}ホ\u{309a}ウ\u{3099}ワ\u{3099}ヰ\u{3099}ヱ\u{3099}ヲ\u{3099}ヽ\u{3099}",
+];
+const HANGUL: [&str; 2] = [
+    "한국어 보고서",
+    "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}\u{110b}\u{1165} \
+     \u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}",
+];
+
+#[test]
+fn korean_and_japanese_letters_in_parts_are_joined() {
+    for [whole, parts] in [KANA, HANGUL] {
+        assert_ne!(whole, parts);
+        for text in [whole, parts] {
+            assert_eq!(index::fold(text), whole);
+            assert_eq!(index::canonical(text), whole);
+        }
+    }
+    // What makes no letter stays as it is.
+    for odd in [
+        "あ\u{3099}",
+        "か\u{309a}",
+        "한\u{11ab}",
+        "a\u{1161}",
+        "ァ\u{3099}",
+        "ゐ\u{3099}",
+    ] {
+        assert_eq!(index::fold(odd), odd);
+    }
+}
+
+#[test]
+fn a_letter_no_keyboard_has_is_found_by_what_is_typed_for_it() {
+    let names = [
+        "Łódź plan.txt",
+        "Straße.jpg",
+        "strasse.txt",
+        "Die Straßen.txt",
+        "encyclopædia.txt",
+        "don’t panic.txt",
+        "a–b report.txt",
+        "non\u{a0}breaking.txt",
+        "한국어.txt",
+        "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}\u{110b}\u{1165}.pdf",
+        "カ\u{3099}イト\u{3099}.txt",
+    ];
+    let data = snapshot(Path::new("/data"), &names);
+    for typed in ["lodz", "łódź", "LODZ", "Łodz"] {
+        assert_eq!(found(&data, typed), ["Łódź plan.txt"], "{typed}");
+    }
+    let streets = sorted(&["Straße.jpg", "strasse.txt", "Die Straßen.txt"]);
+    for typed in ["strasse", "straße", "STRASSE", "stras"] {
+        assert_eq!(found(&data, typed), streets, "{typed}");
+    }
+    assert_eq!(found(&data, "encyclopaedia"), ["encyclopædia.txt"]);
+    for typed in ["don't", "don’t", "\"don't panic\""] {
+        assert_eq!(found(&data, typed), ["don’t panic.txt"], "{typed}");
+    }
+    for typed in ["a-b", "a–b", "a—b"] {
+        assert_eq!(found(&data, typed), ["a–b report.txt"], "{typed}");
+    }
+    assert_eq!(found(&data, "\"non breaking\""), ["non\u{a0}breaking.txt"]);
+    let korean = sorted(&[names[8], names[9]]);
+    assert_eq!(found(&data, names[8].trim_end_matches(".txt")), korean);
+    assert_eq!(found(&data, names[9].trim_end_matches(".pdf")), korean);
+    assert_eq!(found(&data, "ガイド"), [names[10]]);
+    assert_eq!(found(&data, "regex:^ガイド\\."), [names[10]]);
+    assert_eq!(found(&data, "regex:^한국.\\."), korean);
+
+    // A word of the name goes before a part of one, two letters or not.
+    let first = |text: &str| {
+        let query = Query {
+            text: text.into(),
+            ..Query::default()
+        };
+        let r = query.search(data.clone(), || false).unwrap();
+        r.row(0).0.name(r.row(0).1).into_owned()
+    };
+    // The newest of those with nothing but an extension after it.
+    assert_eq!(first("straße"), "strasse.txt");
+    assert_eq!(first("strasse ext:jpg"), "Straße.jpg");
+    assert_eq!(first("strassen"), "Die Straßen.txt");
+
+    // To a pattern each letter is one, as it is spelled.
+    assert_eq!(found(&data, "regex:^stra.e\\."), ["Straße.jpg"]);
+    assert_eq!(found(&data, "regex:^straße"), ["Straße.jpg"]);
+    assert_eq!(found(&data, "regex:^strasse"), ["strasse.txt"]);
+    assert_eq!(found(&data, "stra?e.*"), ["Straße.jpg"]);
+    assert_eq!(
+        found(&data, "stra??e.*"),
+        sorted(&["Straße.jpg", "strasse.txt"])
+    );
+    assert_eq!(
+        found(&data, "strasse.*"),
+        sorted(&["Straße.jpg", "strasse.txt"])
+    );
+    assert_eq!(found(&data, "encyclop?dia.txt"), ["encyclopædia.txt"]);
 }
 
 #[test]

@@ -597,7 +597,7 @@ mod tests {
     fn m(pattern: &str, text: &str) -> bool {
         Regex::new(pattern)
             .unwrap()
-            .is_match(&crate::index::fold(text))
+            .is_match(&crate::index::canonical(text))
     }
 
     #[test]

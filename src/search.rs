@@ -243,7 +243,11 @@ fn agrees(field: &Field, block: &Block, e: &Entry, takes: impl Fn() -> Option<u6
         },
         Field::Date(a, b) => (*a..=*b).contains(&e.modified()),
         Field::Extension(list) => e.kind() != Kind::Folder && extended(name(), list),
-        Field::Glob(g) => g.is_match(name()),
+        Field::Glob(g) => {
+            g.is_match(name())
+                || e.case() == crate::index::ORIGINAL
+                    && g.is_match_apart(|| crate::index::spelled(&block.names, e))
+        }
         // A pattern sees accents, which the folded name has shed where its
         // own spelling is kept.
         Field::Regex(r) if e.case() == crate::index::ORIGINAL => r.is_match(

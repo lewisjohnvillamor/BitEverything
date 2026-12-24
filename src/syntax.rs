@@ -7,11 +7,12 @@
 use crate::{
     content::Needle,
     filters,
-    index::fold,
+    index::{fold, fold_apart},
     regex::Regex,
     wild::{self, APART},
 };
 use memchr::memmem::Finder;
+use std::borrow::Cow;
 
 pub(crate) enum Field {
     Name(Finder<'static>),
@@ -103,11 +104,22 @@ pub(crate) struct Glob {
     pattern: Vec<u8>,
     // The longest text every match has in it.
     literal: String,
+    // With a `?`, the same with ß one letter, as a `?` is, and not ss.
+    apart: Option<Vec<u8>>,
 }
 
 impl Glob {
     pub fn is_match(&self, name: &[u8]) -> bool {
         wild::matches(&self.pattern, name, APART, |a, b| a == b)
+    }
+
+    /// Whether a name, as it is spelled, matches where letters that fold to
+    /// two are one each: stra?e finds Straße.
+    pub fn is_match_apart<'a>(&self, name: impl FnOnce() -> Cow<'a, str>) -> bool {
+        self.apart.as_ref().is_some_and(|p| {
+            let name = fold_apart(&name());
+            wild::matches(p, name.as_bytes(), APART, |a, b| a == b)
+        })
     }
 
     pub fn literal(&self) -> &str {
@@ -190,7 +202,7 @@ fn pair(now: &Term, was: &Term) -> bool {
         (Field::Name(a), Field::Name(b)) => holds(a, b),
         (Field::Word(a, was), Field::Word(b, now)) => holds(a, b) && now.narrows(was),
         (Field::Name(a), Field::Glob(b)) => b.holds(a),
-        (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern,
+        (Field::Glob(a), Field::Glob(b)) => a.pattern == b.pattern && a.apart == b.apart,
         (Field::Path(a, _), Field::Path(b, _)) => holds(a, b),
         (Field::Extension(a), Field::Extension(b)) => b.iter().all(|x| a.contains(x)),
         (Field::Size(a, b, of), Field::Size(x, y, now)) => of == now && a <= x && y <= b,
@@ -667,12 +679,14 @@ fn extensions(text: &str) -> Result<Option<Expr>, String> {
 }
 
 fn glob(word: &[Letter], sign: impl Fn(&Letter) -> bool) -> Field {
-    let mut pattern: Vec<u8> = vec![];
+    let (mut pattern, mut apart): (Vec<u8>, Vec<u8>) = (vec![], vec![]);
     let mut literal = String::new();
     for part in word.chunk_by(|a, b| sign(a) == sign(b)) {
         if !sign(&part[0]) {
-            let text = fold(&part.iter().map(|l| l.0).collect::<String>());
+            let typed: String = part.iter().map(|l| l.0).collect();
+            let text = fold(&typed);
             pattern.extend(text.as_bytes());
+            apart.extend(fold_apart(&typed).as_bytes());
             if text.len() > literal.len() {
                 literal = text;
             }
@@ -682,6 +696,7 @@ fn glob(word: &[Letter], sign: impl Fn(&Letter) -> bool) -> Field {
             let sign = APART[usize::from(*c == '?')];
             if sign != APART[0] || pattern.last() != Some(&sign) {
                 pattern.push(sign);
+                apart.push(sign);
             }
         }
     }
@@ -693,7 +708,12 @@ fn glob(word: &[Letter], sign: impl Fn(&Letter) -> bool) -> Field {
     {
         return Field::Name(Finder::new(inside).into_owned());
     }
-    Field::Glob(Glob { pattern, literal })
+    let apart = pattern.contains(&APART[1]).then_some(apart);
+    Field::Glob(Glob {
+        pattern,
+        literal,
+        apart,
+    })
 }
 
 #[cfg(test)]

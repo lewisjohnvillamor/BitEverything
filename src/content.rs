@@ -648,7 +648,7 @@ impl<'a> Search<'a> {
         let mut held = text.len();
         for (i, c) in text.char_indices().rev().take(ACCENTS) {
             held = i;
-            if !('\u{300}'..='\u{36f}').contains(&c) {
+            if !crate::index::joins(c) {
                 break;
             }
         }

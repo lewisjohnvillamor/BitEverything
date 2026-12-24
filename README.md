@@ -84,7 +84,7 @@ With 179 million entries the index takes 9.8 GB of memory in normal mode. In low
 
 Searches ignore case and accents. Every word must appear in the name, in any order.
 
-`resume` finds résumé and `résumé` finds resume, in Latin and Greek letters. An accented letter is found whether a name stores it as one character (NFC, as typed) or as a letter and a combining accent (NFD, as macOS often does). Cyrillic keeps й apart from и, and treats ё as е. `regex:` and `content:` also ignore case and the form an accent is stored in, but an accent still counts: `content:cafe` does not find café.
+`resume` finds résumé and `résumé` finds resume, in Latin and Greek letters. Letters most keyboards lack are found by what is typed for them: `lodz` finds Łódź, `strasse` finds Straße and `aero` finds Ærø. In names so are curly quotes, long dashes and no-break spaces. An accented letter is found whether a name stores it as one character (NFC, as typed) or as a letter and a combining accent (NFD, as macOS often does), and so are Korean and Japanese letters. Cyrillic keeps й apart from и, and treats ё as е. `regex:` and `content:` also ignore case and the form an accent is stored in, but an accent still counts: `content:cafe` does not find café.
 
 | Type | Matches |
 | --- | --- |

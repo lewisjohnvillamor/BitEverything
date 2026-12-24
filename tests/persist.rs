@@ -1073,3 +1073,86 @@ fn a_name_passed_over_is_counted_once_and_while_it_is_there() {
     assert!(within(&engine, 20, |s| s.skipped == 0));
     engine.finish();
 }
+
+// tests/data holds an index as 1.1.0 wrote it, with a change logged after it.
+// Its names are folded again as this version folds them, without a look at
+// the disk, and the next save writes all of it anew.
+#[test]
+fn an_index_of_1_1_0_is_read_and_its_names_folded_again() {
+    let temp = Temp::new("from110");
+    let file = temp.0.join("index.bin");
+    let old = include_bytes!("data/index-1.1.0.bin");
+    assert_eq!(old[8], 8, "the version of the layout");
+    fs::write(&file, old).unwrap();
+    let log = include_bytes!("data/index-1.1.0.log");
+    fs::write(store::log_path(&file), log).unwrap();
+    let mut saved = store::load(&file, false).unwrap();
+    let listed = |all: &[Directory]| -> Vec<(PathBuf, String, String, u64)> {
+        let mut all: Vec<_> = all
+            .iter()
+            .flat_map(|d| {
+                d.entries.iter().map(|e| {
+                    let name = d.name(e).into_owned();
+                    (d.path.to_path_buf(), name, d.folded(e).to_owned(), e.size())
+                })
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let before = listed(&saved.listings());
+    assert_eq!(before.len(), 18 + 2 + 12 * 5);
+    for (_, name, folded, _) in &before {
+        assert_eq!(*folded, index::fold(name));
+    }
+    let found = |data: &Arc<Snapshot>, text: &str| -> Vec<String> {
+        let query = Query {
+            text: text.into(),
+            ..Query::default()
+        };
+        let r = query.search(data.clone(), || false).unwrap();
+        let name = |i| r.path(i).file_name().unwrap().to_str().unwrap().to_owned();
+        let mut names: Vec<String> = (0..r.hits.len()).map(name).collect();
+        names.sort();
+        names
+    };
+    let right = |data: &Arc<Snapshot>| {
+        for (typed, names) in [
+            ("lodz", &["Łódź plan.txt"][..]),
+            ("smorrebrod", &["smørrebrød.txt"]),
+            ("strasse", &["Straße foto.jpg", "strasse.txt"]),
+            ("dorde", &["Đorđe.txt"]),
+            ("isi", &["Isparta ısı.txt"]),
+            ("encyclopaedia", &["encyclopædia.txt"]),
+            ("thordur", &["Þórður.txt"]),
+            ("a-b", &["a–b report.txt"]),
+            ("don't", &["don’t panic.txt"]),
+            (
+                "한국",
+                &["\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}.txt"],
+            ),
+            ("ガイド", &["カ\u{3099}イト\u{3099}.txt"]),
+            ("resume", &["Résumé.pdf"]),
+            ("plain", &["Plain Report.PDF"]),
+            // From the log.
+            ("ol", &["Øl.txt"]),
+            ("faerge", &["Færge.txt"]),
+        ] {
+            assert_eq!(found(data, typed), names, "{typed}");
+        }
+    };
+    let data = Arc::new(Snapshot::of_runs(saved.runs()));
+    right(&data);
+    let settings = Settings {
+        roots: vec!["/data".into()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let stop = AtomicBool::new(false);
+    saved.ledger.save(&file, &settings, &data, &stop).unwrap();
+    assert_eq!(fs::read(&file).unwrap()[8], 9);
+    assert!(!store::log_path(&file).exists());
+    let back = store::load(&file, false).unwrap();
+    assert_eq!(listed(&back.listings()), before);
+    right(&Arc::new(Snapshot::of_runs(back.runs())));
+}

@@ -22,9 +22,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"BitEvIdx";
 // read without holding it whole. 6 keeps a name's own spelling as a case
 // mask where it can. 7 lists folders in path order, part by part, so they
 // go straight into blocks as they are read. 8 folds names without accents
-// and composes letters with combining accents; names from 4 to 7 are still
-// read, and folded again as this build folds them.
-const VERSION: u32 = 8;
+// and composes letters with combining accents. 9 folds ł to l, ß to ss and
+// the like, joins Korean and Japanese letters kept in parts, and makes curly
+// quotes and long dashes plain. Names from 4 on are still read, and those
+// from before 9 folded again as this build folds them.
+const VERSION: u32 = 9;
 const HEADER: usize = 32;
 // Folders are written in runs of about this many bytes. Each run can be
 // checked and decoded without the others, so a launch uses every core.
@@ -314,8 +316,8 @@ fn decode(
     if start != dir.names.len() {
         return None;
     }
-    // Before 8, names beyond ASCII were folded with their accents.
-    if version < 8 && !dir.names.is_ascii() {
+    // Before 9, names beyond ASCII were folded in another way.
+    if version < VERSION && !dir.names.is_ascii() {
         let mut again = Directory::new(dir.path.clone());
         (again.id, again.stamp) = (dir.id, dir.stamp);
         again.fresh = AtomicBool::new(false);
@@ -1291,6 +1293,7 @@ mod tests {
             dir.names.push_str(own);
             dir.names.push('\0');
         }
+        (dir.id, dir.stamp) = (5, 6);
         let mut out = vec![];
         encode(&dir, "/data", "", &mut out);
         let (back, _) = decode(
@@ -1300,6 +1303,8 @@ mod tests {
             7,
         )
         .unwrap();
+        // So that a folder which stands as it did is not read again.
+        assert_eq!((back.id, back.stamp), (5, 6));
         let read: Vec<_> = back
             .entries
             .iter()
