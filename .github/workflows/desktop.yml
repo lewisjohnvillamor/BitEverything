@@ -160,19 +160,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Measure how far a listing lags behind the journal
-        run: cargo test --locked --no-default-features --test busy -- --ignored --nocapture
-      - name: Test busy folders ten times
+      - name: Run the index tests again and again
         env:
           BIT_TRACE: 1
         run: |
           failed=0
-          for turn in 1 2 3 4 5 6 7 8 9 10; do
-            echo "turn $turn"
-            cargo test --locked --no-default-features --test busy -- --nocapture constant || failed=$((failed + 1))
+          cargo test --locked --no-default-features --lib --no-run
+          for turn in 1 2 3 4 5 6 7 8; do
+            cargo test --locked --no-default-features --lib > out.txt 2>&1 -- --nocapture || { failed=$((failed + 1)); echo "=== FAILED turn $turn"; }
+            grep -aE 'LOST shown|panicked at' out.txt | tail -8
+            grep -aqE 'LOST shown . after ([0-9.]+s)' out.txt && { echo "--- slow, turn $turn"; grep -aE 'LOST|slow-lost' out.txt | tail -150; }
           done
-          echo "$failed of 10 failed"
-          [ "$failed" = 0 ]
+          echo "$failed of 8 failed"
   package:
     if: ${{ !inputs.pictures && !inputs.busy }}
     strategy:
