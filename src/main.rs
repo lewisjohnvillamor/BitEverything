@@ -1131,6 +1131,21 @@ fn pressed(input: &InputState, keys: &[Key]) -> Option<usize> {
     events.position(|e| matches!(e, Event::Key { key, pressed: true, .. } if keys.contains(key)))
 }
 
+/// Whether the system took a drag. The crate that asks it ends in a panic for
+/// a file the system knows nothing of, which may be one on a network drive.
+#[cfg(any(windows, target_os = "macos", test))]
+fn went<E>(drag: impl FnOnce() -> Result<(), E>) -> bool {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(drag));
+    matches!(done, Ok(Ok(())))
+}
+
+#[test]
+fn a_drag_that_is_refused_does_not_end_the_app() {
+    assert!(went(|| Ok::<(), ()>(())));
+    assert!(!went(|| Err(())));
+    assert!(!went(|| -> Result<(), ()> { panic!() }));
+}
+
 /// Whether someone typed or clicked, and not only moved the pointer.
 fn is_input(event: &Event) -> bool {
     match event {
@@ -1406,15 +1421,15 @@ impl eframe::App for App {
         let dragged = std::mem::take(&mut self.drag);
         if !dragged.is_empty() {
             #[cfg(any(windows, target_os = "macos"))]
-            if drag::start_drag(
-                _frame,
-                drag::DragItem::Files(dragged),
-                drag::Image::Raw(include_bytes!("../assets/window.png").to_vec()),
-                |_, _| {},
-                Default::default(),
-            )
-            .is_err()
-            {
+            if !went(|| {
+                drag::start_drag(
+                    _frame,
+                    drag::DragItem::Files(dragged),
+                    drag::Image::Raw(include_bytes!("../assets/window.png").to_vec()),
+                    |_, _| {},
+                    Default::default(),
+                )
+            }) {
                 self.notify("Drag unavailable")
             }
             #[cfg(target_os = "linux")]
