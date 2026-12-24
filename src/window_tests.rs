@@ -269,7 +269,7 @@ fn a_name_being_typed_goes_with_its_row() {
 #[test]
 fn settings_fit_the_narrowest_window_with_large_text() {
     let mut desk = Desk::new("large", &["a.sh"]);
-    desk.size = vec2(780., 520.) / 1.4;
+    desk.size = place::SMALLEST / 1.4;
     let ctx = desk.ctx.clone();
     desk.app.settings(&ctx);
     for _ in 0..3 {
@@ -451,7 +451,7 @@ fn an_empty_page_offers_a_drive_and_keeps_the_words() {
 #[test]
 fn a_message_about_a_failure_stays_until_clicked() {
     let mut desk = Desk::new("failed", &["a.sh"]);
-    desk.size = vec2(780., 520.);
+    desk.size = place::SMALLEST;
     let long = "Moved 11 of 12 items. “Quarterly budget 2026 final.xlsx” was not moved. It is open in another program. Close it there and try again.";
     let send = desk.app.news.0.clone();
     for text in ["Could not open item.", long] {

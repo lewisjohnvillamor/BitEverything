@@ -13,6 +13,7 @@ mod footer;
 mod instance;
 mod messages;
 mod paste;
+mod place;
 mod platform;
 mod preferences;
 mod quick;
@@ -391,7 +392,7 @@ impl App {
             #[cfg(target_os = "linux")]
             picking: None,
             quick: false,
-            full_size: vec2(1080., 720.),
+            full_size: place::FULL,
             drag: vec![],
             initial: true,
             row_focus: false,
@@ -1504,9 +1505,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: viewport
             .with_icon(icon.clone())
-            .with_inner_size([1080., 720.])
-            .with_min_inner_size([780., 520.]),
+            .with_inner_size(place::FULL)
+            .with_min_inner_size(place::SMALLEST),
         centered: true,
+        window_builder: Some(Box::new(place::first)),
         ..Default::default()
     };
     let result = eframe::run_native(

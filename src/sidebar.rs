@@ -313,14 +313,14 @@ fn every_row_is_reached_in_the_smallest_window() {
     assert_eq!(step(517., 15, 38.), 31.);
     assert_eq!(step(391., 15, 38.), TIGHT);
 
-    // The room in a window 520 high, and more rows than go in it.
-    let area = rect(0., 68., RAIL, 520. - 129.);
+    // The room in a window as low as it can be, and more rows than go in it.
+    let area = rect(0., 68., RAIL, place::SMALLEST.y - 129.);
     let last = std::cell::Cell::new(Rect::NOTHING);
     let focused = std::cell::Cell::new(false);
     let ctx = Context::default();
     let frame = |events: Vec<Event>| {
         let input = RawInput {
-            screen_rect: Some(rect(0., 0., 780., 520.)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, place::SMALLEST)),
             events,
             ..Default::default()
         };

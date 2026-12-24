@@ -10,7 +10,7 @@ repository = "https://github.com/lewisjohnvillamor/BitEverything"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:raw-window-handle", "dep:ashpd", "dep:pollster", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx", "windows-sys/Win32_System_Com", "windows-sys/Win32_System_DataExchange"]
+desktop = ["dep:eframe", "dep:rfd", "dep:global-hotkey", "dep:x11rb", "dep:drag", "dep:raw-window-handle", "dep:ashpd", "dep:pollster", "windows-sys/Win32_UI_Shell", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_System_LibraryLoader", "windows-sys/Win32_Graphics_Gdi", "windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows-sys/Win32_Storage_Packaging_Appx", "windows-sys/Win32_System_Com", "windows-sys/Win32_System_DataExchange"]
 
 [[bin]]
 name = "biteverything"

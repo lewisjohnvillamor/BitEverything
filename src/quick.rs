@@ -54,7 +54,7 @@ impl App {
         let (min, size) = if quick {
             (vec2(500., 310.), vec2(660., 422.))
         } else {
-            (vec2(780., 520.), self.full_size)
+            (place::SMALLEST, self.full_size)
         };
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
