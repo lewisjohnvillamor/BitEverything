@@ -45,6 +45,17 @@ fn settle() {
     std::thread::sleep(Duration::from_millis(2200));
 }
 
+// Delete a location and, a while later, put an empty folder in its place. The
+// new one is made while the old one is still there, as a disk may give the
+// number of a deleted folder to the next one made, which is then taken for it.
+fn replace(root: &Path) {
+    let new = root.with_extension("new");
+    fs::create_dir(&new).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::rename(&new, root).unwrap();
+}
+
 struct Engine {
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Arc<Snapshot>>,
@@ -773,9 +784,7 @@ fn a_location_set_aside_stays_aside_after_a_restart() {
     let e = Engine::start(&config, &cache);
     e.until(|s| !s.scanning);
     saved(&cache, None);
-    fs::remove_dir_all(&root).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    fs::create_dir(&root).unwrap();
+    replace(&root);
     e.until(|s| !s.scanning && !has(s, "old") && s.dormant() > 0);
     std::thread::sleep(Duration::from_secs(6));
     e.finish();
@@ -859,9 +868,7 @@ fn a_set_aside_location_survives_a_logged_save() {
     let e = Engine::start(&config, &cache);
     e.until(|s| !s.scanning);
     saved(&cache, None);
-    fs::remove_dir_all(&root).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
-    fs::create_dir(&root).unwrap();
+    replace(&root);
     e.until(|s| !s.scanning && !has(s, "old") && s.dormant() > 0);
     std::thread::sleep(Duration::from_secs(6));
     e.finish();
