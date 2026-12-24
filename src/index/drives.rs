@@ -636,7 +636,7 @@ fn a_late_word_of_a_move_hides_nothing() {
     grow(&drive, 300);
     let cache = tmp.0.join("cache").join("index.bin");
     let all = disk(&drive).len();
-    launched(&[drive.clone()], Some(cache.clone()), |now| {
+    launched(std::slice::from_ref(&drive), Some(cache.clone()), |now| {
         until("the scan", || !now().scanning);
         until("the save", || cache.exists());
     });
@@ -650,7 +650,7 @@ fn a_late_word_of_a_move_hides_nothing() {
         if !running {
             tell();
         }
-        launched(&[drive.clone()], Some(cache.clone()), |now| {
+        launched(std::slice::from_ref(&drive), Some(cache.clone()), |now| {
             if running {
                 until("the launch", || !now().scanning);
                 quiet(&tmp.0);

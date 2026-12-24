@@ -123,8 +123,8 @@ impl Desk {
         for _ in 0..50 {
             self.frame(vec![]);
             let at = self.find(text);
-            if at.is_some() && at == last {
-                return at.unwrap();
+            if let Some(there) = at.filter(|_| at == last) {
+                return there;
             }
             last = at;
         }
