@@ -988,7 +988,7 @@ impl App {
             say(match export::export(&file, query, snapshot, &shown) {
                 Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
                 Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
-                Err(e) => format!("Could not export. {}", export::reason(&e)),
+                Err(e) => format!("Could not export. {}", export::reason(&e, &file)),
             });
         };
         // On Linux the dialog holds up its thread, elsewhere it has to be

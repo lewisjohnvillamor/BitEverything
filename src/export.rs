@@ -290,9 +290,14 @@ pub(crate) fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// Why nothing was written, in plain words where there are any.
-pub fn reason(e: &io::Error) -> String {
+/// Why nothing was written to `file`, in plain words where there are any.
+pub fn reason(e: &io::Error, file: &Path) -> String {
     match e.kind() {
+        // Windows can say the same of a file that is only open elsewhere.
+        io::ErrorKind::PermissionDenied if cfg!(windows) && file.exists() => {
+            "It may be open in another program, or you do not have permission to write there."
+                .into()
+        }
         io::ErrorKind::PermissionDenied => "You do not have permission to write there.".into(),
         _ => crate::rename::reason(e),
     }
@@ -622,9 +627,20 @@ mod tests {
         }
         let denied = io::ErrorKind::PermissionDenied.into();
         assert_eq!(
-            reason(&denied),
+            reason(&denied, &folder.join("new.csv")),
             "You do not have permission to write there."
         );
+        // As a spreadsheet has it open.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+            let shown = Results::default();
+            let e = export(&file, query.clone(), snapshot.clone(), &shown).unwrap_err();
+            let why = reason(&e, &file);
+            assert!(why.contains("open in another program"), "{why}");
+            drop(held.unwrap());
+        }
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         assert!(

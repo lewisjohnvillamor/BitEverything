@@ -169,6 +169,9 @@ pub const UNREACHABLE: &str = "A name in its path ends in a dot or a space, or i
 
 /// Why a file could not be moved, in plain words where there are any.
 pub fn reason(e: &io::Error) -> String {
+    if cfg!(windows) && in_use(e) {
+        return IN_USE.into();
+    }
     match e.kind() {
         io::ErrorKind::NotFound => "It has moved or been deleted.".into(),
         io::ErrorKind::PermissionDenied => {
@@ -180,6 +183,13 @@ pub fn reason(e: &io::Error) -> String {
         io::ErrorKind::ReadOnlyFilesystem => "This disk is read-only.".into(),
         _ => e.to_string(),
     }
+}
+
+const IN_USE: &str = "It is open in another program. Close it there and try again.";
+
+// What Windows says of a file another program has open, or a part of it.
+fn in_use(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 fn flatpak() -> bool {
@@ -383,6 +393,33 @@ mod tests {
             assert!(rename(&b, "notes.txt").is_err());
             assert_eq!(names(&dir), ["Notes.TXT", "notes.txt"]);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_open_elsewhere_is_told_by_its_code() {
+        assert!(
+            [32, 33]
+                .map(io::Error::from_raw_os_error)
+                .iter()
+                .all(in_use)
+        );
+        assert!(!in_use(&io::Error::from_raw_os_error(5)));
+        assert!(!in_use(&io::ErrorKind::PermissionDenied.into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_open_elsewhere_is_said_to_be_so() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("open");
+        let file = dir.join("budget.xlsx");
+        fs::write(&file, "one").unwrap();
+        // As Excel has it: others may read it and no more.
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+        assert_eq!(rename(&file, "b.xlsx").unwrap_err(), IN_USE);
+        drop(held.unwrap());
+        rename(&file, "b.xlsx").unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
