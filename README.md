@@ -102,6 +102,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | `date:2026-01` | In that month. A year and a day work too, and `date:2025-06..2026-01` or `date:>=2026-01-15` |
 | `folder:invoices` or `file:invoices` | Only folders, or only files |
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
+| `docs/brief.txt` or `"C:\Design Team\docs"` | A path, all or part of it: the file or folder, and what is in it. On Windows `/` and `\` are the same |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
 | `content:"quarterly budget" ext:pdf,docx` | PDF and Word files that contain the phrase (reads each candidate, so slower) |
 | `content:invoice ext:png` | Pictures with the word in them, once **Read words in pictures** is on in Settings |
@@ -109,6 +110,8 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 `|` joins the terms beside it before the space does: `a b|c` is a, with b or c. Group with `< >`, or with `( )` when there is a `|` inside.
 
 Quotes make text literal: `"wow!"`, `"a|b"`. Without quotes, `!` is only special at the start of a word, and brackets with no `|` inside are text, so `report (1)` finds `Report (1).pdf`.
+
+When nothing matches, the app shows close matches: some of the words can be in the path of the folder, so `atlas readme` finds `Atlas/README.md`. The filters `ext:`, `size:`, `date:`, `path:`, `file:` and `folder:` and words left out still count. Searches with `content:`, `regex:` or `|` have no close matches.
 
 A filter that cannot be understood, such as `size:big` or `date:soon`, finds nothing and says why under the search box.
 
@@ -171,6 +174,8 @@ bite -n 0 ext:mp4               # just the count
 bite --json budget              # one JSON object, for scripts
 bite '<invoice|receipt> !draft' # quote | < > ( ) * ? and ! for the shell
 ```
+
+When nothing matched, `bite` lists close matches as the app does, in the same format, and says so on stderr. In JSON they come with `"close": true`, and `-n 0` counts only what matches. It still exits with 1.
 
 It exits with 0 when something matched, 1 when nothing did and 2 when the search could not be understood, with the reason on stderr. Run `bite --help` for every option.
 

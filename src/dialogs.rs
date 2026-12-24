@@ -304,6 +304,7 @@ impl App {
             ("ext:pdf,docx", "Match file types"),
             ("file:  folder:", "Only files or only folders"),
             ("path:Downloads", "Match a parent path"),
+            ("docs/brief.txt", "A path, all or part of it"),
             ("size:>1mb", "Larger than 1 MiB, also size:1mb..5mb"),
             ("date:7d", "Modified in the last 7 days"),
             ("date:lastweek", "Also today, yesterday, thismonth"),
@@ -325,6 +326,10 @@ impl App {
             });
         }
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
+        ui.label(
+            "When nothing matches, close matches are shown: some words can be in the folder's path. \
+             Filters still count.",
+        );
         ui.label("With folder:, a size is that of all a folder holds.");
         ui.label(
             "content: reads text, PDF, Office and mail files under 64 MiB. Scanned pages in a PDF \
