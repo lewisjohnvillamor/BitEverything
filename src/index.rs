@@ -2351,6 +2351,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // `BIT_NO_JOURNAL` does without a volume's change journal and file table,
     // for testing what Windows does where neither can be read.
     let bare = std::env::var_os("BIT_NO_JOURNAL").is_some_and(|v| !v.is_empty());
+    #[cfg(test)]
+    let bare = bare || drives::bare(&roots[0]);
     let mut volume = match bare {
         true => None,
         false => Volume::open(&roots[0]),

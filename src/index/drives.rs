@@ -9,6 +9,11 @@ pub fn undated(path: &Path) -> bool {
     path.to_string_lossy().contains(UNDATED)
 }
 
+// Those beneath a name like this have no change journal, as on exFAT or a share.
+pub fn bare(path: &Path) -> bool {
+    path.to_string_lossy().contains("bit-bare-")
+}
+
 // How often each folder was looked at and listed, in the tests that ask.
 type Counts = BTreeMap<PathBuf, (usize, usize)>;
 static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
@@ -250,7 +255,7 @@ fn nor_is_one_that_does_not_date_its_folders() {
 #[test]
 fn a_drive_that_never_stays_long_is_compared_in_the_end() {
     const FOLDERS: usize = 200;
-    let tmp = Temp::new("bit-slow-bit-undated-short-");
+    let tmp = Temp::new("bit-slow-bit-bare-bit-undated-short-");
     let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
     grow(&drive, FOLDERS);
     let right = |now: &dyn Fn() -> Arc<Snapshot>| held(&now(), &drive) == disk(&drive);
@@ -274,7 +279,7 @@ fn a_drive_that_never_stays_long_is_compared_in_the_end() {
         loop {
             stays += 1;
             // Were it to start over each time, it would never end.
-            assert!(stays <= 15, "not compared in {stays} stays");
+            assert!(stays <= 10, "not compared in {stays} stays");
             counted(&drive);
             shift(&away, &drive);
             let looks = std::cell::Cell::new(0);
