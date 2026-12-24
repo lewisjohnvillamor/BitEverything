@@ -184,6 +184,10 @@ pub struct Request {
     /// reports ignores this and answers without one.
     #[serde(default)]
     pub report: Option<Report>,
+    /// Whether to answer with close matches, as the window shows them, when
+    /// nothing matches. A program from before this ignores it.
+    #[serde(default)]
+    pub close: bool,
 }
 
 /// What a folder holds, from the index alone. See `crate::report`.
@@ -233,6 +237,9 @@ pub struct Reply {
     pub outline: Option<report::Node>,
     #[serde(default)]
     pub survey: Option<report::Survey>,
+    /// Nothing matched. These are close matches, which were asked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close: bool,
 }
 
 pub fn kind(name: &str) -> Option<Kind> {
@@ -327,7 +334,14 @@ pub fn answer(snapshot: &Arc<Snapshot>, roots: &[PathBuf], request: &Request) ->
     // A search inside files can meet one that never answers, such as a
     // network file on a server that went away. Give it so long, no more.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    if let Some(found) = query.search(snapshot.clone(), || std::time::Instant::now() > until) {
+    let late = || std::time::Instant::now() > until;
+    let mut found = query.search(snapshot.clone(), late);
+    // While names are still coming, one that matches may yet be among them.
+    if request.close && !snapshot.scanning && found.as_ref().is_some_and(|f| f.total == 0) {
+        found = query.loosely(snapshot.clone(), late).or(found);
+    }
+    if let Some(found) = found {
+        reply.close = found.loose;
         reply.total = found.total;
         for i in 0..found.hits.len() {
             let (_, e) = found.row(i);
@@ -736,6 +750,7 @@ fn talk(mut stream: impl Read + Write, request: &Request, token: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::Directory;
 
     #[test]
     fn the_sandbox_is_known_by_its_variable_or_its_info_file() {
@@ -878,5 +893,37 @@ mod tests {
         assert!(ask_at(&file, &Request::default()).is_none());
         assert!(!file.exists());
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn close_matches_come_only_when_asked_for() {
+        let mut dir = Directory::new(Arc::from(Path::new("/home/me/Atlas")));
+        dir.push("README.md", false, 1, 1);
+        dir.push("atlas.txt", false, 1, 1);
+        let data = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let ask = |text: &str, close| {
+            let request = Request {
+                text: text.into(),
+                limit: 10,
+                close,
+                ..Request::default()
+            };
+            answer(&data, &[], &request)
+        };
+        let close = ask("atlas readme", true);
+        assert_eq!((close.total, close.hits.len(), close.close), (1, 1, true));
+        let none = ask("atlas readme", false);
+        assert_eq!((none.total, none.close), (0, false));
+        let found = ask("readme", true);
+        assert_eq!((found.total, found.close), (1, false));
+        let none = ask("atlas budget", true);
+        assert_eq!((none.total, none.close), (0, false));
+        // Another program sees nothing new unless there is something to say,
+        // and what one from before says or asks is understood.
+        let text = serde_json::to_string(&found).unwrap();
+        assert!(!text.contains("close"), "{text}");
+        assert!(!serde_json::from_str::<Reply>(&text).unwrap().close);
+        let old = serde_json::from_str::<Request>(r#"{"text":"x"}"#).unwrap();
+        assert!(!old.close);
     }
 }

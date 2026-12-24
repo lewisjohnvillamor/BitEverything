@@ -28,8 +28,9 @@ bite: find files by name, instantly
 
 Usage: bite [options] <words>...
 
-Every word must appear in the name, in any case. Filters work as in the
-app: ext:pdf  size:1mb..5mb  date:2026-01  path:projects  file:  folder:
+Every word must appear in the name, in any case. A word with a slash in it is
+looked for in the whole path. Filters work as in the app:
+ext:pdf  size:1mb..5mb  date:2026-01  path:projects  file:  folder:
 regex:^img_\\d+  content:text (reads inside text, PDF, Office and mail files,
 slower)  -word or !word to leave out. a|b finds either, <a b>|c groups, and
 inv* is a whole name. Put a query with | < > ( ) * ? or ! in single quotes, so
@@ -43,8 +44,11 @@ Options:
       --json        one JSON object with every field
   -h, --help        show this help
 
-Exit status is 0 when something matched, 1 when nothing did and 2 when the
-search could not be understood.";
+When nothing matched it lists close matches, such as those with a word in the
+folder instead, and says so on stderr. In JSON they have \"close\": true.
+
+Exit status is 0 when something matched, 1 when nothing did, close matches or
+not, and 2 when the search could not be understood.";
 
 struct Options {
     request: Request,
@@ -105,6 +109,8 @@ fn options() -> Result<Options, String> {
         return Err(String::new());
     }
     request.text = words.join(" ");
+    // A count is of what matches.
+    request.close = request.limit > 0;
     Ok(Options {
         request,
         long,
@@ -327,11 +333,14 @@ fn main() -> ExitCode {
             folder.display()
         );
     }
+    if reply.close {
+        eprintln!("bite: nothing matched. These are close matches.");
+    }
     if print(&reply, &o).is_err() {
         // A closed pipe, as `bite x | head` makes, is not an error.
         return ExitCode::SUCCESS;
     }
-    if reply.total > 0 {
+    if reply.total > 0 && !reply.close {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

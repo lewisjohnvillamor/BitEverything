@@ -3,15 +3,18 @@
 #![cfg(target_os = "linux")]
 use std::{fs, path::Path, process::Command};
 
-fn bite(home: &Path, word: &str) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_bite"))
-        .arg(word)
+fn command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bite"));
+    command
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("XDG_RUNTIME_DIR", home.join("run"))
-        .output()
-        .unwrap();
+        .env("XDG_RUNTIME_DIR", home.join("run"));
+    command
+}
+
+fn bite(home: &Path, word: &str) -> String {
+    let out = command(home).arg(word).output().unwrap();
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -31,5 +34,45 @@ fn no_index_is_saved_where_none_is_to_be_kept() {
         assert!(bite(&home, "report").contains("report.txt"));
         assert_eq!(index.exists(), keep);
     }
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn close_matches_are_listed_and_said_to_be() {
+    let home = std::env::temp_dir().join(format!("bit-bite-close-{}", std::process::id()));
+    let (config, files) = (home.join("config/biteverything"), home.join("files"));
+    let atlas = files.join("Atlas Plans");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&atlas).unwrap();
+    fs::write(atlas.join("README.md"), b"1").unwrap();
+    let settings = serde_json::json!({"roots": [files], "hidden": false, "excluded": []});
+    fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let out = command(&home).args(args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr), out.status.code())
+    };
+    let readme = atlas.join("README.md");
+    let line = format!("{}\n", readme.display());
+    for args in [&["atlas", "readme"][..], &["atlas readme", "ext:md"]] {
+        let (out, err, code) = run(args);
+        assert_eq!((&*out, code), (&*line, Some(1)));
+        assert!(err.contains("close matches"), "{err}");
+    }
+    // Nothing of that where something matches, as this path does.
+    for text in ["readme", "Atlas Plans/readme", readme.to_str().unwrap()] {
+        let (out, err, code) = run(&[text]);
+        assert_eq!((&*out, code), (&*line, Some(0)), "{text}");
+        assert!(!err.contains("close"), "{err}");
+    }
+    // A count is of matches.
+    let (out, err, code) = run(&["-n", "0", "atlas readme"]);
+    assert_eq!((&*out, code), ("0\n", Some(1)));
+    assert!(!err.contains("close"), "{err}");
+    let json = |text| serde_json::from_str::<serde_json::Value>(&run(&["--json", text]).0).unwrap();
+    assert_eq!(json("atlas readme")["close"], true);
+    assert!(json("readme").get("close").is_none());
+    let (out, _, code) = run(&["atlas budget"]);
+    assert_eq!((&*out, code), ("", Some(1)));
     fs::remove_dir_all(&home).unwrap();
 }
