@@ -2109,6 +2109,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // Enough folders to keep every thread busy between two looks at
     // what else has happened.
     let width = if threads > 1 { threads * 128 } else { 1 };
+    let mine = roots.iter().any(|r| r.to_string_lossy().contains("slow-lost"));
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -2180,6 +2181,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 .saved(hub.saved[index].0.load(Ordering::Relaxed));
             s.dormant.saved(hub.saved[index].1.load(Ordering::Relaxed));
             hub.update(index, s.part(scanning, changed));
+            if mine {
+                trace(|| format!("LOST published {} in {:.2?}", s.tree.dirs.len(), began.elapsed()));
+            }
             if changed {
                 told = s.journal.map_or(0, |j| j.1);
             }
@@ -2210,6 +2214,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         // Without any time left for changes they wait where they are told.
         // What is lost there is made up for by the pass that follows.
         let short = allowance.wait(Instant::now());
+        if mine && !short.is_zero() {
+            trace(|| format!("LOST short {short:.2?}"));
+        }
         // Wait until there is something to do. A journal is looked at every
         // TICK, and at once when a launch or a scan is to be caught up.
         let now = Instant::now();
@@ -2271,6 +2278,13 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         // Catching up is part of a scan, and takes what it takes.
         let caught = catching;
         for change in heard {
+            if mine {
+                trace(|| match &change {
+                    watch::Change::At(p, n) => format!("LOST at {:?} {n}", p.file_name()),
+                    watch::Change::Mount(_) => "LOST mount".into(),
+                    watch::Change::Lost => "LOST lost".into(),
+                });
+            }
             match change {
                 watch::Change::At(path, named) => changed |= s.note(path, named),
                 watch::Change::Mount(path) => changed |= s.mounted(path),
@@ -2986,7 +3000,9 @@ mod tests {
             for i in 0..5 {
                 std::thread::sleep(Duration::from_millis(150));
                 fs::write(root.join(format!("{i}.txt")), "1").unwrap();
+                trace(|| format!("LOST wrote {i}"));
                 let shown = until("a new file", 20, || now().count == 1021 + i);
+                trace(|| format!("LOST shown {i} after {shown:.2?}"));
                 worst = worst.max(shown);
             }
             assert!(worst.as_secs_f64() < 1.2, "{worst:.1?}");
