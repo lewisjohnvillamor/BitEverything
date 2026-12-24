@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+#[cfg(windows)]
+mod activation;
 mod album;
 mod design;
 mod dialogs;
@@ -1251,7 +1253,7 @@ impl eframe::App for App {
             self.switch_mode(ctx, true);
         }
         #[cfg(windows)]
-        if self.initial && tray::active() && std::env::args_os().any(|a| a == "--tray") {
+        if self.initial && tray::active() && tray::quiet() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         // A minimized window can come back without the app's doing, and then
@@ -1457,6 +1459,11 @@ fn main() -> eframe::Result {
     #[cfg(not(unix))]
     let listener: Option<Listener> = None;
     let early = Early::begin();
+    #[cfg(windows)]
+    {
+        tray::begin();
+        trace(|| format!("window: stays in the tray: {}", tray::quiet()));
+    }
     // Share a single decoded 128px icon between the window and sidebar.
     let icon = Arc::new(
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/window.png")).unwrap(),

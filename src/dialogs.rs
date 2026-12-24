@@ -413,8 +413,14 @@ impl App {
                             ui,
                             "Launch at sign-in",
                             "Turn on BitEverything in Windows Settings › Apps › Startup.",
-                            0.,
-                            |_| {},
+                            96.,
+                            |ui| {
+                                if action_sized(ui, "Open", false, 96.).clicked()
+                                    && let Err(e) = platform::startup_apps()
+                                {
+                                    self.error = e.to_string();
+                                }
+                            },
                         );
                     } else {
                         let (name, about) = if cfg!(target_os = "macos") {

@@ -22,6 +22,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static RESTART: AtomicU32 = AtomicU32::new(0);
 /// Whether closing the window keeps the app running, as Settings has it.
 static KEEP: AtomicBool = AtomicBool::new(true);
+static QUIET: AtomicBool = AtomicBool::new(false);
 /// Until the first close to the tray, the file that remembers the notice.
 static NOTICE: Mutex<Option<PathBuf>> = Mutex::new(None);
 const CALLBACK: u32 = WM_APP + 238;
@@ -66,6 +67,17 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
 
 fn remember(file: Option<PathBuf>) {
     *NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = file;
+}
+
+/// Find out whether this start is to stay in the tray: one at sign-in, by the
+/// startup entry or by the package's StartupTask.
+pub fn begin() {
+    let quiet = std::env::args_os().any(|a| a == "--tray") || crate::activation::at_sign_in();
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
 }
 
 pub fn keep(running: bool) {

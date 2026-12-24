@@ -46,6 +46,14 @@ pub fn updates(ctx: &eframe::egui::Context) -> io::Result<()> {
     Ok(())
 }
 
+/// Show the page of Windows Settings that turns on starting at sign-in, for a
+/// copy whose package leaves that to Windows.
+pub fn startup_apps() -> io::Result<()> {
+    #[cfg(windows)]
+    shown("ms-settings:startupapps\0".encode_utf16().collect())?;
+    Ok(())
+}
+
 // Have Windows open `what`, which ends with a NUL and is never shell text.
 #[cfg(windows)]
 fn shown(what: Vec<u16>) -> io::Result<()> {
