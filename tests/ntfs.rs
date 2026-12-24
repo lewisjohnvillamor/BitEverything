@@ -1202,10 +1202,39 @@ mod back {
             let _ = fs::remove_file(&script);
             let done = done.unwrap();
             if !done.status.success() {
-                println!("{commands}: {}", String::from_utf8_lossy(&done.stdout));
+                println!("{commands}: {} {}", done.status, told(&done));
             }
             done.status.success()
         }
+        // Take the disk away as a person does, or put it back. Windows itself
+        // may look at a new disk for a moment, so ask more than once.
+        fn attach(&self, on: bool) {
+            let (verb, disk) = (["Dismount", "Mount"][usize::from(on)], self.0.display());
+            let ask =
+                format!("$ErrorActionPreference='Stop'; {verb}-DiskImage -ImagePath '{disk}'");
+            let there = || self.1.exists() == on;
+            for _ in 0..20 {
+                let done = Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+                    .output()
+                    .unwrap();
+                let began = Instant::now();
+                while done.status.success() && began.elapsed().as_secs() < 10 {
+                    if there() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                println!("{verb}: {} {}", done.status, told(&done));
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            panic!("{verb} did not work");
+        }
+    }
+    fn told(done: &std::process::Output) -> String {
+        [&done.stdout, &done.stderr]
+            .map(|text| String::from_utf8_lossy(text).trim().to_owned())
+            .join(" ")
     }
     impl Drop for Disk {
         fn drop(&mut self) {
@@ -1249,16 +1278,14 @@ mod back {
         assert!(journal.unwrap().status.success());
         grow(&root);
         // It can be taken away while nothing here has it open.
-        assert!(disk.part("detach vdisk"));
-        assert!(disk.part("attach vdisk"));
-        until("the drive", || root.exists());
+        disk.attach(false);
+        disk.attach(true);
         indexed(&root, |now| {
             until("the scan", || exact(&now().0, &root));
             for turn in 0..4 {
-                assert!(disk.part("detach vdisk"));
+                disk.attach(false);
                 until("its going", || now().0.find(&root).is_none());
-                assert!(disk.part("attach vdisk"));
-                until("the drive", || root.exists());
+                disk.attach(true);
                 change(&root, turn);
                 until("its return", || now().0.find(&root).is_some());
             }

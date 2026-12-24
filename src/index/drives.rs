@@ -437,7 +437,12 @@ mod journal {
                 doubt(JOURNAL.lock().unwrap().as_mut().unwrap());
                 shift(&away, &drive);
                 until("its changes", || held(&now(), &drive) == disk(&drive));
-                assert!(counted(&drive).0 >= wanted, "not every folder was compared");
+                // The change can show before the last folder has its turn.
+                let looks = std::cell::Cell::new(0);
+                until("a look at every folder", || {
+                    looks.set(looks.get() + counted(&drive).0);
+                    looks.get() >= wanted
+                });
                 // And from there on by the journal there is now.
                 until("its end", || proven(&now()));
                 fs::write(drive.join("1/61/made.txt"), "1").unwrap();
