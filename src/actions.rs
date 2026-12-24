@@ -227,6 +227,15 @@ fn runs(path: &Path) -> bool {
         "desktop",
         "appimage",
         "run",
+        "py",
+        "pyw",
+        "pyz",
+        "pyzw",
+        "chm",
+        "vb",
+        "ws",
+        "xll",
+        "diagcab",
     ];
     let ext = path
         .extension()
@@ -1371,5 +1380,10 @@ mod tests {
         assert_eq!(question("Open", &all[..1], ""), "Open this item?");
         assert_eq!(question("Open", &all, ""), "Open 2 items?");
         assert!(runs(Path::new("/a/Setup.EXE")) && !runs(Path::new("/a/exe")));
+        for kind in [
+            "py", "pyw", "pyz", "pyzw", "chm", "vb", "ws", "xll", "diagcab",
+        ] {
+            assert!(runs(&Path::new("/a/b").with_extension(kind)), "{kind}");
+        }
     }
 }
