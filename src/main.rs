@@ -1462,7 +1462,7 @@ fn main() -> eframe::Result {
     }
     trace(|| "window: program began".into());
     #[cfg(windows)]
-    if tray::activate_existing() {
+    if !tray::claim() {
         return Ok(());
     }
     #[cfg(unix)]

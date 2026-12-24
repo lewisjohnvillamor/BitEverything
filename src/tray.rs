@@ -8,10 +8,13 @@ use std::{
         Mutex, PoisonError,
         atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
     },
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
         Foundation::*,
+        Storage::FileSystem::SYNCHRONIZE,
+        System::Threading::{CreateMutexExW, WaitForSingleObject},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::w,
@@ -28,7 +31,41 @@ static NOTICE: Mutex<Option<PathBuf>> = Mutex::new(None);
 const CALLBACK: u32 = WM_APP + 238;
 const PROPERTY: *const u16 = w!("BitEverything.Window.1");
 
-pub fn activate_existing() -> bool {
+/// Held by the one copy of a session, from before it has a window until it is
+/// gone. The one from the Store and the one from Setup share it.
+const MUTEX: *const u16 = w!("Local\\BitEverything.Window.1");
+/// For how long a copy may have neither a window nor an end.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Whether this start is to open the app. If there is a copy already its
+/// window comes up instead.
+pub fn claim() -> bool {
+    // Never closed, so Windows lets go of it when this program ends, also
+    // when it crashes. No more is asked for than to wait, which a copy run as
+    // administrator allows as well.
+    let mutex = unsafe { CreateMutexExW(null(), MUTEX, 0, SYNCHRONIZE) };
+    if mutex.is_null() {
+        return !activate_existing();
+    }
+    wait(mutex, PATIENCE, activate_existing)
+}
+
+/// Wait for the copy that has the mutex to show its window, for which
+/// `opened` looks, or to end. One that does neither is not waited for longer
+/// than `most`.
+fn wait(mutex: HANDLE, most: Duration, opened: impl Fn() -> bool) -> bool {
+    let began = Instant::now();
+    while !opened() {
+        // Taken here, left behind by a copy that ended, or not to be had.
+        let busy = unsafe { WaitForSingleObject(mutex, 50) } == WAIT_TIMEOUT;
+        if !busy || began.elapsed() >= most {
+            return true;
+        }
+    }
+    false
+}
+
+fn activate_existing() -> bool {
     unsafe extern "system" fn find(hwnd: HWND, found: LPARAM) -> i32 {
         unsafe {
             if !GetPropW(hwnd, PROPERTY).is_null() {
@@ -43,7 +80,15 @@ pub fn activate_existing() -> bool {
     unsafe {
         EnumWindows(Some(find), &mut window as *mut _ as LPARAM);
         if !window.is_null() {
-            restore(window);
+            // Two starts at sign-in, as from Setup's entry and the Store's,
+            // leave the window in the tray.
+            begin();
+            if !quiet() {
+                restore(window);
+                // Also as a click on the icon, for a copy started at sign-in
+                // that has yet to put its window away.
+                PostMessageW(window, CALLBACK, 1, WM_LBUTTONUP as LPARAM);
+            }
             return true;
         }
     }
@@ -220,7 +265,10 @@ unsafe extern "system" fn procedure(
         match msg {
             CALLBACK => {
                 match lp as u32 {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => restore(hwnd),
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
+                        QUIET.store(false, Ordering::Relaxed);
+                        restore(hwnd)
+                    }
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
                         if menu.is_null() {
@@ -258,6 +306,14 @@ unsafe extern "system" fn procedure(
                 ShowWindow(hwnd, SW_HIDE);
                 notice(hwnd);
                 return 0;
+            }
+            WM_CLOSE => {
+                // A start from now on waits for the end of this copy, and does
+                // not count on its window. A hidden one would not hear of it.
+                RemovePropW(hwnd, PROPERTY);
+                if IsWindowVisible(hwnd) == 0 {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
             }
             WM_NCDESTROY => {
                 update(hwnd, NIM_DELETE);
@@ -414,4 +470,42 @@ fn closing_quits_where_that_is_chosen_and_tells_once_where_not() {
         ACTIVE.store(false, Ordering::Relaxed);
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn a_second_start_waits_for_the_window_or_the_end_of_the_first() {
+    use std::{sync::mpsc::channel, thread};
+    unsafe fn mutex() -> HANDLE {
+        let name: Vec<u16> = format!("Local\\BitEverything test {}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        unsafe { CreateMutexExW(null(), name.as_ptr(), 0, SYNCHRONIZE) }
+    }
+    let long = Duration::from_secs(60);
+    let (ready, started) = channel();
+    let (end, ended) = channel::<()>();
+    let first = thread::spawn(move || {
+        let took = wait(unsafe { mutex() }, long, || false);
+        ready.send(took).unwrap();
+        let _ = ended.recv();
+    });
+    assert!(started.recv().unwrap(), "the first start did not go on");
+    let second = unsafe { mutex() };
+    // The window of the first comes up a little later.
+    let looks = std::cell::Cell::new(0);
+    let opened = || {
+        looks.set(looks.get() + 1);
+        looks.get() == 3
+    };
+    assert!(!wait(second, long, opened));
+    // It never does, as when the first hangs.
+    let began = Instant::now();
+    assert!(wait(second, Duration::from_millis(200), || false));
+    assert!(began.elapsed() >= Duration::from_millis(200));
+    // It ends without letting go, as in a crash.
+    drop(end);
+    first.join().unwrap();
+    let began = Instant::now();
+    assert!(wait(second, long, || false));
+    assert!(began.elapsed() < Duration::from_secs(10));
 }
