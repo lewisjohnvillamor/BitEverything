@@ -65,6 +65,11 @@ fn a_drive_is_known_from_another_in_its_place() {
     apart("a_drive_is_known_from_another_in_its_place", swapped);
 }
 
+#[test]
+fn a_drive_back_at_once_is_not_read_as_a_new_one() {
+    apart("a_drive_back_at_once_is_not_read_as_a_new_one", at_once);
+}
+
 // Run `scene`, which is what the test of this name does, where only it sees
 // what it mounts.
 fn apart(test: &str, scene: fn()) {
@@ -186,6 +191,91 @@ fn swapped() {
     run("umount", &["--lazy", &text(&drive)]);
     run("umount", &["--lazy", &text(&one)]);
     run("umount", &["--lazy", &text(&other)]);
+}
+
+// Unmounted and mounted again before anybody has looked.
+fn at_once() {
+    const FOLDERS: usize = 300;
+    let tmp = std::env::temp_dir().join(format!("bit-at-once-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let tmp = Temp(index::real(&tmp));
+    let [store, drive] = ["store", "drive"].map(|name| tmp.0.join(name));
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let fill = |at: &Path| {
+        run("mount", &["-t", "tmpfs", "none", &text(at)]);
+        for n in 0..FOLDERS {
+            let folder = at.join(format!("{n}/deeper"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("file"), "1").unwrap();
+        }
+        fs::create_dir(at.join("docs")).unwrap();
+    };
+    for at in [&store, &drive] {
+        fs::create_dir(at).unwrap();
+        fill(at);
+    }
+    let number = |path: &Path| fs::metadata(path).unwrap().ino();
+    assert_eq!(number(&store), number(&drive));
+
+    let settings = Settings {
+        roots: vec![drive.clone()],
+        hidden: false,
+        excluded: vec![],
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    // The latest state, and the fewest folders shown since this was last set.
+    let newest = Mutex::new((Arc::<Snapshot>::default(), 0));
+    std::thread::scope(|scope| {
+        let quit = stop.clone();
+        let newest = &newest;
+        scope.spawn(move || {
+            index::run(settings, None, quit, |snapshot| {
+                let mut last = newest.lock().unwrap();
+                last.1 = last.1.min(snapshot.folders());
+                last.0 = snapshot;
+            })
+        });
+        struct End(Arc<AtomicBool>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _end = End(stop);
+        let now = || newest.lock().unwrap().0.clone();
+        let all = FOLDERS * 2 + 2;
+        wait_for("index", || !now().scanning && now().folders() == all);
+        for turn in 0..5 {
+            // The first of these filesystems ends there, which ends every
+            // watch on it. The other goes on beside.
+            newest.lock().unwrap().1 = usize::MAX;
+            let name = format!("new{turn}");
+            fs::write(store.join("docs").join(&name), "1").unwrap();
+            let (from, to) = (text(&store), text(&drive));
+            let both = format!("umount '{to}' && mount --bind '{from}' '{to}'");
+            run("sh", &["-c", &both]);
+            // Two seconds hold the scan it takes, if any.
+            std::thread::sleep(Duration::from_secs(2));
+            let least = newest.lock().unwrap().1;
+            assert!(least >= all, "down to {least} of {all} folders");
+        }
+        // And what changed is found, also once no more is mounted.
+        let has = |name: &str| {
+            let docs = now().find(&drive.join("docs")).map(|f| {
+                let names = f.entries().iter().map(|e| f.name(e).into_owned());
+                names.collect::<Vec<_>>()
+            });
+            docs.is_some_and(|names| names.iter().any(|n| n == name))
+        };
+        wait_for("change", || has("new4"));
+        wait_for("quiet", || !now().scanning);
+        fs::write(store.join("docs/later"), "1").unwrap();
+        wait_for("later change", || has("later"));
+        // Gone for good is gone.
+        run("umount", &[&text(&drive)]);
+        wait_for("its going", || now().folders() <= 1);
+    });
+    run("umount", &["--lazy", &text(&store)]);
 }
 
 fn walk(at: &Path, all: &mut Vec<PathBuf>) {

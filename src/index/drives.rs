@@ -39,6 +39,29 @@ fn counted(at: &Path) -> (usize, usize) {
     sum
 }
 
+// While this is held, no folder beneath the path answers, and how many did not.
+static MISSED: Mutex<Option<(PathBuf, usize)>> = Mutex::new(None);
+pub fn missed(path: &Path) -> bool {
+    let mut missed = MISSED.lock().unwrap_or_else(|e| e.into_inner());
+    let here = (missed.as_mut()).filter(|(top, _)| path != top && path.starts_with(top));
+    here.map(|(_, count)| *count += 1).is_some()
+}
+struct Missed;
+impl Missed {
+    fn new(top: &Path) -> Self {
+        *MISSED.lock().unwrap() = Some((top.to_owned(), 0));
+        Self
+    }
+    fn count(&self) -> usize {
+        MISSED.lock().unwrap().as_ref().map_or(0, |m| m.1)
+    }
+}
+impl Drop for Missed {
+    fn drop(&mut self) {
+        *MISSED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(tag: &str) -> Self {
@@ -215,6 +238,93 @@ fn a_drive_that_comes_and_goes_is_not_compared_each_time() {
 #[test]
 fn nor_is_one_that_does_not_date_its_folders() {
     comes_and_goes("bit-undated-back-");
+}
+
+// A drive that is slow and never stays for all of it to be compared.
+#[test]
+fn a_drive_that_never_stays_long_is_compared_in_the_end() {
+    const FOLDERS: usize = 200;
+    let tmp = Temp::new("bit-slow-bit-undated-short-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    grow(&drive, FOLDERS);
+    let right = |now: &dyn Fn() -> Arc<Snapshot>| held(&now(), &drive) == disk(&drive);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        let leave = || {
+            shift(&drive, &away);
+            until("its going", || now().find(&drive).is_none());
+        };
+        // Comparing it rests from the first return on.
+        leave();
+        fs::write(away.join("0/0/first.txt"), "1").unwrap();
+        shift(&away, &drive);
+        until("the first return", || !now().scanning && right(now));
+        leave();
+        for i in 0..FOLDERS {
+            fs::write(away.join(format!("{}/{i}/made.txt", i / 50)), "1").unwrap();
+        }
+        // Each time it is gone after about a third of its folders.
+        let mut stays = 0;
+        loop {
+            stays += 1;
+            assert!(stays <= 6, "not compared in {stays} stays");
+            counted(&drive);
+            shift(&away, &drive);
+            let looks = std::cell::Cell::new(0);
+            until("some of the comparison", || {
+                looks.set(looks.get() + counted(&drive).0);
+                looks.get() >= FOLDERS / 3
+            });
+            if right(now) {
+                break;
+            }
+            leave();
+        }
+        eprintln!("compared in {stays} stays");
+    });
+}
+
+// Looks at the folders of a drive fail for a moment while it is compared, and
+// it is there again before anybody asks.
+fn drops_out(tag: &str) {
+    let tmp = Temp::new(tag);
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    grow(&drive, 1000);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        shift(&drive, &away);
+        until("its going", || now().find(&drive).is_none());
+        // What was really deleted is not kept for that.
+        fs::remove_dir_all(away.join("19")).unwrap();
+        let before = held(&now(), &drive).len();
+        assert_eq!(before, 0);
+        let missed = Missed::new(&drive);
+        counted(&drive);
+        shift(&away, &drive);
+        until("the failures", || {
+            missed.count() >= 100 || counted(&drive).0 >= 1000
+        });
+        let failed = missed.count();
+        drop(missed);
+        assert!(failed >= 100, "only {failed} looks failed");
+        until("the last comparison", || {
+            now().find(&drive).is_some() && !now().scanning
+        });
+        let named = |all: Listing| all.into_keys().collect::<Vec<_>>();
+        assert_eq!(named(held(&now(), &drive)), named(disk(&drive)));
+        until("the second look", || now().skipped == 0);
+        assert_eq!(held(&now(), &drive), disk(&drive));
+    });
+}
+
+#[test]
+fn a_drive_that_drops_out_for_a_moment_loses_no_folder() {
+    drops_out("bit-slow-blip-");
+}
+
+#[test]
+fn nor_does_one_that_does_not_date_its_folders() {
+    drops_out("bit-slow-bit-undated-blip-");
 }
 
 // A drive that goes in the middle of being compared takes folders with it
@@ -402,6 +512,32 @@ mod journal {
                 until("its end", || proven(&now()));
             }
             assert_eq!(counted(&still), (0, 0), "a location that stayed was read");
+        });
+    }
+
+    // Which moves no folder's time either.
+    #[test]
+    fn a_file_another_system_rewrote_in_place_is_read_again() {
+        let tmp = Temp::new("bit-rewritten-");
+        let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+        grow(&drive, 200);
+        let _kept = Kept::new(&drive);
+        std::thread::sleep(Duration::from_secs(3));
+        indexed(std::slice::from_ref(&drive), |now| {
+            until("the scan", || proven(&now()));
+            // Also when it has just been compared, and so rests.
+            for text in ["now longer", "and once more longer"] {
+                shift(&drive, &away);
+                until("its going", || now().find(&drive).is_none());
+                fs::write(away.join("1/60/file.txt"), text).unwrap();
+                shift(&away, &drive);
+                until("the rewritten file", || {
+                    assert!(!now().scanning, "every folder is compared as in a scan");
+                    held(&now(), &drive) == disk(&drive)
+                });
+                // The position in the journal stood all the while.
+                assert!(proven(&now()));
+            }
         });
     }
 
