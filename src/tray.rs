@@ -31,7 +31,12 @@ static NOTICE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// What to save when Windows ends the app itself.
 static LAST: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 const CALLBACK: u32 = WM_APP + 238;
+/// Put away once the first frame is on screen.
+const AWAY: u32 = WM_APP + 239;
 const PROPERTY: *const u16 = w!("BitEverything.Window.1");
+/// What the property holds. Up to 1.1.0 it was 1. From 2 on the window saves
+/// and quits at WM_ENDSESSION, by which packaging/windows.iss asks it to leave.
+const OBEYS: usize = 2;
 
 /// Held by the one copy of a session, from before it has a window until it is
 /// gone. The one from the Store and the one from Setup share it.
@@ -147,6 +152,17 @@ pub fn show() {
     }
 }
 
+/// Put the window away after a quiet start, once it has come up with its first
+/// frame, unless it was asked for by then. winit is not told, as when it is
+/// closed. It would hide the window again later, after a click on the icon
+/// had brought it back.
+pub fn put_away() {
+    let hwnd = window();
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, AWAY, 0, 0) };
+    }
+}
+
 /// Quit, whatever closing the window does. Returns whether there is a window
 /// to close.
 pub fn quit() -> bool {
@@ -198,7 +214,7 @@ unsafe fn attach(hwnd: HWND) {
         if SetWindowSubclass(hwnd, Some(procedure), 1, 0) == 0 {
             return;
         }
-        SetPropW(hwnd, PROPERTY, 1usize as HANDLE);
+        SetPropW(hwnd, PROPERTY, OBEYS as HANDLE);
         WINDOW.store(hwnd as isize, Ordering::Relaxed);
         RESTART.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -242,12 +258,16 @@ unsafe fn update(hwnd: HWND, op: u32) {
         for (dst, ch) in data.szTip.iter_mut().zip("BitEverything".encode_utf16()) {
             *dst = ch;
         }
-        let ok = Shell_NotifyIconW(op, &data) != 0;
+        // Windows also says that the taskbar is new when the scaling of the
+        // display changes, with the icon still there. Then it cannot be added.
+        let ok = Shell_NotifyIconW(op, &data) != 0
+            || op == NIM_ADD && Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
         ACTIVE.store(ok && op == NIM_ADD, Ordering::Relaxed);
     }
 }
 
 unsafe fn restore(hwnd: HWND) {
+    QUIET.store(false, Ordering::Relaxed);
     unsafe {
         ShowWindow(
             hwnd,
@@ -273,10 +293,7 @@ unsafe extern "system" fn procedure(
         match msg {
             CALLBACK => {
                 match lp as u32 {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
-                        QUIET.store(false, Ordering::Relaxed);
-                        restore(hwnd)
-                    }
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => restore(hwnd),
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
                         if menu.is_null() {
@@ -307,6 +324,12 @@ unsafe extern "system" fn procedure(
                         }
                     }
                     _ => {}
+                }
+                return 0;
+            }
+            AWAY => {
+                if quiet() {
+                    ShowWindow(hwnd, SW_HIDE);
                 }
                 return 0;
             }
@@ -423,6 +446,47 @@ fn window_close_and_restore() {
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         assert_eq!(IsWindow(hwnd), 0);
         assert!(window().is_null() && !hidden());
+    }
+}
+
+#[test]
+fn a_new_taskbar_leaves_an_icon_that_is_still_there_and_the_window_away() {
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let (hwnd, shell_available) = shown();
+        // Setup tells by this how to ask the app to leave.
+        assert_eq!(GetPropW(hwnd, PROPERTY) as usize, OBEYS);
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        if shell_available {
+            SendMessageW(hwnd, RESTART.load(Ordering::Relaxed), 0, 0);
+            assert!(active() && hidden());
+        }
+        assert!(quit());
+        pump();
+        assert_eq!(IsWindow(hwnd), 0);
+    }
+}
+
+#[test]
+fn a_quiet_start_puts_the_window_away_unless_it_was_asked_for() {
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let (hwnd, _) = shown();
+        for asked in [false, true] {
+            show();
+            QUIET.store(true, Ordering::Relaxed);
+            put_away();
+            // It is still to come up with its first frame.
+            assert!(!hidden());
+            if asked {
+                SendMessageW(hwnd, CALLBACK, 1, WM_LBUTTONUP as LPARAM);
+            }
+            pump();
+            assert_eq!(hidden(), !asked);
+        }
+        assert!(quit());
+        pump();
+        assert_eq!(IsWindow(hwnd), 0);
     }
 }
 

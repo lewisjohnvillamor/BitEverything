@@ -81,6 +81,8 @@ function FindWindowEx(Parent, After: HWND; ClassName: LongWord; Title: String): 
   external 'FindWindowExW@user32.dll stdcall';
 function GetWindowProcess(Window: HWND; var Id: LongWord): LongWord;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
+function GetProp(Window: HWND; Name: String): THandle;
+  external 'GetPropW@user32.dll stdcall';
 function IsWindowVisible(Window: HWND): BOOL;
   external 'IsWindowVisible@user32.dll stdcall';
 
@@ -123,7 +125,7 @@ var
   Handles: array of THandle;
   Ids: array of LongWord;
   Window: HWND;
-  Id, Began, Passed, Left: LongWord;
+  Id, Began, Passed, Left, Mark: LongWord;
   I, Count: Integer;
 begin
   Wanted := Real(ExpandConstant('{app}\BitEverything.exe'));
@@ -148,9 +150,13 @@ begin
   Running := Count > 0;
 
   // Closing the window only hides it while the app has an icon in the tray.
-  // Told that the taskbar is new, it adds the icon again, which Windows
-  // refuses as it is there. Then it takes itself for one without an icon, and
-  // closing it saves the index and quits. All versions so far do this.
+  // The app marks its window with a number, OBEYS in src/tray.rs. From 2 on it
+  // saves the index and quits when told that the session ends, as Windows also
+  // tells a program when an installer has it closed. Versions up to 1.1.0 have
+  // a 1 and know nothing of that. Told that the taskbar is new, they add the
+  // icon again, which Windows refuses as it is there. Then they take
+  // themselves for one without an icon, and closing saves the index and quits.
+  // Without a mark the app has yet to get its icon or is quitting already.
   Asked := False;
   Window := FindWindowEx(0, 0, 0, 'BitEverything');
   while Window <> 0 do begin
@@ -161,8 +167,15 @@ begin
         Asked := True;
         if IsWindowVisible(Window) then
           Seen := True;
-        PostMessage(Window, RegisterWindowMessage('TaskbarCreated'), 0, 0);
-        PostMessage(Window, 16 { WM_CLOSE }, 0, 0);
+        Mark := GetProp(Window, 'BitEverything.Window.1');
+        Log('The running app is asked to leave. Its mark is ' + IntToStr(Mark) + '.');
+        if Mark >= 2 then
+          PostMessage(Window, 22 { WM_ENDSESSION }, 1, 1 { ENDSESSION_CLOSEAPP })
+        else begin
+          if Mark = 1 then
+            PostMessage(Window, RegisterWindowMessage('TaskbarCreated'), 0, 0);
+          PostMessage(Window, 16 { WM_CLOSE }, 0, 0);
+        end;
       end;
     Window := FindWindowEx(0, Window, 0, 'BitEverything');
   end;

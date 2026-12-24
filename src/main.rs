@@ -1329,7 +1329,7 @@ impl eframe::App for App {
         }
         #[cfg(windows)]
         if self.initial && tray::active() && tray::quiet() {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            tray::put_away();
         }
         // A minimized window can come back without the app's doing, and then
         // takes the focus. One hidden on X11 is only ever shown by the app,

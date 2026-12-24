@@ -74,6 +74,11 @@ try {
 
     Install-Copy
     if ((Get-FileHash $app).Hash -ne $built) { throw 'Setup did not replace the program' }
+    # As Setup asks 1.1.1 and later. How it asks those before cannot be tried
+    # here, as this version takes no notice of it.
+    if (-not (Select-String -Quiet $log -Pattern 'Its mark is 2.' -SimpleMatch)) {
+        throw 'The app was not asked to leave as this version is'
+    }
     if (-not (Select-String -Quiet $log -Pattern 'The running app left by itself' -SimpleMatch)) {
         throw 'The app did not leave when asked, and was ended'
     }
