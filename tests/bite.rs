@@ -76,3 +76,16 @@ fn close_matches_are_listed_and_said_to_be() {
     assert_eq!((&*out, code), ("", Some(1)));
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn locations_that_cannot_be_read_are_not_replaced_by_others() {
+    let home = std::env::temp_dir().join(format!("bit-bite-damaged-{}", std::process::id()));
+    let config = home.join("config/biteverything");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(home.join("report.txt"), b"1").unwrap();
+    fs::write(config.join("settings.json"), [0; 80]).unwrap();
+    let out = command(&home).arg("report").output().unwrap();
+    assert!(out.stdout.is_empty() && out.status.code() == Some(2));
+    assert!(!home.join("cache/biteverything/index.bin").exists());
+    fs::remove_dir_all(&home).unwrap();
+}

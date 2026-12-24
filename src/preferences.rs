@@ -76,7 +76,7 @@ impl Preferences {
     }
 
     fn load_from(path: &Path) -> (Self, Option<String>) {
-        let bytes = match patient(path) {
+        let bytes = match biteverything::patient(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => {
@@ -87,19 +87,14 @@ impl Preferences {
         };
         match Self::lenient(&bytes) {
             Some((prefs, false)) => (prefs, None),
-            Some((prefs, true)) => (
-                prefs,
-                Some("Some preferences could not be read and were reset.".into()),
-            ),
+            Some((prefs, true)) => {
+                let what = "Some preferences could not be read and were reset.";
+                (prefs, Some(format!("{what}{}", platform::keep_bad(path))))
+            }
             None => {
-                let _ = fs::copy(path, path.with_extension("json.bad"));
-                (
-                    Self::default(),
-                    Some(
-                        "Preferences could not be read. A copy was kept as preferences.json.bad."
-                            .into(),
-                    ),
-                )
+                let what = "Preferences could not be read.";
+                let why = format!("{what}{}", platform::keep_bad(path));
+                (Self::default(), Some(why))
             }
         }
     }
@@ -140,18 +135,7 @@ impl Preferences {
     }
 
     fn save_to(&self, path: &Path) -> io::Result<()> {
-        // What could not be opened at the start is not written over.
-        if UNREAD.load(Ordering::Relaxed) {
-            if fs::read(path).is_ok() {
-                return Err(io::Error::other(
-                    "Your saved preferences can be read again. Start BitEverything again to use them.",
-                ));
-            }
-            match fs::rename(path, path.with_extension("json.bad")) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => UNREAD.store(false, Ordering::Relaxed),
-            }
-        }
+        platform::make_way(path, &UNREAD, "preferences")?;
         platform::put(path, &serde_json::to_vec_pretty(self)?)
     }
 
@@ -176,21 +160,6 @@ impl Preferences {
 
 /// Whether the preferences are there but could not be opened.
 static UNREAD: AtomicBool = AtomicBool::new(false);
-
-/// Read a file, asking again for half a second while it cannot be opened. A
-/// backup or a virus scanner may hold it for a moment at sign-in.
-fn patient(path: &Path) -> io::Result<Vec<u8>> {
-    let mut tries = 0;
-    loop {
-        match fs::read(path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < 10 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            read => return read,
-        }
-    }
-}
 
 /// Where a file is that was kept at `old` until 1.1 and is to be at `new`.
 fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
@@ -483,6 +452,13 @@ mod tests {
         assert!(prefs.save_to(&file).is_err());
         assert_eq!(Preferences::load_from(&file).0.saved, ["tax"]);
         UNREAD.store(false, Ordering::Relaxed);
+        // What is reset is kept beside it.
+        fs::remove_dir_all(&bad).unwrap();
+        let some = r#"{"saved": ["tax"], "theme": 1}"#;
+        fs::write(&file, some).unwrap();
+        let (prefs, told) = Preferences::load_from(&file);
+        assert!(prefs.saved == ["tax"] && told.unwrap().contains("preferences.json.bad"));
+        assert_eq!(fs::read_to_string(&bad).unwrap(), some);
         fs::remove_dir_all(&folder).unwrap();
     }
 

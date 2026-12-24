@@ -34,6 +34,25 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Take each saved value that fits on its own, and tell whether any was
+    /// lost. Without locations to go by there are none.
+    pub fn lenient(bytes: &[u8]) -> Option<(Self, bool)> {
+        let serde_json::Value::Object(mut file) = serde_json::from_slice(bytes).ok()? else {
+            return None;
+        };
+        let mut take = |key| file.remove(key).map(serde_json::from_value::<Vec<PathBuf>>);
+        // Versions before exclusions wrote none.
+        let (roots, excluded) = (take("roots"), take("excluded").unwrap_or(Ok(vec![])));
+        let hidden = file.get("hidden").and_then(|v| v.as_bool());
+        let lost = !matches!(roots, Some(Ok(_))) || excluded.is_err() || hidden.is_none();
+        let settings = Self {
+            roots: roots.and_then(Result::ok).unwrap_or_default(),
+            hidden: hidden.unwrap_or(false),
+            excluded: excluded.unwrap_or_default(),
+        };
+        Some((settings, lost))
+    }
+
     /// The same settings with every folder under the spelling it is known by.
     pub fn spelled(mut self) -> Self {
         let folders = self.excluded.iter_mut().filter(|p| !is_pattern(p));

@@ -122,17 +122,24 @@ fn first(file: &str, config: bool) -> Option<PathBuf> {
     share::places(file, config).into_iter().find(|p| p.exists())
 }
 
-fn settings() -> Settings {
-    first("settings.json", true)
-        .and_then(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok())
-        .unwrap_or_else(|| Settings {
+// Other locations than were chosen are never searched, nor saved an index of.
+fn settings() -> Result<Settings, String> {
+    let Some(file) = first("settings.json", true) else {
+        let settings = Settings {
             roots: directories::UserDirs::new()
                 .map(|u| vec![u.home_dir().to_owned()])
                 .unwrap_or_default(),
             hidden: false,
             excluded: vec![],
-        })
-        .spelled()
+        };
+        return Ok(settings.spelled());
+    };
+    let bytes = biteverything::patient(&file)
+        .map_err(|e| format!("your locations could not be opened. {e}"))?;
+    match Settings::lenient(&bytes) {
+        Some((settings, lost)) if !lost || !settings.roots.is_empty() => Ok(settings.spelled()),
+        _ => Err("your locations could not be read. Add them again in BitEverything".into()),
+    }
 }
 
 // The saved index, and when it was last written.
@@ -301,7 +308,13 @@ fn main() -> ExitCode {
             reply
         }
         None => {
-            let settings = settings();
+            let settings = match settings() {
+                Ok(settings) => settings,
+                Err(e) => {
+                    eprintln!("bite: {e}");
+                    return ExitCode::from(2);
+                }
+            };
             let roots = settings.roots.clone();
             let snapshot = match saved(&settings) {
                 Some((snapshot, when)) => {

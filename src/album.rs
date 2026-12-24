@@ -56,9 +56,7 @@ impl App {
     /// is read and nothing deleted.
     pub(super) fn read_pictures(&mut self, launch: bool) -> Result<(), String> {
         let Some(file) = file() else { return Ok(()) };
-        // Without locations, as when those could not be read, it is not known
-        // which folders went.
-        if launch && !self.config.roots.is_empty() {
+        if launch && !self.unsure() {
             let config = &self.config;
             self.prefs.picture_folders.retain(|p| config.allows(p));
         }
@@ -74,7 +72,9 @@ impl App {
             return Ok(());
         }
         let before = self.album.set(None);
-        if self.prefs.read_pictures.is_none() {
+        // Nobody asked for the words to go where only the folders are missing.
+        let on = self.prefs.read_pictures == Some(true);
+        if self.prefs.read_pictures.is_none() || on && self.unsure() {
             return Ok(());
         }
         let gone = before.map_or_else(|| words::forget(&file), |p| p.forget());
@@ -82,6 +82,14 @@ impl App {
             std::io::ErrorKind::WouldBlock => TAKEN.into(),
             _ => format!("Could not delete the saved words. {e}"),
         })
+    }
+
+    // Whether it is not known which locations there were, as when they could
+    // not be read, or were never saved. What lies in none may then be in one
+    // that got lost.
+    fn unsure(&self) -> bool {
+        let saved = platform::config().is_ok_and(|p| p.exists());
+        self.config.roots.is_empty() || !saved
     }
 
     /// Turn reading off and delete the words, at once.
@@ -130,21 +138,37 @@ impl App {
             || self.prefs.read_pictures != Some(true)
             || !self.prefs.picture_folders.is_empty();
         let folders = &self.options.picture_folders;
-        if !on || !new || folders.iter().any(|p| self.draft.allows(p)) {
+        let within = |p: &PathBuf| self.draft.allows(p);
+        let bare = self.draft.roots.is_empty();
+        // Not dropped without a word where its location may have got lost.
+        let astray = (folders.iter())
+            .find(|p| !within(p) && self.prefs.picture_folders.contains(p))
+            .filter(|_| on && !bare && self.unsure());
+        self.error = if let Some(folder) = astray {
+            format!(
+                "Words are read from pictures in {}, which is in no search location. Add its location, or remove it under Words in pictures.",
+                folder.display()
+            )
+        } else if !on || !new || folders.iter().any(within) || bare && !folders.is_empty() {
             return true;
-        }
-        self.error =
+        } else {
             "Words in pictures needs a folder. Add one inside a search location, or turn it off."
-                .into();
+                .into()
+        };
         self.reading.show = 3;
         false
     }
 
     /// Before the preferences are saved: only folders that are searched can
-    /// have their pictures read, and only read ones can be searched.
+    /// have their pictures read, and only read ones can be searched. All stay
+    /// while there are no locations, or none to go by.
     pub(super) fn settle_pictures(&mut self) {
-        let draft = &self.draft;
-        self.options.picture_folders.retain(|p| draft.allows(p));
+        let (draft, unsure) = (&self.draft, self.unsure());
+        let kept = |p: &PathBuf| unsure && self.prefs.picture_folders.contains(p);
+        if !draft.roots.is_empty() {
+            let folders = &mut self.options.picture_folders;
+            folders.retain(|p| draft.allows(p) || kept(p));
+        }
         let on = self.options.reading().is_some();
         self.options.search_pictures = on && (self.options.search_pictures || self.reading.wanted);
     }

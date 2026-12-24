@@ -4,6 +4,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -383,36 +384,89 @@ fn fit(roots: Vec<PathBuf>, root: &Path) -> Vec<PathBuf> {
 }
 
 pub fn load() -> (Settings, Option<String>) {
-    let default = Settings {
-        roots: home().into_iter().collect(),
-        hidden: false,
-        excluded: vec![],
-    };
-    let default = default.spelled();
-    match config().and_then(fs::read) {
-        Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(s) => (fitted(s.spelled()), None),
-            Err(_) => (
-                Settings {
-                    roots: vec![],
-                    ..default
-                },
-                Some("Check your locations. Settings could not be read.".into()),
-            ),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (default, None),
-        Err(e) => (
-            Settings {
-                roots: vec![],
-                ..default
-            },
-            Some(e.to_string()),
-        ),
+    match config() {
+        Ok(path) => load_from(&path),
+        Err(e) => (nowhere(), Some(e.to_string())),
     }
 }
 
+fn nowhere() -> Settings {
+    Settings {
+        roots: vec![],
+        hidden: false,
+        excluded: vec![],
+    }
+}
+
+/// The saved settings, and a note when some could not be read. Then there may
+/// be no locations, but never others than were chosen.
+fn load_from(path: &Path) -> (Settings, Option<String>) {
+    let bytes = match biteverything::patient(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let default = Settings {
+                roots: home().into_iter().collect(),
+                ..nowhere()
+            };
+            return (default.spelled(), None);
+        }
+        Err(e) => {
+            UNREAD.store(true, Ordering::Relaxed);
+            let why = format!(
+                "Your locations could not be opened. Start BitEverything again to try once more. {e}"
+            );
+            return (nowhere(), Some(why));
+        }
+    };
+    let (settings, lost) = Settings::lenient(&bytes).unwrap_or((nowhere(), true));
+    let note = lost.then(|| {
+        let what = if settings.roots.is_empty() {
+            "Your locations could not be read. Add them again in Settings."
+        } else {
+            "Some settings could not be read and were reset."
+        };
+        format!("{what}{}", keep_bad(path))
+    });
+    (fitted(settings.spelled()), note)
+}
+
 pub fn save(settings: &Settings) -> io::Result<()> {
-    put(&config()?, &serde_json::to_vec_pretty(settings)?)
+    save_to(&config()?, settings)
+}
+
+fn save_to(path: &Path, settings: &Settings) -> io::Result<()> {
+    make_way(path, &UNREAD, "settings")?;
+    put(path, &serde_json::to_vec_pretty(settings)?)
+}
+
+/// Whether the settings are there but could not be opened.
+static UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// Keep a copy of a file that is damaged, and say so.
+pub fn keep_bad(path: &Path) -> String {
+    let bad = path.with_extension("json.bad");
+    match (fs::copy(path, &bad), bad.file_name()) {
+        (Ok(_), Some(name)) => format!(" A copy was kept as {}.", name.to_string_lossy()),
+        _ => String::new(),
+    }
+}
+
+/// Before the file at `path` is written. One that could not be opened at the
+/// start, as `unread` says, is not written over.
+pub fn make_way(path: &Path, unread: &AtomicBool, what: &str) -> io::Result<()> {
+    if !unread.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    if fs::read(path).is_ok() {
+        return Err(io::Error::other(format!(
+            "Your saved {what} can be read again. Start BitEverything again to use them."
+        )));
+    }
+    match fs::rename(path, path.with_extension("json.bad")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => unread.store(false, Ordering::Relaxed),
+    }
+    Ok(())
 }
 
 /// Write a file whole or not at all, for the person's own account alone to
@@ -448,6 +502,90 @@ fn a_file_that_cannot_be_put_in_place_leaves_nothing_behind() {
     fs::create_dir_all(file.join("kept")).unwrap();
     assert!(put(&file, b"{}").is_err());
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_not_lost() {
+    let folder = std::env::temp_dir().join(format!("bit-settings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let folder = biteverything::index::real(&folder);
+    let (file, bad) = (
+        folder.join("settings.json"),
+        folder.join("settings.json.bad"),
+    );
+    assert!(load_from(&file).1.is_none());
+    let whole = Settings {
+        roots: vec![folder.clone()],
+        hidden: true,
+        excluded: vec!["*.tmp".into()],
+    };
+    save_to(&file, &whole).unwrap();
+    assert!(load_from(&file) == (whole.clone(), None) && !bad.exists());
+    // As a power cut can leave it.
+    fs::write(&file, [0; 80]).unwrap();
+    let (settings, told) = load_from(&file);
+    assert!(settings.roots.is_empty() && told.unwrap().contains("settings.json.bad"));
+    assert_eq!(fs::read(&bad).unwrap(), [0; 80]);
+    // One value that makes no sense loses itself alone.
+    let mut some = serde_json::to_value(&whole).unwrap();
+    some["hidden"] = "yes".into();
+    fs::write(&file, some.to_string()).unwrap();
+    let (settings, told) = load_from(&file);
+    assert!(settings.roots == whole.roots && settings.excluded == whole.excluded);
+    assert!(told.unwrap().contains("Some settings"));
+    some["hidden"] = true.into();
+    some["roots"] = 1.into();
+    fs::write(&file, some.to_string()).unwrap();
+    let settings = load_from(&file).0;
+    assert!(settings.hidden && settings.roots.is_empty() && settings.excluded == whole.excluded);
+    // A folder stands for a file another program holds. Held for a moment
+    // only, it is read.
+    let held = |file: &Path| {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    };
+    held(&file);
+    let (late, text) = (file.clone(), serde_json::to_vec(&whole).unwrap());
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let ready = late.with_extension("new");
+        fs::write(&ready, text).unwrap();
+        fs::remove_dir(&late).unwrap();
+        fs::rename(ready, late).unwrap();
+    });
+    // A look in the instant between the two finds no file, which is no fault.
+    let settings = load_from(&file).0;
+    let_go.join().unwrap();
+    assert!(settings == whole || settings.roots.len() == 1);
+    // Held for longer and good again by then, it is not written over.
+    held(&file);
+    let (none, told) = load_from(&file);
+    assert!(none.roots.is_empty() && told.is_some());
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, serde_json::to_vec(&whole).unwrap()).unwrap();
+    assert!(save_to(&file, &none).is_err());
+    assert!(load_from(&file).0 == whole);
+    // Still held, it is set aside.
+    fs::remove_file(&bad).unwrap();
+    held(&file);
+    save_to(&file, &whole).unwrap();
+    assert!(bad.is_dir() && load_from(&file).0 == whole);
+    // Held as a scanner on Windows holds one, it can be neither read nor
+    // moved, and stays as it is.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scanner = fs::File::options().read(true).share_mode(0).open(&file);
+        let (none, told) = load_from(&file);
+        assert!(none.roots.is_empty() && told.is_some());
+        assert!(save_to(&file, &none).is_err());
+        drop(scanner);
+        assert!(save_to(&file, &none).is_err());
+        assert!(load_from(&file).0 == whole);
+        UNREAD.store(false, Ordering::Relaxed);
+    }
     fs::remove_dir_all(&folder).unwrap();
 }
 

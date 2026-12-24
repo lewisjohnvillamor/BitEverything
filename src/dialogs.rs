@@ -1018,7 +1018,7 @@ impl App {
         self.hotkey_live = self.hotkey_problem.is_none() && !self.prefs.hotkey.is_empty();
     }
 
-    fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
+    pub(super) fn save_options(&mut self, ctx: &Context) -> Result<(), String> {
         self.store_options()?;
         let rebuild = self.config != self.draft
             || self.options.keep_index != self.prefs.keep_index

@@ -10,6 +10,21 @@ pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
+/// Read a file, asking again for half a second while it cannot be opened. A
+/// backup or a virus scanner may hold it for a moment at sign-in.
+pub fn patient(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            read => return read,
+        }
+    }
+}
+
 /// The flag that opens no link, as each system and processor numbers it.
 #[cfg(unix)]
 pub const NO_FOLLOW: i32 = if cfg!(target_os = "macos") {

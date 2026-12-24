@@ -576,3 +576,78 @@ fn reading_pictures_is_not_saved_without_a_folder() {
     desk.app.options.picture_folders = vec![desk.folder.join("in")];
     assert!(desk.app.pictures_have_folder());
 }
+
+// Only Linux takes these folders from the environment, and it is given to a
+// process of its own, as the other tests share this one.
+#[cfg(target_os = "linux")]
+#[test]
+fn locations_that_got_lost_take_no_picture_words_with_them() {
+    let home = std::env::temp_dir().join("bit-desk-lost-home");
+    if std::env::var_os("XDG_CONFIG_HOME").as_deref() != Some(home.join("config").as_os_str()) {
+        let _ = std::fs::remove_dir_all(&home);
+        let name = "window_tests::locations_that_got_lost_take_no_picture_words_with_them";
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(done.status.success(), "{done:?}");
+        return;
+    }
+    let mut desk = Desk::new("lost", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    let settings = platform::config().unwrap();
+    let words = platform::cache().unwrap().with_file_name("pictures.bin");
+    assert!(settings.starts_with(&home) && words.starts_with(&home));
+    for file in [&settings, &words] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    let (pictures, other) = (desk.folder.join("pictures"), PathBuf::from("/other/scans"));
+    let folders = vec![pictures.clone(), other.clone()];
+    desk.app.prefs.read_pictures = Some(true);
+    desk.app.prefs.picture_folders = folders.clone();
+    std::fs::write(&words, "words").unwrap();
+    // As a launch finds it after a power cut.
+    std::fs::write(&settings, [0; 80]).unwrap();
+    let (config, told) = platform::load();
+    assert!(config.roots.is_empty() && told.is_some());
+    desk.app.config = config;
+    desk.app.read_pictures(true).unwrap();
+    assert_eq!(desk.app.prefs.picture_folders, folders);
+    // Another setting is changed and saved.
+    let save = |app: &mut App, root: Option<&Path>| {
+        app.settings(&ctx);
+        app.options.theme = "Dark".into();
+        app.draft.roots.extend(root.map(Path::to_owned));
+        app.pictures_have_folder() && app.save_options(&ctx).is_ok()
+    };
+    assert!(save(&mut desk.app, None));
+    assert_eq!(desk.app.prefs.picture_folders, folders);
+    assert!(words.exists());
+    // Nor do they go because one location is back and the other is not.
+    let folder = desk.folder.clone();
+    assert!(!save(&mut desk.app, Some(&folder)));
+    assert!(desk.app.error.contains("/other/scans"));
+    assert_eq!(desk.app.prefs.picture_folders, folders);
+    // The same where the file of the locations is gone.
+    desk.app.config.roots = vec![folder.clone()];
+    std::fs::remove_file(&settings).unwrap();
+    desk.app.read_pictures(true).unwrap();
+    assert_eq!(desk.app.prefs.picture_folders, folders);
+    assert!(!save(&mut desk.app, None));
+    // A preference without its folders asks for nothing to be deleted.
+    desk.app.prefs.picture_folders.clear();
+    desk.app.read_pictures(false).unwrap();
+    assert!(words.exists());
+    // With the locations known, a folder whose location is taken off goes.
+    desk.app.prefs.picture_folders = folders;
+    platform::save(&desk.app.config).unwrap();
+    assert!(save(&mut desk.app, None));
+    assert_eq!(desk.app.prefs.picture_folders, [pictures]);
+    // And turned off, the words do.
+    desk.app.prefs.read_pictures = Some(false);
+    desk.app.read_pictures(false).unwrap();
+    assert!(!words.exists());
+}
