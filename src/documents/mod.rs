@@ -1,6 +1,6 @@
 //! Text out of documents, a piece at a time, so a search inside files finds
 //! words in them without holding a document in memory or writing anything.
-mod charset;
+pub(crate) mod charset;
 mod flow;
 mod inflate;
 mod iwork;

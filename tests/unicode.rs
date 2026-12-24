@@ -374,6 +374,70 @@ fn content_is_found_however_its_accents_are_written() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[test]
+fn content_is_found_in_text_from_before_unicode() {
+    let root = std::env::temp_dir().join(format!("bit-old-text-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let root = index::real(&root);
+    // The word in Windows-1252 after so many letters.
+    let after = |n: usize, word: &[u8]| {
+        let mut text = vec![b'x'; n];
+        text.extend_from_slice(word);
+        text.extend_from_slice(b" end");
+        text
+    };
+    let old: &[u8] = b"M\xfcller";
+    let edge = 1 << 16;
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "small.csv".into(),
+            b"Jos\xe9 M\xfcller;K\xf6ln\r\n".to_vec(),
+        ),
+        (
+            "large.csv".into(),
+            b"JOS\xc9 M\xdcLLER;K\xd6LN\r\n".to_vec(),
+        ),
+        ("page.html".into(), b"<p>Herr M\xfcller</p>".to_vec()),
+        ("late.txt".into(), {
+            // Other such letters long before it.
+            let mut text = vec![0xe4; 3 * edge];
+            text.extend_from_slice(old);
+            text
+        }),
+        // Not this name: other letters, and a program.
+        ("muller.csv".into(), b"Muller M\xf6ller".to_vec()),
+        ("tool.bin".into(), [b"\0\x01", old].concat()),
+        ("utf.txt".into(), "Müller".into()),
+    ];
+    // Wherever two pieces of a file meet.
+    files.extend((0..10).map(|i| (format!("edge{i}.txt"), after(edge - i, old))));
+    for (name, bytes) in &files {
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    let names: Vec<&str> = files.iter().map(|f| &*f.0).collect();
+    let data = snapshot(&root, &names);
+    let mut want: Vec<&str> = names.clone();
+    want.retain(|n| !matches!(*n, "muller.csv" | "tool.bin"));
+    // On Windows the computer's own page may have no ü.
+    if cfg!(not(windows)) {
+        assert_eq!(found(&data, "content:müller"), sorted(&want));
+        assert_eq!(found(&data, "content:MU\u{308}LLER"), sorted(&want));
+        let both = ["large.csv", "small.csv"];
+        assert_eq!(found(&data, "content:\"josé müller;köln\""), both);
+        // The last letter of a file.
+        fs::write(root.join("small.csv"), b"caf\xe9").unwrap();
+        assert_eq!(found(&data, "content:café"), ["small.csv"]);
+        // A part of a letter as UTF-8 writes it is not that letter.
+        fs::write(root.join("small.csv"), "鿿 é").unwrap();
+        fs::write(root.join("large.csv"), "鿿 x").unwrap();
+        assert_eq!(found(&data, "content:é ext:csv"), ["small.csv"]);
+    } else {
+        found(&data, "content:müller");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 // A million names, one in ten with letters beyond ASCII, as a large index
 // in several languages might hold. Run with:
 // cargo test --release --test unicode -- --ignored --nocapture

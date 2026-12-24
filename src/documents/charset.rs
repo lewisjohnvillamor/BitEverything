@@ -1,6 +1,8 @@
 //! Letters of the character sets from before Unicode that old documents and
 //! mail are still full of: those with one byte to a letter.
 
+use crate::index::canonical;
+
 /// What the bytes from 0x80 on stand for. Those below are ASCII in all.
 pub type Page = [u16; 128];
 
@@ -14,6 +16,46 @@ pub fn numbered(number: u32) -> Option<&'static Page> {
         1254 => &TURKISH,
         _ => return None,
     })
+}
+
+/// The page of plain text that is not Unicode: the computer's own on
+/// Windows, where it is one of these, and otherwise that of Western Europe.
+pub fn usual() -> &'static Page {
+    #[cfg(windows)]
+    // SAFETY: it takes nothing and only reads a setting.
+    if let Some(own) = numbered(unsafe { windows_sys::Win32::Globalization::GetACP() }) {
+        return own;
+    }
+    &WESTERN
+}
+
+/// Each byte of a page as the byte of its small letter.
+pub fn small(page: &Page) -> [u8; 256] {
+    std::array::from_fn(|byte| {
+        let byte = byte as u8;
+        if byte.is_ascii() {
+            return byte.to_ascii_lowercase();
+        }
+        encode(
+            page,
+            &canonical(letter(page, byte).encode_utf8(&mut [0; 4])),
+        )
+        .filter(|b| b.len() == 1 && !b.is_ascii())
+        .map_or(byte, |b| b[0])
+    })
+}
+
+/// Text as this page writes it, if it has all the letters.
+pub fn encode(page: &Page, text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|c| match u8::try_from(c) {
+            Ok(byte) if byte.is_ascii() => Some(byte),
+            _ => {
+                let at = page.iter().position(|&l| u32::from(l) == u32::from(c))?;
+                Some(at as u8 | 0x80)
+            }
+        })
+        .collect()
 }
 
 /// The page mail and web pages call by this name. None for UTF-8, and for
@@ -135,6 +177,29 @@ static KOI8: Page = page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_letters_are_found_for_large_ones() {
+        let small_of = |page: &Page, text: &str| -> Vec<u8> {
+            let small = small(page);
+            let bytes = encode(page, text).unwrap();
+            bytes.iter().map(|&b| small[usize::from(b)]).collect()
+        };
+        for (number, large, low) in [
+            (1252, "MÜLLER ŠŽŒŸ ×ß", "müller šžœÿ ×ß"),
+            (1251, "ПРИВЕТ Ё", "привет ё"),
+            (1250, "ŁÓDŹ", "łódź"),
+            (1253, "ΟΔΌΣ ς", "οδόσ σ"),
+        ] {
+            let page = numbered(number).unwrap();
+            assert_eq!(small_of(page, large), encode(page, low).unwrap());
+            // A byte that stands for nothing is not taken for a ?.
+            let small = small(page);
+            assert!((0x80..=0xff_usize).all(|b| !small[b].is_ascii()));
+        }
+        assert_eq!(encode(&WESTERN, "Łódź"), None);
+        assert!(cfg!(windows) || *usual() == WESTERN);
+    }
 
     #[test]
     fn letters_are_where_their_page_has_them() {

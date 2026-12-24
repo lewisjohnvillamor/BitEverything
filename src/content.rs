@@ -1,6 +1,6 @@
 //! Searching inside files.
 use crate::{
-    documents::{self, Format, Scratch, Stop},
+    documents::{self, Format, Scratch, Stop, charset},
     index::Entry,
     pictures::words::{self, Words},
     store,
@@ -11,6 +11,7 @@ use std::{
     io::{Read, Seek},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
+    sync::OnceLock,
 };
 
 // Files larger than this are not read for their contents.
@@ -46,6 +47,8 @@ pub struct Needle {
     wide: Finder<'static>,
     // Where it has other letters, folded as names are.
     folded: Option<String>,
+    // The same as text from before Unicode has it, if that has its letters.
+    old: Option<Finder<'static>>,
     // The same as it is looked for in a document, if that is not the same.
     tidy: Option<Box<Needle>>,
     // Its longest word of plain letters and digits, if that is not all of
@@ -108,6 +111,10 @@ impl Needle {
                 .filter(|w| *w != text)
                 .map(|w| Box::new(Self::exact(w)))
         };
+        let old = folded
+            .as_deref()
+            .filter(|f| !f.is_ascii())
+            .and_then(|f| charset::encode(charset::usual(), f));
         let run = longest(&|c| c.is_ascii()).filter(|r| r.plain.needle().len() > 2);
         let word = longest(&|c| c.is_ascii_alphanumeric());
         Self {
@@ -116,6 +123,7 @@ impl Needle {
             tidy: None,
             word,
             run,
+            old: old.map(|o| Finder::new(&o).into_owned()),
             folded,
         }
     }
@@ -356,6 +364,7 @@ impl<'a> Reader<'a> {
     ) -> bool {
         let (mut file, mut at) = (file.take(most), 0);
         let mut search = Search::new(needle, &mut self.buffer);
+        search.old = needle.old.is_some().then(Vec::new);
         loop {
             if cancel() {
                 return false;
@@ -422,6 +431,9 @@ struct Search<'a> {
     // For letters beyond ASCII. See `take_folded`.
     pending: Vec<u8>,
     carry: String,
+    // The end of what was read, as it is in the file, while it may be text
+    // from before Unicode. See `take_old`.
+    old: Option<Vec<u8>>,
     // What was pushed after `kept` and not looked at yet.
     pushed: usize,
     found: bool,
@@ -437,6 +449,7 @@ impl<'a> Search<'a> {
             wide: None,
             pending: vec![],
             carry: String::new(),
+            old: None,
             pushed: 0,
             found: false,
         }
@@ -573,11 +586,52 @@ impl<'a> Search<'a> {
         (keep + 2 >= buffer.len()).then_some(false)
     }
 
+    // Whether the `n` bytes just read, none at the end, have the needle as
+    // text from before Unicode writes it, one byte to a letter, as older
+    // Windows programs and Excel's plain CSV do.
+    fn take_old(&mut self, n: usize) -> bool {
+        static SMALL: OnceLock<[u8; 256]> = OnceLock::new();
+        let (Some(find), Some(mut text)) = (&self.needle.old, self.old.take()) else {
+            return false;
+        };
+        let new = &self.buffer[..n];
+        let first = self.wide.is_none();
+        // Around a match, enough to tell a letter from a part of UTF-8.
+        let near = find.needle().len() + 6;
+        if !(new.is_ascii() && text.is_ascii()) {
+            // Such text has no byte of nothing, as most other files do.
+            if first && new.starts_with(&[0xff, 0xfe]) || memchr::memchr(0, new).is_some() {
+                return false;
+            }
+            text.extend_from_slice(new);
+            let small = SMALL.get_or_init(|| charset::small(charset::usual()));
+            let low: Vec<u8> = text.iter().map(|&b| small[usize::from(b)]).collect();
+            for at in find.find_iter(&low) {
+                let end = at + find.needle().len();
+                // It waits in the tail kept below for what comes after it.
+                if n > 0 && end + 3 > text.len() {
+                    break;
+                }
+                if (at..end).any(|i| !text[i].is_ascii() && !in_utf8(&text, i)) {
+                    return true;
+                }
+            }
+        } else {
+            text.extend_from_slice(&new[n.saturating_sub(near)..]);
+        }
+        text.drain(..text.len().saturating_sub(near));
+        self.old = Some(text);
+        false
+    }
+
     // The same for text with letters beyond ASCII: each piece of the file is
     // decoded, as UTF-16 where it starts with that mark and as UTF-8 otherwise,
     // and folded in case and composed, so é finds É, and finds é written as e
     // and a combining accent. Slower, so used only for such text.
     fn take_folded(&mut self, n: usize, folded: &str) -> Option<bool> {
+        if self.take_old(n) {
+            return Some(true);
+        }
         let Self {
             buffer,
             wide,
@@ -664,6 +718,20 @@ impl<'a> Search<'a> {
         *carry = text.split_off(tail.map_or(held, |(i, _)| i));
         None
     }
+}
+
+// Whether the byte at `at` is part of a character as UTF-8 writes it.
+fn in_utf8(text: &[u8], at: usize) -> bool {
+    (at.saturating_sub(3)..=at).any(|from| {
+        let len = match text[from] {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return false,
+        };
+        let whole = text.get(from..from + len);
+        from + len > at && whole.is_some_and(|c| std::str::from_utf8(c).is_ok())
+    })
 }
 
 // Text as it is looked for in documents: spaces that do not break, curly
@@ -771,6 +839,22 @@ mod tests {
         assert_eq!(run("Cafe\u{301} Kilo Ma\u{df}").unwrap(), b"lo ma");
         assert_eq!(run("\u{e9}t\u{e9}"), None);
         assert_eq!(run("budget"), None);
+    }
+
+    // Written as the page this computer uses has it, whichever that is.
+    #[test]
+    fn text_in_the_usual_page_is_found() {
+        let path = std::env::temp_dir().join(format!("bit-page-{}.txt", std::process::id()));
+        for byte in [0xc4, 0xd6, 0xe4, 0xe9, 0xf6] {
+            std::fs::write(&path, [b'q', byte, b'z']).unwrap();
+            let letter = charset::letter(charset::usual(), byte);
+            let mut reader = Reader::new(None);
+            let mut has = |text: String| reader.holds(&path, &Needle::new(&text), &|| false);
+            assert!(has(format!("q{letter}z")), "{letter}");
+            assert!(has(format!("Q{}", letter.to_lowercase())), "{letter}");
+            assert!(!has(format!("z{letter}")), "{letter}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     // The next file is read as if nothing had been.

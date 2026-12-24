@@ -34,7 +34,7 @@ On Linux under X11, closing the window hides it and the app keeps running while 
 
 It finds text in:
 
-- Plain text of any kind, such as notes, code, CSV and logs, in UTF-8 or UTF-16.
+- Plain text of any kind, such as notes, code, CSV and logs, in UTF-8 or UTF-16. Accented letters are also found in older text with one byte to a letter, as Excel saves plain CSV: Windows-1252, or on Windows the computer's own code page if it is one of 1250 to 1254.
 - PDF.
 - Word, Excel and PowerPoint, both today's files and those from 97 to 2003, OpenDocument, RTF and EPUB. Headers, notes, comments and text boxes count too. Pages, Numbers and Keynote files are read where they hold text plainly.
 - Saved mail: `.eml`, `.emlx`, `.msg` and `.mht`. In `.eml`, what the headers say, text attachments and the names of all attachments count, but not what is inside an attached document.
