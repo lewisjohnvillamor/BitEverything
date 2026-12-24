@@ -614,6 +614,7 @@ impl App {
                     && self.name_typed()
                     && (self.options.read_pictures != Some(true)
                         || self.folder_typed(List::Pictures))
+                    && self.pictures_have_folder()
                 {
                     match self.save_options(ctx) {
                         Ok(()) => close = true,

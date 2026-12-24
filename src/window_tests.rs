@@ -447,3 +447,26 @@ fn an_empty_page_offers_a_drive_and_keeps_the_words() {
     let place = desk.find("Search locations").unwrap();
     assert!((60. ..200.).contains(&place.y), "{place}");
 }
+
+#[test]
+fn reading_pictures_is_not_saved_without_a_folder() {
+    let mut desk = Desk::new("pictures", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    desk.app.settings(&ctx);
+    assert!(desk.app.pictures_have_folder());
+    desk.app.options.read_pictures = Some(true);
+    // Its place is known once the panel was measured.
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    let save = desk.find("Save").unwrap();
+    desk.click(save);
+    assert_eq!(desk.app.dialog, Some(Dialog::Settings));
+    assert!(desk.app.error.contains("needs a folder"));
+    assert_eq!(desk.app.prefs.read_pictures, None);
+    // Outside the search locations is as good as none.
+    desk.app.options.picture_folders = vec!["/elsewhere".into()];
+    assert!(!desk.app.pictures_have_folder());
+    desk.app.options.picture_folders = vec![desk.folder.join("in")];
+    assert!(desk.app.pictures_have_folder());
+}

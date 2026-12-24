@@ -122,6 +122,24 @@ impl App {
         });
     }
 
+    /// Whether reading pictures, where that is chosen in Settings, has a folder
+    /// to read. Says so if not. One that had none before is let be.
+    pub(super) fn pictures_have_folder(&mut self) -> bool {
+        let on = self.options.read_pictures == Some(true);
+        let new = self.reading.wanted
+            || self.prefs.read_pictures != Some(true)
+            || !self.prefs.picture_folders.is_empty();
+        let folders = &self.options.picture_folders;
+        if !on || !new || folders.iter().any(|p| self.draft.allows(p)) {
+            return true;
+        }
+        self.error =
+            "Words in pictures needs a folder. Add one inside a search location, or turn it off."
+                .into();
+        self.reading.show = 3;
+        false
+    }
+
     /// Before the preferences are saved: only folders that are searched can
     /// have their pictures read, and only read ones can be searched.
     pub(super) fn settle_pictures(&mut self) {
