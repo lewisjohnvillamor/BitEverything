@@ -1216,6 +1216,18 @@ impl Tree {
         let orphan = had && old.is_none();
         let (read, skipped) = match loaded {
             Loaded::Read(read, skipped) if !orphan => (read, skipped),
+            Loaded::Unsure if !orphan => {
+                // Without its time it is read again at the next occasion,
+                // be that a later launch.
+                self.skip(path, 1);
+                let Some(old) = old.filter(|old| old.stamp != 0) else {
+                    return false;
+                };
+                let mut dir = old.copy();
+                (dir.stamp, dir.fresh) = (0, AtomicBool::new(false));
+                self.insert(Arc::new(dir));
+                return true;
+            }
             Loaded::Kept if !orphan => {
                 self.watch_failed |= missed(watch);
                 return false;
@@ -1301,6 +1313,8 @@ fn missed(watch: Option<bool>) -> bool {
 
 // What reading one folder came to, before the index takes it in.
 enum Loaded {
+    // It does not answer, though its location is there and it may be too.
+    Unsure,
     // No longer a folder that may be indexed.
     Gone,
     // The saved listing still stands.
@@ -1382,6 +1396,21 @@ fn load(
     drives::listed(path);
     let read = read(path.clone(), &stamp, settings, &mut skipped, stop);
     (watch, Loaded::Read(read, skipped))
+}
+
+// Whether a folder that could not be read is no longer there for the index.
+// Anything but a clear answer may be a drive that dropped out for a moment.
+fn deleted(path: &Path, loaded: &Loaded, settings: &Settings) -> bool {
+    let denied = io::ErrorKind::PermissionDenied;
+    match (loaded, fs::symlink_metadata(path)) {
+        (Loaded::Read(Err(e), _), _) if e.kind() == denied => true,
+        _ if !settings.allows(path) => true,
+        (_, Ok(meta)) => !meta.is_dir() || system::dated(path).is_none(),
+        (_, Err(e)) => match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => true,
+            kind => kind == denied && !cfg!(windows),
+        },
+    }
 }
 
 // Why folders are read, which decides how.
@@ -1811,7 +1840,7 @@ impl Shard<'_> {
             .map(|path| (self.tree.dirs.get(&path), path))
             .collect();
         let tree = &self.tree;
-        let loaded = spread(&jobs, threads, |(old, path)| {
+        let mut loaded = spread(&jobs, threads, |(old, path)| {
             let began = Instant::now();
             let loaded = load(path, old.as_deref(), sweep, tree, settings, stop);
             (loaded, began.elapsed())
@@ -1835,6 +1864,38 @@ impl Shard<'_> {
                 && self.left(root)
             {
                 away.push(root);
+            }
+        }
+        // A folder that was held and could not be read may have been deleted, or
+        // its drive dropped out and is back already. A second look tells, if
+        // the drive is there before and after it.
+        let failed = |loaded: &Loaded| matches!(loaded, Loaded::Gone | Loaded::Read(Err(_), _));
+        let again: Vec<usize> = (0..jobs.len())
+            .filter(|&i| jobs[i].0.is_some() && failed(&loaded[i].0.1))
+            .filter(|&i| !away.iter().any(|root| jobs[i].1.starts_with(root)))
+            .collect();
+        if !again.is_empty() && !stop.load(Ordering::Relaxed) {
+            let tree = &self.tree;
+            let second = spread(&again, threads, |&i| {
+                let (old, path) = &jobs[i];
+                let began = Instant::now();
+                let (watch, mut loaded) = load(path, old.as_deref(), sweep, tree, settings, stop);
+                if failed(&loaded) && !deleted(path, &loaded, settings) {
+                    loaded = Loaded::Unsure;
+                }
+                ((watch, loaded), began.elapsed())
+            });
+            asked.clear();
+            for (i, second) in again.into_iter().zip(second) {
+                let path = &jobs[i].1;
+                let root = self.roots.iter().find(|root| path.starts_with(root));
+                if let Some(root) = root.filter(|_| failed(&second.0.1))
+                    && asked.insert(root)
+                    && self.left(root)
+                {
+                    away.push(root);
+                }
+                loaded[i] = second;
             }
         }
         let mut changed = !away.is_empty();
@@ -1866,9 +1927,18 @@ impl Shard<'_> {
                 Why::Scan | Why::Sweep => pending.push(id, path),
                 _ => found.push(id, path),
             };
+            // It is tried once more in a while. After that it is one that
+            // cannot be read, and what is known of it stays.
+            let retry = matches!(loaded, Loaded::Unsure)
+                && !(self.tree.skipped.contains_key(&path)
+                    && old.as_ref().is_some_and(|old| old.stamp == 0));
             changed |= (self.tree).apply(path.clone(), had, watch, loaded, &mut push, settings);
             if why == Why::Change {
                 self.changes.done(&path, took + began.elapsed());
+            }
+            if retry {
+                self.changes.whole(&path, self.journal.map_or(0, |j| j.1));
+                self.changes.done(&path, TICK);
             }
         }
         changed
