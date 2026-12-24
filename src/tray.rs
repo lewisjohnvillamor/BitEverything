@@ -28,6 +28,8 @@ static KEEP: AtomicBool = AtomicBool::new(true);
 static QUIET: AtomicBool = AtomicBool::new(false);
 /// Until the first close to the tray, the file that remembers the notice.
 static NOTICE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// What to save when Windows ends the app itself.
+static LAST: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 const CALLBACK: u32 = WM_APP + 238;
 const PROPERTY: *const u16 = w!("BitEverything.Window.1");
 
@@ -127,6 +129,12 @@ pub fn quiet() -> bool {
 
 pub fn keep(running: bool) {
     KEEP.store(running, Ordering::Relaxed);
+}
+
+/// Set what is saved when Windows ends the app itself, in place of what was
+/// set before.
+pub fn before_the_end(save: impl FnOnce() + Send + 'static) {
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(save));
 }
 
 /// Bring the window back, whatever put it away. winit does not know of a
@@ -315,6 +323,20 @@ unsafe extern "system" fn procedure(
                     ShowWindow(hwnd, SW_SHOW);
                 }
             }
+            WM_QUERYENDSESSION => return 1,
+            // At sign-out and shutdown, and when an installer has Windows
+            // close the app. The program may be ended as soon as this
+            // returns, so all is saved before.
+            WM_ENDSESSION => {
+                if wp != 0 {
+                    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).take();
+                    if let Some(save) = last {
+                        save();
+                    }
+                    leave(hwnd);
+                }
+                return 0;
+            }
             WM_NCDESTROY => {
                 update(hwnd, NIM_DELETE);
                 RemovePropW(hwnd, PROPERTY);
@@ -470,6 +492,33 @@ fn closing_quits_where_that_is_chosen_and_tells_once_where_not() {
         ACTIVE.store(false, Ordering::Relaxed);
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn the_end_of_the_session_saves_first_and_then_quits() {
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    static SAVED: AtomicU32 = AtomicU32::new(0);
+    unsafe {
+        let (hwnd, _) = shown();
+        before_the_end(|| panic!("not the last one set"));
+        before_the_end(|| {
+            SAVED.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_ne!(SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0), 0);
+        // Another program had the end called off.
+        SendMessageW(hwnd, WM_ENDSESSION, 0, 0);
+        pump();
+        assert_ne!(IsWindow(hwnd), 0);
+        assert_eq!(SAVED.load(Ordering::Relaxed), 0);
+        // Put away in the tray, as it mostly is.
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        assert!(hidden());
+        SendMessageW(hwnd, WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP as LPARAM);
+        assert_eq!(SAVED.load(Ordering::Relaxed), 1);
+        assert!(!active());
+        pump();
+        assert_eq!(IsWindow(hwnd), 0);
+    }
 }
 
 #[test]

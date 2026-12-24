@@ -353,6 +353,7 @@ impl App {
         {
             tray::install(cc);
             tray::keep(prefs.keep_running);
+            tray::before_the_end(last(&worker, &album));
         }
         let query = Query::default();
         // An entry written by an older version starts without --background,
@@ -472,6 +473,8 @@ impl App {
         let (keep, low) = (self.prefs.keep_index, self.prefs.low_memory);
         let (window, album) = (self.window.clone(), self.album.clone());
         self.worker = Worker::new(window, album, config, query, keep, low, fresh, before);
+        #[cfg(windows)]
+        tray::before_the_end(last(&self.worker, &self.album));
         self.asked = self.query.clone();
         self.results = Results::default();
         (self.longer, self.held, self.unread) = (None, None, None);
@@ -1245,6 +1248,17 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
         .on_hover_cursor(CursorIcon::PointingHand);
     accessible(ui, &resp, &format!("Remove {name} filter"), None);
     resp.clicked()
+}
+
+/// What is saved where Windows ends the app without a word to the window
+/// loop, as it does at sign-out.
+#[cfg(windows)]
+fn last(worker: &Worker, album: &Arc<Album>) -> impl FnOnce() + Send + use<> {
+    let (finish, album) = (worker.finisher(), album.clone());
+    move || {
+        finish();
+        drop(album.set(None));
+    }
 }
 
 impl eframe::App for App {

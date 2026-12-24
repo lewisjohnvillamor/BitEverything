@@ -601,7 +601,7 @@ pub struct Worker {
     stop: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
     sums: Arc<Sums>,
-    indexer: Option<thread::JoinHandle<()>>,
+    indexer: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 impl Worker {
@@ -725,20 +725,30 @@ impl Worker {
             stop,
             seen,
             sums,
-            indexer: Some(indexer),
+            indexer: Arc::new(Mutex::new(Some(indexer))),
         }
     }
 
     /// Ask the indexer to stop. Returns it for whoever has to wait for that.
-    pub fn stop(&mut self) -> Option<thread::JoinHandle<()>> {
+    pub fn stop(&self) -> Option<thread::JoinHandle<()>> {
         self.stop.store(true, Ordering::Release);
         self.sums.stop();
-        self.indexer.take()
+        self.indexer.lock().unwrap().take()
     }
     /// Stop, and wait for the index to be written a last time.
-    pub fn finish(&mut self) {
-        if let Some(indexer) = self.stop() {
-            let _ = indexer.join();
+    pub fn finish(&self) {
+        self.finisher()();
+    }
+    /// What `finish` does, for where the worker itself is out of reach.
+    pub fn finisher(&self) -> impl FnOnce() + Send + use<> {
+        let (stop, sums, indexer) = (self.stop.clone(), self.sums.clone(), self.indexer.clone());
+        move || {
+            stop.store(true, Ordering::Release);
+            sums.stop();
+            let indexer = indexer.lock().unwrap().take();
+            if let Some(indexer) = indexer {
+                let _ = indexer.join();
+            }
         }
     }
 
@@ -797,7 +807,7 @@ impl Worker {
             stop,
             seen,
             sums: Arc::default(),
-            indexer: None,
+            indexer: Arc::default(),
         }
     }
 
