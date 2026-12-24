@@ -15,8 +15,8 @@ pub struct Preferences {
     pub hotkey: String,
     pub saved: Vec<String>,
     pub startup: bool,
-    /// On Linux, closing the window hides it and the app keeps running
-    /// while a global shortcut is set. Off quits on close.
+    /// Closing the window hides it and the app keeps running: on Linux while
+    /// a global shortcut is set, on Windows in the tray. Off quits on close.
     pub keep_running: bool,
     pub theme: String,
     /// Remember what is opened from the app and list it first. Off unless
@@ -209,6 +209,24 @@ fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
     }
 }
 
+/// Where it is remembered that the notice of the tray was given. A file of its
+/// own, written at once: the app may never draw again before the computer is
+/// turned off.
+#[cfg(windows)]
+pub fn tray_notice() -> Option<PathBuf> {
+    Some(platform::config().ok()?.with_file_name("tray-notice"))
+}
+
+/// Whether `file` was not there yet, and make it.
+#[cfg(any(windows, test))]
+pub fn first_time(file: &Path) -> bool {
+    let _ = file.parent().map(fs::create_dir_all);
+    match fs::File::create_new(file) {
+        Ok(_) => true,
+        Err(_) => !file.exists(),
+    }
+}
+
 /// What keeps the keys `s` from being the shortcut.
 fn in_use(s: &str) -> String {
     format!("{} is used by another app.", s.trim())
@@ -233,6 +251,10 @@ impl Shortcut {
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed {
                 signal.store(true, Ordering::Release);
+                // Heard on the window's own thread, where `set` is called.
+                // A window closed to the tray only comes back this way.
+                #[cfg(windows)]
+                tray::show();
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -461,6 +483,16 @@ mod tests {
         assert!(prefs.save_to(&file).is_err());
         assert_eq!(Preferences::load_from(&file).0.saved, ["tax"]);
         UNREAD.store(false, Ordering::Relaxed);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_first_time_comes_once() {
+        let folder = std::env::temp_dir().join(format!("bit-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let file = folder.join("made/tray-notice");
+        assert!(first_time(&file));
+        assert!(!first_time(&file));
         fs::remove_dir_all(&folder).unwrap();
     }
 

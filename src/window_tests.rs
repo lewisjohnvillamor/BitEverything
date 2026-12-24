@@ -263,6 +263,29 @@ fn settings_fit_the_narrowest_window_with_large_text() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ctrl_q_quits() {
+    let mut desk = Desk::new("quit", &["a.sh"]);
+    let app = &mut desk.app;
+    let input = RawInput {
+        modifiers: Modifiers::COMMAND,
+        events: vec![Event::Key {
+            key: Key::Q,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    };
+    let out = desk.ctx.run(input, |ctx| {
+        app.update(ctx, &mut eframe::Frame::_new_kittest());
+    });
+    let commands = &out.viewport_output[&ViewportId::ROOT].commands;
+    assert!(commands.contains(&ViewportCommand::Close), "{commands:?}");
+}
+
 // Every text of the dialog as it is drawn.
 fn texts(desk: &mut Desk) -> String {
     fn of(shape: &Shape, out: &mut String) {

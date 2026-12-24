@@ -375,7 +375,7 @@ impl App {
             (format!("{MOD} E"), "Export all results"),
             (format!("{MOD} R"), "Rebuild index"),
             ("Esc".into(), "Clear the selection, search and filters"),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             ("Ctrl Q".into(), "Quit"),
         ] {
             ui.horizontal(|ui| {
@@ -476,13 +476,10 @@ impl App {
                     #[cfg(windows)]
                     if tray::active() {
                         divider(ui);
-                        setting(
-                            ui,
-                            "Closing the window",
-                            "Keeps searching from the tray. Right-click the tray icon to quit.",
-                            0.,
-                            |_| {},
-                        );
+                        let about = "Closing the window hides it and the index stays up to date. Click the tray icon to show it, and press Ctrl Q to quit. Off quits on close.";
+                        setting(ui, "Keep running after closing", about, toggle_width(), |ui| {
+                            toggle(ui, &mut self.options.keep_running, "Keep running after closing");
+                        });
                     }
                 });
                 group_heading(ui, "Index", "", false);
@@ -1004,6 +1001,8 @@ impl App {
                 self.notify(shortcut_note(problem));
             }
         }
+        #[cfg(windows)]
+        tray::keep(self.prefs.keep_running);
         if !self.prefs.remember_opened {
             self.forget_opened();
         }

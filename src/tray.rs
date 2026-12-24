@@ -2,8 +2,12 @@
 //! secondary message loop, elevated service or background process.
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
+    path::PathBuf,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+    },
 };
 use windows_sys::{
     Win32::{
@@ -16,6 +20,10 @@ use windows_sys::{
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static RESTART: AtomicU32 = AtomicU32::new(0);
+/// Whether closing the window keeps the app running, as Settings has it.
+static KEEP: AtomicBool = AtomicBool::new(true);
+/// Until the first close to the tray, the file that remembers the notice.
+static NOTICE: Mutex<Option<PathBuf>> = Mutex::new(None);
 const CALLBACK: u32 = WM_APP + 238;
 const PROPERTY: *const u16 = w!("BitEverything.Window.1");
 
@@ -53,6 +61,69 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
     unsafe {
         attach(hwnd);
     }
+    remember(crate::preferences::tray_notice());
+}
+
+fn remember(file: Option<PathBuf>) {
+    *NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = file;
+}
+
+pub fn keep(running: bool) {
+    KEEP.store(running, Ordering::Relaxed);
+}
+
+/// Bring the window back, whatever put it away. winit does not know of a
+/// window hidden here and would not show it. Any thread may call this, as
+/// Windows hands the work to the window's own.
+pub fn show() {
+    let hwnd = window();
+    if !hwnd.is_null() {
+        unsafe { restore(hwnd) }
+    }
+}
+
+/// Quit, whatever closing the window does. Returns whether there is a window
+/// to close.
+pub fn quit() -> bool {
+    let hwnd = window();
+    if !hwnd.is_null() {
+        unsafe { leave(hwnd) }
+    }
+    !hwnd.is_null()
+}
+
+unsafe fn leave(hwnd: HWND) {
+    unsafe {
+        // Without the icon, closing is quitting.
+        update(hwnd, NIM_DELETE);
+        ShowWindow(hwnd, SW_SHOW);
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
+// Say once where the window went.
+unsafe fn notice(hwnd: HWND) {
+    let file = NOTICE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if !file.is_some_and(|file| crate::preferences::first_time(&file)) {
+        return;
+    }
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        ..Default::default()
+    };
+    // Both are shorter than their places, which are zeroed.
+    let title = "BitEverything is still running";
+    let text = "It stays in the tray and keeps the index up to date. Right-click its icon there to quit. You can change this in Settings.";
+    for (dst, ch) in data.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
+        *dst = ch;
+    }
+    for (dst, ch) in data.szInfo.iter_mut().zip(text.encode_utf16()) {
+        *dst = ch;
+    }
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
 unsafe fn attach(hwnd: HWND) {
@@ -137,7 +208,7 @@ unsafe extern "system" fn procedure(
         match msg {
             CALLBACK => {
                 match lp as u32 {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => restore(hwnd),
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => restore(hwnd),
                     WM_RBUTTONUP => {
                         let menu = CreatePopupMenu();
                         if menu.is_null() {
@@ -163,11 +234,7 @@ unsafe extern "system" fn procedure(
                         PostMessageW(hwnd, WM_NULL, 0, 0);
                         match choice {
                             1 => restore(hwnd),
-                            2 => {
-                                update(hwnd, NIM_DELETE);
-                                ShowWindow(hwnd, SW_SHOW);
-                                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                            }
+                            2 => leave(hwnd),
                             _ => {}
                         }
                     }
@@ -175,8 +242,9 @@ unsafe extern "system" fn procedure(
                 }
                 return 0;
             }
-            WM_CLOSE if active() => {
+            WM_CLOSE if active() && KEEP.load(Ordering::Relaxed) => {
                 ShowWindow(hwnd, SW_HIDE);
+                notice(hwnd);
                 return 0;
             }
             WM_NCDESTROY => {
@@ -205,11 +273,11 @@ unsafe extern "system" fn procedure(
 #[cfg(test)]
 pub static SHOWN: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-#[test]
-fn window_close_and_restore() {
-    let _alone = SHOWN.write().unwrap();
-    // A native top-level test window exercises the same subclass as winit
-    // without requiring a GPU or sending input to the user's desktop.
+/// A native top-level window that exercises the same subclass as winit's
+/// without requiring a GPU or sending input to the user's desktop. Returns
+/// whether the shell took its icon.
+#[cfg(test)]
+unsafe fn shown() -> (HWND, bool) {
     unsafe {
         let hwnd = CreateWindowExW(
             0,
@@ -233,6 +301,26 @@ fn window_close_and_restore() {
         // Hosted CI sometimes has no Explorer process. In that case inject
         // the successful registration state for the hide/restore branch only.
         ACTIVE.store(true, Ordering::Relaxed);
+        (hwnd, shell_available)
+    }
+}
+
+/// Take the messages waiting for this thread.
+#[cfg(test)]
+unsafe fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[test]
+fn window_close_and_restore() {
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let (hwnd, shell_available) = shown();
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         assert_ne!(IsWindow(hwnd), 0);
         assert_eq!(IsWindowVisible(hwnd), 0);
@@ -246,4 +334,72 @@ fn window_close_and_restore() {
         assert_eq!(IsWindow(hwnd), 0);
         assert!(window().is_null() && !hidden());
     }
+}
+
+#[test]
+fn the_shortcut_brings_back_a_closed_window() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let (hwnd, _) = shown();
+        let ctx = eframe::egui::Context::default();
+        let mut shortcut = crate::preferences::Shortcut::new(ctx);
+        // Whether or not another program has these keys, the window that
+        // hears of them is made, and on this thread.
+        let _ = shortcut.set("Ctrl+Alt+Shift+F23");
+        let mut ear: HWND = null_mut();
+        loop {
+            ear = FindWindowExW(null_mut(), ear, w!("global_hotkey_app"), null());
+            assert!(!ear.is_null(), "no window of this thread hears of the keys");
+            if GetWindowThreadProcessId(ear, null_mut()) == GetCurrentThreadId() {
+                break;
+            }
+        }
+        // As closed, and as put away with Esc from quick search.
+        for closed in [true, false] {
+            if closed {
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                assert!(hidden());
+            } else {
+                ShowWindow(hwnd, SW_MINIMIZE);
+                assert_ne!(IsIconic(hwnd), 0);
+            }
+            SendMessageW(ear, WM_HOTKEY, 0, 0);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            assert_eq!(IsIconic(hwnd), 0);
+        }
+        assert!(quit());
+        pump();
+        assert_eq!(IsWindow(hwnd), 0);
+    }
+}
+
+#[test]
+fn closing_quits_where_that_is_chosen_and_tells_once_where_not() {
+    let _alone = SHOWN.write().unwrap_or_else(|e| e.into_inner());
+    let file = std::env::temp_dir().join(format!("bit-notice-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    unsafe {
+        let (hwnd, _) = shown();
+        remember(Some(file.clone()));
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        assert!(hidden() && file.exists());
+        assert!(NOTICE.lock().unwrap().is_none());
+        show();
+        assert!(!hidden());
+        // Ctrl Q, with closing still set to stay in the tray.
+        assert!(quit());
+        assert!(!active());
+        pump();
+        assert_eq!(IsWindow(hwnd), 0);
+        assert!(!quit());
+
+        let (hwnd, _) = shown();
+        keep(false);
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        keep(true);
+        assert_eq!(IsWindow(hwnd), 0);
+        ACTIVE.store(false, Ordering::Relaxed);
+    }
+    std::fs::remove_file(&file).unwrap();
 }

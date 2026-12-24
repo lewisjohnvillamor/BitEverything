@@ -341,7 +341,10 @@ impl App {
         #[cfg(not(unix))]
         let called = listener.map(|()| Arc::new(AtomicBool::new(false)));
         #[cfg(windows)]
-        tray::install(cc);
+        {
+            tray::install(cc);
+            tray::keep(prefs.keep_running);
+        }
         let query = Query::default();
         // An entry written by an older version starts without --background,
         // so bring it up to date.
@@ -684,6 +687,10 @@ impl App {
         #[cfg(target_os = "linux")]
         if key(cmd, Key::Q) {
             self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        #[cfg(windows)]
+        if key(cmd, Key::Q) && !tray::quit() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if key(Modifiers::NONE, Key::F1) {
