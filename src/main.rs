@@ -178,6 +178,8 @@ struct App {
     error: String,
     // Filled in from another thread each time Settings opens.
     drives: Arc<Mutex<Vec<PathBuf>>>,
+    // Frames in which to bring the search locations into view there.
+    show_locations: u8,
     brand: TextureHandle,
     locations: Vec<(String, Icon, PathBuf)>,
     window: Arc<OnceLock<Context>>,
@@ -399,6 +401,7 @@ impl App {
             picturing: String::new(),
             error: String::new(),
             drives: Arc::default(),
+            show_locations: 0,
             brand,
             window,
             worker,

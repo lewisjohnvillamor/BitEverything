@@ -94,7 +94,15 @@ impl App {
             self.picking = None;
         }
         self.settings_opened(ctx);
+        self.show_locations = 0;
         self.dialog = Some(Dialog::Settings);
+    }
+
+    /// Settings with the search locations in view.
+    pub(super) fn settings_at_locations(&mut self, ctx: &Context) {
+        self.settings(ctx);
+        // In the first frame the panel is only measured.
+        self.show_locations = 3;
     }
 
     fn add(&mut self, path: PathBuf, to: List) -> bool {
@@ -666,6 +674,7 @@ impl App {
 
     fn folder_lists(&mut self, ui: &mut Ui) {
         for exclude in [false, true] {
+            let top = ui.cursor().top();
             if exclude {
                 group_heading(
                     ui,
@@ -768,6 +777,13 @@ impl App {
                 };
                 (add, browse) = folder_entry(ui, input, hint, verb);
             });
+            if !exclude && self.show_locations > 0 {
+                self.show_locations -= 1;
+                let from = pos2(ui.min_rect().left(), top);
+                let area = Rect::from_min_max(from, ui.min_rect().max);
+                ui.scroll_to_rect(area, Some(Align::TOP));
+                ui.ctx().request_repaint();
+            }
             if let Some(i) = remove {
                 let list = if exclude {
                     &mut self.draft.excluded

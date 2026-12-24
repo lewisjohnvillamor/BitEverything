@@ -3,32 +3,105 @@ use time::OffsetDateTime;
 
 /// What an empty page says once the search is done. `unread` files that came
 /// or changed since are still to be read, `cut` tells that not every file was,
-/// and `left` how many pictures are not yet.
-fn nothing_found(unread: usize, cut: bool, left: Option<&str>) -> (&'static str, &str) {
+/// and `left` how many pictures are not yet. `places` are those searched where
+/// that is not a whole drive, and `filter` tells that one is set.
+fn nothing_found(
+    unread: usize,
+    cut: bool,
+    left: Option<String>,
+    places: Option<String>,
+    filter: bool,
+) -> (&'static str, String) {
     let why = match left {
-        _ if unread > 0 => "New and changed files are still to be read.",
-        _ if cut => "Not every file was read. Choose a location or add a filter.",
+        _ if unread > 0 => "New and changed files are still to be read.".into(),
+        _ if cut => "Not every file was read. Choose a location or add a filter.".into(),
         Some(left) => left,
-        None => return ("No matches", "Try a shorter name or remove a filter."),
+        None => {
+            let or = match (filter, &places) {
+                (true, _) => " or remove a filter",
+                (false, Some(_)) => " or add a drive",
+                (false, None) => "",
+            };
+            let places = places.map_or_else(String::new, |p| p + " ");
+            return ("No matches", format!("{places}Try a shorter name{or}."));
+        }
     };
     ("No matches so far", why)
 }
 
+/// What an empty page has a button for.
+enum Way {
+    Tips,
+    Settings,
+    Clear,
+    Drive,
+}
+
+/// Which places are searched, by their names.
+fn only_searched(places: &[&str]) -> String {
+    match places {
+        [one] => format!("Only {one} is searched."),
+        [some @ .., last] if some.len() < 3 => {
+            format!("Only {} and {last} are searched.", some.join(", "))
+        }
+        all => format!("Only {} folders are searched.", all.len()),
+    }
+}
+
 #[test]
 fn an_empty_page_tells_whether_more_is_to_be_read() {
-    assert_eq!(nothing_found(0, false, None).0, "No matches");
+    assert_eq!(nothing_found(0, false, None, None, false).0, "No matches");
     let so_far = [
         (1, false, None),
         (0, true, None),
-        (0, false, Some("9 left")),
+        (0, false, Some("9 left".to_owned())),
     ];
     for (unread, cut, left) in so_far {
-        assert_eq!(nothing_found(unread, cut, left).0, "No matches so far");
+        assert_eq!(
+            nothing_found(unread, cut, left, None, false).0,
+            "No matches so far"
+        );
     }
-    assert!(nothing_found(2, true, Some("9 left")).1.starts_with("New"));
+    assert!(
+        nothing_found(2, true, Some("9 left".into()), None, false)
+            .1
+            .starts_with("New")
+    );
+}
+
+#[test]
+fn an_empty_page_tells_where_was_searched() {
+    let page = |places: &[&str], filter| {
+        let places = (!places.is_empty()).then(|| only_searched(places));
+        nothing_found(0, false, None, places, filter).1
+    };
+    assert_eq!(page(&[], false), "Try a shorter name.");
+    assert_eq!(page(&[], true), "Try a shorter name or remove a filter.");
+    assert_eq!(
+        page(&["Home"], false),
+        "Only Home is searched. Try a shorter name or add a drive."
+    );
+    assert_eq!(
+        page(&["Home", "Work"], true),
+        "Only Home and Work are searched. Try a shorter name or remove a filter."
+    );
+    assert!(page(&["a", "b", "c"], false).starts_with("Only a, b and c are"));
+    assert!(page(&["a"; 5], false).starts_with("Only 5 folders are"));
 }
 
 impl App {
+    /// Which places are searched, unless a whole drive is among them.
+    pub(super) fn only_searched(&self) -> Option<String> {
+        let roots = &self.config.roots;
+        if roots.is_empty() || roots.iter().any(|r| r.parent().is_none()) {
+            return None;
+        }
+        // They come first there.
+        let places = self.locations.iter().take(roots.len());
+        let names: Vec<_> = places.map(|l| &*l.0).collect();
+        Some(only_searched(&names))
+    }
+
     /// Where the words were found in a row that does not have them in its
     /// name.
     pub(super) fn found_in(&self, i: usize) -> Option<&'static str> {
@@ -124,83 +197,104 @@ impl App {
         if self.results.hits.is_empty() {
             let problem = self.results.problem.is_some();
             let left = self.pictures_left().map(|s| s.to_string());
-            let (title, sub) = if problem {
+            let filter = self.query.kind.is_some() || self.query.scope.is_some();
+            let (title, sub): (_, String) = if problem {
                 (
                     "Check your search",
-                    "The line under the search box says what to change.",
+                    "The line under the search box says what to change.".into(),
                 )
             } else if self.loading || self.results.snapshot.scanning {
                 (
                     "Indexing folders…",
-                    "Results appear as folders are scanned.",
+                    "Results appear as folders are scanned.".into(),
                 )
             } else if self.results.partial {
                 (
                     "No name matches",
-                    "Files are still being read. Matches appear as they are found.",
+                    "Files are still being read. Matches appear as they are found.".into(),
                 )
             } else if self.config.roots.is_empty() {
                 (
                     "Choose a location",
-                    "Add a folder in Settings to start searching.",
+                    "Add a folder in Settings to start searching.".into(),
                 )
             } else if self.results.snapshot.count == 0 {
                 (
                     "No files indexed",
-                    "Check your locations and folder permissions in Settings.",
+                    "Check your locations and folder permissions in Settings.".into(),
                 )
             } else {
-                nothing_found(self.unread(), self.results.cut_short(), left.as_deref())
+                let places = self.only_searched();
+                nothing_found(
+                    self.unread(),
+                    self.results.cut_short(),
+                    left,
+                    places,
+                    filter,
+                )
             };
             let center = area.center();
             p.circle_filled(center - vec2(0., 53.), 32., select());
             symbol(&p, center - vec2(0., 53.), 31., blue(), Icon::Search);
             p.text(center, Align2::CENTER_CENTER, title, bold(19.), ink());
-            p.text(
-                center + vec2(0., 30.),
-                Align2::CENTER_CENTER,
-                sub,
-                FontId::proportional(14.),
-                muted(),
-            );
+            let font = FontId::proportional(14.);
+            let mut about = text::LayoutJob::simple(sub, font, muted(), area.width() - 48.);
+            about.halign = Align::Center;
+            let about = p.layout_job(about);
+            let mut y = center.y + 21. + about.size().y;
+            p.galley(center + vec2(0., 21.), about, muted());
             let busy = self.loading || self.results.snapshot.scanning || self.results.partial;
-            if problem || !busy {
-                if let Some(word) = &self.results.suggestion {
-                    if ui
-                        .put(
-                            Rect::from_center_size(center + vec2(0., 74.), vec2(270., 34.)),
-                            Button::new(format!("Search for “{word}”")),
-                        )
-                        .clicked()
-                    {
-                        self.query.text = word.clone();
-                        self.focus = true
-                    }
-                    return;
+            if busy && !problem {
+                return;
+            }
+            y += 34.;
+            if let Some(word) = &self.results.suggestion {
+                if ui
+                    .put(
+                        Rect::from_center_size(pos2(center.x, y), vec2(270., 34.)),
+                        Button::new(format!("Search for “{word}”")),
+                    )
+                    .clicked()
+                {
+                    self.query.text = word.clone();
+                    self.focus = true
                 }
-                let settings = !problem && self.results.snapshot.count == 0;
-                let place = Rect::from_center_size(center + vec2(0., 74.), vec2(135., 32.));
+                y += 42.;
+            }
+            let ways = if problem {
+                [self.results.suggestion.is_none().then_some(Way::Tips), None]
+            } else if self.results.snapshot.count == 0 {
+                [Some(Way::Settings), None]
+            } else {
+                let drive = title == "No matches" && self.only_searched().is_some();
+                [filter.then_some(Way::Clear), drive.then_some(Way::Drive)]
+            };
+            let ways: Vec<_> = ways.into_iter().flatten().collect();
+            let wide = ways.len() as f32 * 143. - 8.;
+            for (i, way) in ways.into_iter().enumerate() {
+                let x = center.x - wide / 2. + i as f32 * 143.;
                 let mut button = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(place)
+                        .max_rect(rect(x, y - 16., 135., 32.))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                let text = if problem {
-                    "Search tips"
-                } else if settings {
-                    "Open settings"
-                } else {
-                    "Clear filters"
+                let text = match way {
+                    Way::Tips => "Search tips",
+                    Way::Settings => "Open settings",
+                    Way::Clear => "Clear filters",
+                    Way::Drive => "Add a drive",
                 };
-                if action_sized(&mut button, text, true, 135.).clicked() {
-                    if problem {
-                        self.dialog = Some(Dialog::Help)
-                    } else if settings {
-                        self.settings(ui.ctx())
-                    } else {
-                        self.query = Query::default();
+                if !action_sized(&mut button, text, i == 0, 135.).clicked() {
+                    continue;
+                }
+                match way {
+                    Way::Tips => self.dialog = Some(Dialog::Help),
+                    Way::Settings => self.settings(ui.ctx()),
+                    Way::Clear => {
+                        (self.query.kind, self.query.scope) = (None, None);
                         self.focus = true;
                     }
+                    Way::Drive => self.settings_at_locations(ui.ctx()),
                 }
             }
             return;

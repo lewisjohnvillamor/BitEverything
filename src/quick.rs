@@ -198,6 +198,15 @@ impl App {
                     self.focus = true
                 }
             } else {
+                let waits = self.loading
+                    || self.results.partial
+                    || self.unread() > 0
+                    || self.pictures_left().is_some();
+                if let Some(places) = self.only_searched().filter(|_| !waits) {
+                    let font = FontId::proportional(13.);
+                    let below = area.center() + vec2(0., 24.);
+                    p.text(below, Align2::CENTER_CENTER, places, font, muted());
+                }
                 p.text(
                     area.center(),
                     Align2::CENTER_CENTER,

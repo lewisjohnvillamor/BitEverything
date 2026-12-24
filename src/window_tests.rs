@@ -87,6 +87,26 @@ impl Desk {
         });
     }
 
+    // Where a button or a message with this text is, if it is on screen.
+    fn find(&mut self, text: &str) -> Option<Pos2> {
+        self.ctx.enable_accesskit();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let shown = self.ctx.run(input, |ctx| {
+            app.update(ctx, &mut eframe::Frame::_new_kittest());
+        });
+        let tree = shown.platform_output.accesskit_update.unwrap();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|n| n.1.label().or(n.1.value()) == Some(text))?;
+        let r = node.1.bounds().unwrap();
+        Some(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.))
+    }
+
     fn until(&mut self, done: impl Fn(&App) -> bool) {
         let begun = Instant::now();
         while !done(&self.app) {
@@ -401,4 +421,29 @@ fn the_button_for_updates_opens_the_download_page() {
             if page.url == "https://github.com/lewisjohnvillamor/BitEverything/releases/latest"),
         "{opened:?}"
     );
+}
+
+#[test]
+fn an_empty_page_offers_a_drive_and_keeps_the_words() {
+    let mut desk = Desk::new("none", &["a.sh"]);
+    desk.frame(vec![Event::Text("zebra".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 0);
+    assert!(desk.find("Clear filters").is_none());
+    assert!(desk.find("Add a drive").is_some());
+    desk.app.query.kind = Some(Kind::Image);
+    desk.until(|app| !app.waiting && app.asked.kind.is_some());
+    let clear = desk.find("Clear filters").unwrap();
+    desk.click(clear);
+    assert_eq!(desk.app.query.kind, None);
+    assert_eq!(desk.app.query.text, "zebra");
+    desk.until(|app| !app.waiting);
+    let drive = desk.find("Add a drive").unwrap();
+    desk.click(drive);
+    assert_eq!(desk.app.dialog, Some(Dialog::Settings));
+    // It glides there.
+    for _ in 0..60 {
+        desk.frame(vec![]);
+    }
+    let place = desk.find("Search locations").unwrap();
+    assert!((60. ..200.).contains(&place.y), "{place}");
 }
