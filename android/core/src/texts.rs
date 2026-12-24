@@ -33,8 +33,14 @@ impl Of {
         match self {
             Self::Pictures => "pictures",
             Self::Scans => "scans",
-            Self::Documents => "documents",
+            Self::Documents => "papers",
         }
+    }
+
+    // What an earlier version kept them under, read in a way that missed some
+    // words and made up others. They are read afresh.
+    fn before(self) -> Option<&'static str> {
+        (self == Self::Documents).then_some("documents")
     }
 
     // Whether there is text to look for in a file. Images of a few kilobytes
@@ -172,6 +178,16 @@ type Older = (String, u64, i64, u64, usize);
 
 impl Texts {
     pub fn load(folder: &Path, of: Of) -> Self {
+        if let Some(before) = of.before()
+            && let Ok(files) = fs::read_dir(folder)
+        {
+            for file in files.flatten() {
+                let name = file.file_name();
+                if name.to_str().and_then(|n| n.split('.').next()) == Some(before) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
         let mut all = Self {
             of,
             folder: folder.to_owned(),
