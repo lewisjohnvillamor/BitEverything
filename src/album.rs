@@ -323,7 +323,7 @@ impl App {
 
     fn switched(&mut self) {
         if let Err(e) = self.prefs.save() {
-            self.notify(format!("Could not save the switch. {e}"));
+            self.warn(format!("Could not save the switch. {e}"));
         }
     }
 

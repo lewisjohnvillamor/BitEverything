@@ -3,6 +3,7 @@
 //! meanwhile cannot put another file in the place of one.
 use super::*;
 use crate::{
+    messages,
     rename::{self, rename},
     trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
@@ -18,6 +19,7 @@ const ALL: usize = 100_000;
 const BAR: f32 = 46.;
 
 /// A file whose name is being typed anew in its row.
+#[derive(Debug, PartialEq)]
 pub(super) struct Renaming {
     path: PathBuf,
     text: String,
@@ -134,7 +136,7 @@ fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// What became of moving `paths` to the trash, in a sentence.
-fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>) -> String {
+fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>) -> News {
     let mut stayed: Option<(&Path, String)> = None;
     let mut lost = vec![];
     let mut done = 0;
@@ -159,8 +161,9 @@ fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>)
         ),
     };
     if !lost.is_empty() && done == 0 && stayed.is_none() {
-        return lost.trim_end().into();
+        return News::Failed(lost.trim_end().into());
     }
+    let well = lost.is_empty() && stayed.is_none();
     let rest = match (stayed, paths) {
         (None, all) if !lost.is_empty() => {
             format!("Moved {} of {}.", number(done), items(all.len()))
@@ -175,7 +178,10 @@ fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>)
             quoted(path)
         ),
     };
-    lost + &rest
+    match well {
+        true => News::Done(rest),
+        false => News::Failed(lost + &rest),
+    }
 }
 
 /// Types the system runs as programs or settings rather than opens as
@@ -456,7 +462,7 @@ impl App {
     fn all_reachable(&mut self, paths: &[PathBuf]) -> bool {
         let lost = paths.iter().find(|p| !rename::reachable(p));
         if let Some(path) = lost {
-            self.notify(format!(
+            self.warn(format!(
                 "Windows cannot reach {}. {}",
                 quoted(path),
                 rename::UNREACHABLE
@@ -670,7 +676,7 @@ impl App {
         if matches!(action, Action::Trash | Action::Cut)
             && let Some(path) = paths.iter().find(root)
         {
-            self.notify(format!(
+            self.warn(format!(
                 "{} holds a search location. Remove that in Settings first.",
                 quoted(path)
             ));
@@ -689,7 +695,7 @@ impl App {
             Action::Reveal if many => {
                 self.notify(format!("Select one item to {}", REVEAL.to_lowercase()))
             }
-            Action::Reveal => self.launch(ctx, &paths[0], true),
+            Action::Reveal => self.launch(ctx, &paths, true),
             Action::Open if paths.len() > MOST => {
                 self.notify(format!("Select {MOST} items or fewer to open them at once"))
             }
@@ -697,7 +703,7 @@ impl App {
                 if paths.len() > ASK || paths.iter().any(|p| runs(p)) {
                     self.dialog = Some(Dialog::Open(paths));
                 } else {
-                    self.open_all(ctx, &paths);
+                    self.launch(ctx, &paths, false);
                 }
             }
             Action::OpenWith => shell::open_with(&paths[0], self.later(ctx, "Could not open it.")),
@@ -736,7 +742,7 @@ impl App {
                             (false, true) => "put copies",
                         },
                     )),
-                    Err(e) => self.notify(e),
+                    Err(e) => self.warn(e),
                 }
             }
             Action::Rename if many => self.notify("Select one item to rename it"),
@@ -760,7 +766,7 @@ impl App {
             Action::Trash => {
                 // One may come from elsewhere than the list, several never do.
                 let folders = match &paths[..] {
-                    [one] => one.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                    [one] => self.is_folder(one),
                     _ => self.selection.folders() > 0,
                 };
                 self.confirm = true;
@@ -769,18 +775,24 @@ impl App {
         }
     }
 
-    fn open_all(&mut self, ctx: &Context, paths: &[PathBuf]) {
-        for path in paths {
-            self.launch(ctx, path, false);
+    /// Something to call with a problem that comes up after `what` was begun.
+    fn later(&self, ctx: &Context, what: &'static str) -> impl FnOnce(String) + Send + 'static {
+        let (send, ctx) = (self.news.0.clone(), ctx.clone());
+        move |e| {
+            let _ = send.send(News::Failed(format!("{what} {e}")));
+            ctx.request_repaint();
         }
     }
 
-    /// Something to call with a problem that comes up after `what` was begun.
-    fn later(&self, ctx: &Context, what: &'static str) -> impl FnOnce(String) + Send + 'static {
-        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
-        move |e| {
-            let _ = send.send(format!("{what} {e}"));
-            ctx.request_repaint();
+    // Whether this is a folder, by the index. The disk may take long to say.
+    fn is_folder(&self, path: &Path) -> bool {
+        match self.results.position(path) {
+            Some(i) => self.results.row(i).1.kind() == Kind::Folder,
+            // From the disk usage view, which has all folders added up.
+            None => {
+                let totals = self.results.snapshot.sizes.latest();
+                totals.is_some_and(|t| t.folder(path).is_some())
+            }
         }
     }
 
@@ -817,14 +829,20 @@ impl App {
         ui.ctx()
             .accesskit_node_builder(resp.id, |n| n.set_label("New name"));
         if resp.lost_focus() {
-            self.finish_rename(renaming, ui.input(|i| i.key_pressed(Key::Enter)));
+            // Putting a message away is not leaving the name.
+            if messages::pointed_at(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
+                self.renaming = Some(renaming);
+                return true;
+            }
+            let entered = ui.input(|i| i.key_pressed(Key::Enter));
+            self.finish_rename(ui.ctx(), renaming, entered);
             return true;
         }
         if !resp.has_focus() {
             resp.request_focus();
         }
         if renaming.fresh {
-            let whole = renaming.path.is_dir();
+            let whole = self.is_folder(&renaming.path);
             let stem = match renaming.path.file_stem() {
                 Some(stem) if !whole => stem.to_string_lossy().chars().count(),
                 _ => renaming.text.chars().count(),
@@ -861,18 +879,43 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Give the file the name typed. After Enter a name that will not do can
-    /// be put right; after a click elsewhere the old name stays.
-    fn finish_rename(&mut self, renaming: Renaming, entered: bool) {
-        match rename(&renaming.path, &renaming.text) {
+    /// Give the file the name typed, away from the window, as a disk that
+    /// sleeps or has gone can take long to answer.
+    fn finish_rename(&mut self, ctx: &Context, renaming: Renaming, entered: bool) {
+        let (send, ctx) = (self.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let to = rename(&renaming.path, &renaming.text);
+            let _ = send.send(News::Renamed(renaming, entered, to));
+            ctx.request_repaint();
+        });
+        // Most answer at once, and then the box need not go and come back.
+        if let Ok(news) = self.news.1.recv_timeout(WAIT) {
+            self.learn(news);
+        }
+    }
+
+    /// What came of a new name. After Enter one that will not do can be put
+    /// right; after a click elsewhere the old name stays.
+    pub(super) fn renamed(
+        &mut self,
+        renaming: Renaming,
+        entered: bool,
+        to: Result<PathBuf, String>,
+    ) {
+        // Not once something else was picked or searched for meanwhile.
+        let still = self.selection.contains(&renaming.path);
+        match to {
             Ok(to) if to == renaming.path => {}
             Ok(to) => {
                 self.notify(format!("Renamed to {}", quoted(&to)));
-                self.renamed = Some((renaming.path, to));
+                if still {
+                    self.renamed = Some((renaming.path, to));
+                }
             }
             Err(e) => {
-                self.notify(e);
-                if entered {
+                self.warn(e);
+                let busy = self.renaming.is_some() || self.dialog.is_some() || self.disk.is_some();
+                if entered && still && !busy {
                     self.renaming = Some(renaming);
                 }
             }
@@ -906,7 +949,7 @@ impl App {
         some(ui, &shown, self.home.as_deref());
         let (open, cancel) = self.choice(ui, "Open");
         if open {
-            self.open_all(ctx, paths);
+            self.launch(ctx, paths, false);
         }
         open || cancel
     }
@@ -932,7 +975,7 @@ impl App {
         ui.label(RichText::new(about).size(12.).color(muted()));
         let (go, cancel) = self.choice(ui, MOVE_TO_TRASH);
         if go {
-            let (paths, send, ctx) = (paths.to_vec(), self.failed.0.clone(), ctx.clone());
+            let (paths, send, ctx) = (paths.to_vec(), self.news.0.clone(), ctx.clone());
             // A large folder or a slow disk does not hold up the window.
             std::thread::spawn(move || {
                 let _ = send.send(moved(&paths, trash));
@@ -972,23 +1015,27 @@ impl App {
             return;
         }
         let (query, snapshot) = (self.asking(), self.results.snapshot.clone());
-        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
+        let (send, ctx) = (self.news.0.clone(), ctx.clone());
         let shown = self.results.basis();
         let work = move |file: Result<Option<PathBuf>, String>| {
-            let say = |text: String| {
-                let _ = send.send(text);
+            let say = |news: News| {
+                let _ = send.send(news);
                 ctx.request_repaint();
             };
             let file = match file {
                 Ok(Some(file)) => file,
                 Ok(None) => return,
-                Err(e) => return say(e),
+                Err(e) => return say(News::Failed(e)),
             };
-            say("Exporting…".into());
+            say(News::Done("Exporting…".into()));
             say(match export::export(&file, query, snapshot, &shown) {
-                Ok(1) => format!("Exported 1 result to {}", quoted(&file)),
-                Ok(n) => format!("Exported {} results to {}", number(n), quoted(&file)),
-                Err(e) => format!("Could not export. {}", export::reason(&e, &file)),
+                Ok(1) => News::Done(format!("Exported 1 result to {}", quoted(&file))),
+                Ok(n) => News::Done(format!(
+                    "Exported {} results to {}",
+                    number(n),
+                    quoted(&file)
+                )),
+                Err(e) => News::Failed(format!("Could not export. {}", export::reason(&e, &file))),
             });
         };
         // On Linux the dialog holds up its thread, elsewhere it has to be
@@ -1317,17 +1364,18 @@ mod tests {
     #[test]
     fn the_message_says_what_stayed() {
         let all = paths(&["/a/one.txt", "/a/two.txt", "/a/three.txt"]);
+        let (done, failed) = (News::Done, |s: &str| News::Failed(s.into()));
         assert_eq!(
             moved(&all[..1], |_| Ok(Went::ToTrash)),
-            format!("Moved “one.txt” to the {TRASH}")
+            done(format!("Moved “one.txt” to the {TRASH}"))
         );
         assert_eq!(
             moved(&all, |_| Ok(Went::ToTrash)),
-            format!("Moved 3 items to the {TRASH}")
+            done(format!("Moved 3 items to the {TRASH}"))
         );
         assert_eq!(
             moved(&all[..1], |_| Err("No.".into())),
-            "“one.txt” was not moved. No."
+            failed("“one.txt” was not moved. No.")
         );
         let two = |p: &Path| {
             if p.ends_with("two.txt") {
@@ -1338,16 +1386,20 @@ mod tests {
         };
         assert_eq!(
             moved(&all, two),
-            "Moved 2 of 3 items. “two.txt” was not moved. No."
+            failed("Moved 2 of 3 items. “two.txt” was not moved. No.")
         );
         // One deleted for good is never said to have moved.
         assert_eq!(
             moved(&all[..1], |_| Ok(Went::ForGood)),
-            format!("“one.txt” was deleted for good. The {TRASH} did not take it.")
+            failed(&format!(
+                "“one.txt” was deleted for good. The {TRASH} did not take it."
+            ))
         );
         assert_eq!(
             moved(&all, |_| Ok(Went::ForGood)),
-            format!("3 items were deleted for good. The {TRASH} did not take them.")
+            failed(&format!(
+                "3 items were deleted for good. The {TRASH} did not take them."
+            ))
         );
         let some = |p: &Path| match p.file_stem().unwrap().to_str().unwrap() {
             "one" => Ok(Went::ForGood),
@@ -1356,17 +1408,17 @@ mod tests {
         };
         assert_eq!(
             moved(&all, some),
-            format!(
+            failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 3 items. “two.txt” was not moved. No."
-            )
+            ))
         );
         assert_eq!(
             moved(&[all[0].clone(), all[2].clone()], some),
-            format!(
+            failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 2 items."
-            )
+            ))
         );
     }
 

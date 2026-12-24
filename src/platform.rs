@@ -57,20 +57,30 @@ pub fn startup_apps() -> io::Result<()> {
 // Have Windows open `what`, which ends with a NUL and is never shell text.
 #[cfg(windows)]
 fn shown(what: Vec<u16>) -> io::Result<()> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    // The text ends with a NUL and outlives the call.
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            null(),
-            what.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
+    use windows_sys::Win32::{
+        System::Com::*,
+        UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
     };
-    if result as usize > 32 {
+    let mut ask = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // The thread this is on may end right after.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpFile: what.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // COM is set up for this thread and left again. The size is the
+    // structure's own, and the text ends with a NUL and outlives the call.
+    let went = unsafe {
+        let how = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
+        let began = CoInitializeEx(std::ptr::null(), how as u32);
+        let went = ShellExecuteExW(&mut ask) != 0;
+        if began >= 0 {
+            CoUninitialize();
+        }
+        went
+    };
+    if went {
         Ok(())
     } else {
         Err(io::Error::other("Windows could not open this item."))

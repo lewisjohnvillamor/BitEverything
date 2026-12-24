@@ -45,7 +45,7 @@ impl App {
         }
         self.prefs.sidebar_expanded = expanded;
         if let Err(e) = self.prefs.save() {
-            self.notify(format!("Could not save sidebar layout. {e}"))
+            self.warn(format!("Could not save sidebar layout. {e}"))
         }
         self.focus = true;
     }

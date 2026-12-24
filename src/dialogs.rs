@@ -939,7 +939,7 @@ impl App {
         if prefs.save().is_ok() {
             self.prefs = prefs
         } else {
-            self.notify("Could not save searches")
+            self.warn("Could not save searches")
         }
     }
     /// Show how a file begins. It is read away from the window, as a disk that
@@ -1044,7 +1044,7 @@ impl App {
         }
         // All else is saved and done by now.
         if let Err(e) = self.read_pictures(false) {
-            self.notify(e);
+            self.warn(e);
         }
         Ok(())
     }

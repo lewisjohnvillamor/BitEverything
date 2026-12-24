@@ -395,7 +395,7 @@ fn a_folder_chosen_after_settings_closed_is_not_taken() {
 #[test]
 fn a_message_waits_until_the_window_can_be_seen() {
     let mut desk = Desk::new("told", &["a.sh"]);
-    let since = |desk: &Desk| desk.app.toast.as_ref().unwrap().1;
+    let since = |desk: &Desk| desk.app.messages.all()[0].1;
     desk.minimized = true;
     desk.frame(vec![]);
     desk.app.notify("Something to know");
@@ -449,26 +449,80 @@ fn an_empty_page_offers_a_drive_and_keeps_the_words() {
 }
 
 #[test]
-fn reading_pictures_is_not_saved_without_a_folder() {
-    let mut desk = Desk::new("pictures", &["a.sh"]);
-    let ctx = desk.ctx.clone();
-    desk.app.settings(&ctx);
-    assert!(desk.app.pictures_have_folder());
-    desk.app.options.read_pictures = Some(true);
-    // Its place is known once the panel was measured.
-    for _ in 0..3 {
-        desk.frame(vec![]);
+fn a_message_about_a_failure_stays_until_clicked() {
+    let mut desk = Desk::new("failed", &["a.sh"]);
+    desk.size = vec2(780., 520.);
+    let long = "Moved 11 of 12 items. “Quarterly budget 2026 final.xlsx” was not moved. It is open in another program. Close it there and try again.";
+    let send = desk.app.news.0.clone();
+    for text in ["Could not open item.", long] {
+        send.send(News::Failed(text.into())).unwrap();
     }
-    let save = desk.find("Save").unwrap();
-    desk.click(save);
-    assert_eq!(desk.app.dialog, Some(Dialog::Settings));
-    assert!(desk.app.error.contains("needs a folder"));
-    assert_eq!(desk.app.prefs.read_pictures, None);
-    // Outside the search locations is as good as none.
-    desk.app.options.picture_folders = vec!["/elsewhere".into()];
-    assert!(!desk.app.pictures_have_folder());
-    desk.app.options.picture_folders = vec![desk.folder.join("in")];
-    assert!(desk.app.pictures_have_folder());
+    desk.app.notify("Path copied");
+    desk.frame(vec![]);
+    let texts = |desk: &Desk| -> Vec<String> {
+        let all = desk.app.messages.all();
+        all.iter().map(|m| m.0.to_owned()).collect()
+    };
+    assert_eq!(texts(&desk), ["Could not open item.", long]);
+    let first = desk.find("Could not open item.").unwrap();
+    let second = desk.find(long).unwrap();
+    // One above the other, the long one on more than one line.
+    assert!(first.y - second.y > 50., "{first} {second}");
+    desk.click(first);
+    assert_eq!(texts(&desk), [long]);
+}
+
+#[test]
+fn a_name_that_will_not_do_stays_to_be_put_right() {
+    let mut desk = Desk::new("wrong", &["a.sh", "b.sh"]);
+    desk.click(desk.row(0));
+    let old = desk.targets()[0].clone();
+    desk.press(Key::F2);
+    let other = if old == "a.sh" { "b" } else { "a" };
+    desk.call_it(other);
+    desk.until(|app| app.renaming.is_some());
+    let why = desk.app.messages.all()[0].0.to_owned();
+    assert!(why.contains("already"), "{why}");
+    // Putting the message away keeps the name in the box.
+    let at = desk.find(&why).unwrap();
+    desk.click(at);
+    desk.frame(vec![]);
+    assert!(desk.app.messages.all().is_empty());
+    assert!(desk.app.renaming.is_some());
+    desk.frame(vec![Event::Text("x".into())]);
+    desk.press(Key::Enter);
+    let new = desk.folder.join(format!("{other}x.sh"));
+    desk.until(|_| new.exists());
+}
+
+#[test]
+fn a_late_answer_to_a_new_name_disturbs_nothing() {
+    for elsewhere in [false, true] {
+        let mut desk = Desk::new("answer", &["a.sh", "b.sh"]);
+        desk.click(desk.row(0));
+        desk.press(Key::F2);
+        let renaming = desk.app.renaming.take().unwrap();
+        if elsewhere {
+            desk.click(desk.row(1));
+        }
+        desk.app.renamed(renaming, true, Err("No.".into()));
+        assert_eq!(desk.app.renaming.is_some(), !elsewhere);
+    }
+}
+
+#[test]
+fn what_could_not_be_opened_is_not_remembered() {
+    let mut desk = Desk::new("gone", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    desk.app.prefs.remember_opened = true;
+    let gone = desk.folder.join("gone.txt");
+    desk.app.launch(&ctx, &[gone.clone(), gone], false);
+    // It is said by the thread that asked the disk.
+    assert!(desk.app.messages.all().is_empty());
+    desk.until(|app| !app.messages.all().is_empty());
+    let why = desk.app.messages.all()[0].0;
+    assert!(why.contains("moved or been deleted"), "{why}");
+    assert!(desk.app.opened.is_empty());
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -498,4 +552,27 @@ fn a_preview_shows_only_the_file_asked_for_last() {
     desk.frame(vec![]);
     assert!(slow.send(Some("late".into())).is_err());
     assert_eq!(shown(&desk), None);
+}
+
+#[test]
+fn reading_pictures_is_not_saved_without_a_folder() {
+    let mut desk = Desk::new("pictures", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    desk.app.settings(&ctx);
+    assert!(desk.app.pictures_have_folder());
+    desk.app.options.read_pictures = Some(true);
+    // Its place is known once the panel was measured.
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    let save = desk.find("Save").unwrap();
+    desk.click(save);
+    assert_eq!(desk.app.dialog, Some(Dialog::Settings));
+    assert!(desk.app.error.contains("needs a folder"));
+    assert_eq!(desk.app.prefs.read_pictures, None);
+    // Outside the search locations is as good as none.
+    desk.app.options.picture_folders = vec!["/elsewhere".into()];
+    assert!(!desk.app.pictures_have_folder());
+    desk.app.options.picture_folders = vec![desk.folder.join("in")];
+    assert!(desk.app.pictures_have_folder());
 }

@@ -11,6 +11,7 @@ mod export;
 mod footer;
 #[cfg(unix)]
 mod instance;
+mod messages;
 mod paste;
 mod platform;
 mod preferences;
@@ -35,6 +36,7 @@ use biteverything::{
 };
 use design::*;
 use eframe::egui::*;
+use messages::News;
 use platform::number;
 use std::{
     path::{Path, PathBuf},
@@ -220,11 +222,10 @@ struct App {
     focus: bool,
     scroll: Option<f32>,
     offset: f32,
-    // A short message, and since when it is on screen.
-    toast: Option<(String, Option<Instant>)>,
+    messages: messages::Messages,
     // What came of something done away from the window, such as why an item
     // could not be opened.
-    failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    news: (mpsc::Sender<News>, mpsc::Receiver<News>),
     // The text of the file being previewed, until it is read. None where the
     // system shows the file itself. With each file it is another channel, so
     // what comes late for one before goes nowhere.
@@ -432,8 +433,8 @@ impl App {
             focus: true,
             scroll: None,
             offset: 0.,
-            toast: message.map(|s| (s, None)),
-            failed: mpsc::channel(),
+            messages: Default::default(),
+            news: mpsc::channel(),
             previewing: None,
             usage: (
                 Instant::now(),
@@ -443,8 +444,11 @@ impl App {
             ),
             disk: None,
         };
+        if let Some(message) = message {
+            app.warn(message);
+        }
         if let Err(e) = app.read_pictures(true) {
-            app.notify(e);
+            app.warn(e);
         }
         app
     }
@@ -585,25 +589,36 @@ impl App {
         }
     }
 
-    fn notify(&mut self, s: impl Into<String>) {
-        self.toast = Some((s.into(), None));
-    }
-
-    fn launch(&mut self, ctx: &Context, path: &Path, reveal: bool) {
+    /// Open these in turn, or show one in its folder. A disk that sleeps or
+    /// has gone can take long to answer, so none is asked from here.
+    fn launch(&mut self, ctx: &Context, paths: &[PathBuf], reveal: bool) {
         let what = match (reveal, MAC) {
             (false, _) => "Could not open item.",
             (true, false) => "Could not show in folder.",
             (true, true) => "Could not show in Finder.",
         };
-        let (send, ctx) = (self.failed.0.clone(), ctx.clone());
-        let failed = move |e: String| {
-            let _ = send.send(format!("{what} {e}"));
+        let (send, ctx) = (self.news.0.clone(), ctx.clone());
+        let tell = move |news| {
+            let _ = send.send(news);
             ctx.request_repaint();
         };
-        if let Err(e) = platform::launch(path, reveal, failed) {
-            self.notify(format!("{what} {e}"));
-        } else if self.prefs.remember_opened
-            && !reveal
+        let paths = paths.to_vec();
+        std::thread::spawn(move || {
+            for path in paths {
+                let late = tell.clone();
+                let failed = move |e: String| late(News::Failed(format!("{what} {e}")));
+                match platform::launch(&path, reveal, failed) {
+                    Ok(()) if reveal => {}
+                    Ok(()) => tell(News::Opened(path)),
+                    Err(e) => tell(News::Failed(format!("{what} {e}"))),
+                }
+            }
+        });
+    }
+
+    /// Keep in mind that this was opened, so that it comes first.
+    fn remember(&mut self, path: &Path) {
+        if self.prefs.remember_opened
             && let Some(file) = preferences::Preferences::opened()
         {
             Arc::make_mut(&mut self.opened).add(path, biteverything::opened::now());
@@ -625,7 +640,7 @@ impl App {
             && let Err(e) = std::fs::remove_file(file)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            self.notify(format!("Could not forget opened items. {e}"));
+            self.warn(format!("Could not forget opened items. {e}"));
         }
     }
 
@@ -1252,11 +1267,10 @@ impl eframe::App for App {
                 ctx.repaint_causes()
             )
         });
+        // A new name is known before the results that have it come in.
+        self.hear();
         self.hear_preview();
         self.poll();
-        while let Ok(problem) = self.failed.1.try_recv() {
-            self.notify(problem);
-        }
         palette(ctx.theme() == Theme::Dark);
         let called = self
             .called
@@ -1384,33 +1398,8 @@ impl eframe::App for App {
                 self.ask();
                 self.catch_up(ctx);
 
-                // Its time begins when the window can be seen, which it cannot
-                // when the app starts at sign-in.
-                if let Some((_, since)) = &mut self.toast
-                    && !away
-                    && !first
-                {
-                    since.get_or_insert_with(Instant::now);
-                }
-                if let Some((msg, Some(start))) = &self.toast
-                    && start.elapsed() < Duration::from_secs(4)
-                {
-                    let side = if self.quick { 0. } else { self.sidebar_width() };
-                    let y = h - 90. - self.bar_height();
-                    let r = rect(side + 24., y, w - side - 48., 38.);
-                    ui.painter().rect_filled(r, 10, ink());
-                    clipped(
-                        ui.painter(),
-                        r.left_center() + vec2(14., 0.),
-                        r.width() - 28.,
-                        msg,
-                        FontId::proportional(14.),
-                        surface(),
-                    );
-                    ctx.request_repaint_after(
-                        Duration::from_secs(4) - start.elapsed().min(Duration::from_secs(4)),
-                    );
-                }
+                // The window cannot be seen when the app starts at sign-in.
+                self.messages(ui, w, h, !away && !first);
             });
         self.dialogs(ctx);
         self.clicks.settle(ctx);
@@ -1430,7 +1419,7 @@ impl eframe::App for App {
                     Default::default(),
                 )
             }) {
-                self.notify("Drag unavailable")
+                self.warn("Drag unavailable")
             }
             #[cfg(target_os = "linux")]
             if let Ok(mut child) = std::process::Command::new("dragon-drop")
@@ -1443,7 +1432,7 @@ impl eframe::App for App {
             } else {
                 // The Flatpak sandbox cannot run a dragon-drop installed on
                 // the computer.
-                self.notify(if biteverything::share::flatpak().is_some() {
+                self.warn(if biteverything::share::flatpak().is_some() {
                     "Drag is not available in the Flatpak version"
                 } else {
                     "Install dragon-drop for drag support"
