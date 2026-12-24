@@ -391,12 +391,15 @@ impl Session {
             return Err(problem);
         }
         let mut out = std::fs::File::create(file).map(std::io::BufWriter::new);
-        let done = out.as_mut().map_err(|e| export::reason(e)).and_then(|out| {
-            export::table(&files, out)
-                .and_then(|()| export::more(&texts, out))
-                .and_then(|()| std::io::Write::flush(out))
-                .map_err(|e| export::reason(&e))
-        });
+        let done = out
+            .as_mut()
+            .map_err(|e| export::reason(e, file))
+            .and_then(|out| {
+                export::table(&files, out)
+                    .and_then(|()| export::more(&texts, out))
+                    .and_then(|()| std::io::Write::flush(out))
+                    .map_err(|e| export::reason(&e, file))
+            });
         done.map(|()| texts.len() + files.hits.len())
     }
 
