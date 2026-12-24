@@ -1983,9 +1983,12 @@ impl Shard<'_> {
         });
         if from.is_some() {
             // The comparison follows in the background, as at a launch.
+            // What stayed was followed all along, and is right as it is held.
             *catching = true;
             for path in self.tree.dirs.undated() {
-                self.list(path);
+                if back.iter().any(|root| path.starts_with(root)) {
+                    self.list(path);
+                }
             }
         } else if rested {
             return self.compare();

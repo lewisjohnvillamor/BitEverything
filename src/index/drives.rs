@@ -381,6 +381,30 @@ mod journal {
         });
     }
 
+    // Two locations on one volume, as two folders of a drive are.
+    #[test]
+    fn what_stayed_is_not_read_again_for_what_is_back() {
+        let tmp = Temp::new("bit-beside-");
+        let [drive, away, still] = ["drive", "away", "still"].map(|name| tmp.0.join(name));
+        // Made just before the scan, so no time vouches for them yet.
+        grow(&drive, 300);
+        grow(&still, 200);
+        let _kept = Kept::new(&tmp.0);
+        indexed(&[drive.clone(), still.clone()], |now| {
+            until("the scan", || proven(&now()));
+            quiet(&tmp.0);
+            for turn in 0..3 {
+                shift(&drive, &away);
+                until("its going", || now().find(&drive).is_none());
+                change(&away, turn);
+                shift(&away, &drive);
+                until("its changes", || held(&now(), &drive) == disk(&drive));
+                until("its end", || proven(&now()));
+            }
+            assert_eq!(counted(&still), (0, 0), "a location that stayed was read");
+        });
+    }
+
     #[test]
     fn a_journal_in_doubt_is_not_gone_on_in() {
         let tmp = Temp::new("bit-doubt-");
