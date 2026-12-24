@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -1414,6 +1414,8 @@ struct Hub<F> {
     state: Mutex<(Vec<Part>, Arc<Snapshot>, u64)>,
     // How far each volume's changes, and what it set aside, are saved.
     saved: Vec<(AtomicU64, AtomicU64)>,
+    // How many volumes have used up their time for changes.
+    short: Arc<AtomicUsize>,
     // Folder totals, carried from one snapshot to the next.
     sizes: Arc<Sizes>,
 }
@@ -2196,7 +2198,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     // How often in a row the journal could not be read.
     let mut tries = 0;
     // What changes may still take, and when to read on after a pass.
-    let mut allowance = Allowance::new();
+    let mut allowance = Allowance::new(hub.short.clone());
     let mut reading = Instant::now();
     let mut told = s.journal.map_or(0, |j| j.1);
     // Folders the journal reports a change in, by file reference.
@@ -2749,6 +2751,7 @@ pub fn run(
     let sizes = Arc::default();
     let first = together(&parts, &sizes);
     let hub = Hub {
+        short: Arc::default(),
         sizes,
         saved: groups
             .iter()

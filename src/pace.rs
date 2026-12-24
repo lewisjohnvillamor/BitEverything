@@ -5,6 +5,10 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -144,9 +148,14 @@ impl Changes {
 /// The time all changes together may take: a few seconds at once, and a
 /// share of all time after that. With none left, changes wait where they are
 /// told. Should they overflow there, one pass over every folder finds them.
+/// Each drive has its own, so that a slow one holds up no other, and those
+/// that use theirs up have one share between them.
 pub struct Allowance {
     left: f64,
     at: Instant,
+    // How many drives are short of time, and whether this is one of them.
+    short: Arc<AtomicUsize>,
+    counted: bool,
 }
 
 const SHARE: f64 = 0.2;
@@ -156,22 +165,40 @@ const SAVED: f64 = 3.;
 const OWED: f64 = -0.6;
 
 impl Allowance {
-    pub fn new() -> Self {
+    pub fn new(short: Arc<AtomicUsize>) -> Self {
         Self {
             left: SAVED,
             at: Instant::now(),
+            short,
+            counted: false,
         }
     }
 
+    // Among how many drives the share is divided for this one.
+    fn among(&self) -> f64 {
+        let others = self.short.load(Ordering::Relaxed) - usize::from(self.counted);
+        (others + 1) as f64
+    }
+
     fn refill(&mut self, now: Instant) {
-        let past = now.saturating_duration_since(self.at).as_secs_f64();
-        self.left = (self.left + past * SHARE).min(SAVED);
+        let (past, among) = (now.saturating_duration_since(self.at), self.among());
+        let left = self.left + past.as_secs_f64() * SHARE / among;
+        self.left = left.min(SAVED / among);
         self.at = now;
+        // It is short from when nothing is left until some is saved again.
+        if self.counted && self.left >= SAVED / among / 2. {
+            self.counted = false;
+            self.short.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     pub fn spend(&mut self, cost: Duration, now: Instant) {
         self.refill(now);
-        self.left = (self.left - cost.as_secs_f64()).max(OWED);
+        self.left = (self.left - cost.as_secs_f64()).max(OWED / self.among());
+        if self.left < 0. && !self.counted {
+            self.counted = true;
+            self.short.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// How long until there is some left again.
@@ -180,7 +207,14 @@ impl Allowance {
         if self.left >= 0. {
             return Duration::ZERO;
         }
-        Duration::from_secs_f64(-self.left / SHARE).max(Duration::from_millis(1))
+        Duration::from_secs_f64(-self.left * self.among() / SHARE).max(Duration::from_millis(1))
+    }
+}
+
+impl Drop for Allowance {
+    fn drop(&mut self) {
+        self.short
+            .fetch_sub(usize::from(self.counted), Ordering::Relaxed);
     }
 }
 
@@ -241,7 +275,7 @@ mod tests {
     #[test]
     fn work_without_end_gets_its_share_and_no_more() {
         let mut now = Instant::now();
-        let mut allowance = Allowance::new();
+        let mut allowance = Allowance::new(Arc::default());
         let start = now;
         let mut worked = Duration::ZERO;
         while now - start < SECOND * 100 {
@@ -260,6 +294,34 @@ mod tests {
         allowance.spend(SECOND * 60, now);
         assert!(allowance.wait(now) <= SECOND * 3);
         assert!(allowance.wait(now + SECOND * 4).is_zero());
+    }
+
+    #[test]
+    fn drives_that_always_change_have_one_share_between_them() {
+        let start = Instant::now();
+        let short = Arc::<AtomicUsize>::default();
+        let mut all: Vec<_> = (0..6).map(|_| Allowance::new(short.clone())).collect();
+        let quiet = all.pop().unwrap();
+        let mut worked = Duration::ZERO;
+        for step in 0..20_000 {
+            let now = start + Duration::from_millis(5) * step;
+            for allowance in &mut all {
+                if allowance.wait(now).is_zero() {
+                    let cost = Duration::from_millis(50);
+                    allowance.spend(cost, now);
+                    worked += cost;
+                }
+            }
+        }
+        // Their first few seconds come on top.
+        let share = worked.as_secs_f64() / 100.;
+        assert!((0.15..0.45).contains(&share), "{share}");
+        assert_eq!(short.load(Ordering::Relaxed), 5);
+        // Once quiet again, or closed, a drive takes nothing from the others.
+        all[0].wait(start + SECOND * 200);
+        assert_eq!(short.load(Ordering::Relaxed), 4);
+        drop((all, quiet));
+        assert_eq!(short.load(Ordering::Relaxed), 0);
     }
 
     #[test]
