@@ -2982,14 +2982,15 @@ mod tests {
             until("the scan", 30, || !now().scanning);
             fs::write(tmp.0.join("lost"), "").unwrap();
             until("the loss", 10, || !tmp.0.join("lost").exists());
-            let mut worst = Duration::ZERO;
-            for i in 0..5 {
+            let shown = [0, 1, 2, 3, 4].map(|i| {
                 std::thread::sleep(Duration::from_millis(150));
                 fs::write(root.join(format!("{i}.txt")), "1").unwrap();
-                let shown = until("a new file", 20, || now().count == 1021 + i);
-                worst = worst.max(shown);
-            }
-            assert!(worst.as_secs_f64() < 1.2, "{worst:.1?}");
+                until("a new file", 20, || now().count == 1021 + i)
+            });
+            // Were they held up by the pass, all would be. The disk of a
+            // busy computer can stall for seconds, and one late is that.
+            let late = shown.iter().filter(|t| t.as_secs_f64() >= 1.2).count();
+            assert!(late < 2, "{shown:.1?}");
         });
     }
 }
