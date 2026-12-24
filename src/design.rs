@@ -1139,6 +1139,8 @@ pub fn choice(ui: &mut Ui, value: &mut String, options: &[&str], name: &str) -> 
         Icon::Down,
     );
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, resp.enabled(), name));
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_value(value.as_str()));
     focus_ring(ui, &resp, r, radius);
     Popup::menu(&resp).show(|ui| {
         ui.set_min_width(r.width());

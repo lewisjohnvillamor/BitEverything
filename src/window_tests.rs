@@ -736,3 +736,23 @@ fn a_window_put_away_maximized_is_maximized_after_quick_search() {
     );
     assert!(desk.asked.contains(&ViewportCommand::Maximized(true)));
 }
+
+#[test]
+fn a_screen_reader_is_told_of_messages_and_choices() {
+    let mut desk = Desk::new("aloud", &["a.sh"]);
+    let long = "“Quarterly budget 2026 final.xlsx” was not moved. ".repeat(20);
+    desk.app.warn(long.clone());
+    desk.app.notify("Path copied");
+    let failure = desk.told(&long).unwrap();
+    assert_eq!(failure.role(), accesskit::Role::Alert);
+    assert_eq!(failure.live(), Some(accesskit::Live::Assertive));
+    let done = desk.told("Path copied").unwrap();
+    assert_eq!(done.role(), accesskit::Role::Status);
+    assert_eq!(done.live(), Some(accesskit::Live::Polite));
+    assert!(done.supports_action(accesskit::Action::Click));
+    let ctx = desk.ctx.clone();
+    desk.app.settings(&ctx);
+    desk.app.options.theme = "Dark".into();
+    let menu = desk.told("Appearance").unwrap();
+    assert_eq!(menu.value(), Some("Dark"));
+}

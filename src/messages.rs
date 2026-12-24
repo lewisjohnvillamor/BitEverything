@@ -27,12 +27,20 @@ const SHOWN: usize = 4;
 #[derive(Debug)]
 struct Message {
     text: String,
+    // Its own, so that a screen reader tells of it each time, also of one
+    // with the same words as the last.
+    number: usize,
     // Since when it is on screen.
     since: Option<Instant>,
     lasting: bool,
 }
 
 impl Message {
+    // The place on screen that takes the clicks for it.
+    fn id(&self) -> Id {
+        Id::new(("message", self.number))
+    }
+
     fn left(&self) -> Duration {
         let all = if self.lasting { LONG } else { BRIEF };
         all.saturating_sub(self.since.map_or(Duration::ZERO, |s| s.elapsed()))
@@ -41,15 +49,17 @@ impl Message {
 
 /// Those yet to be read, the oldest first.
 #[derive(Default)]
-pub(super) struct Messages(VecDeque<Message>);
+pub(super) struct Messages(VecDeque<Message>, usize);
 
 impl Messages {
     /// A short message takes the place of the one before it. Those that last
     /// all stay until their time is over.
     fn add(&mut self, text: String, lasting: bool) {
         self.0.retain(|m| m.lasting && m.text != text);
+        self.1 += 1;
         self.0.push_back(Message {
             text,
+            number: self.1,
             since: None,
             lasting,
         });
@@ -59,20 +69,15 @@ impl Messages {
     pub(super) fn all(&self) -> Vec<(&str, Option<Instant>)> {
         self.0.iter().map(|m| (&*m.text, m.since)).collect()
     }
-}
 
-// The place on screen that the `n`th message takes the clicks for.
-fn id(n: usize) -> Id {
-    Id::new(("message", n))
-}
-
-/// Whether the pointer is on a message.
-pub(super) fn pointed_at(ctx: &Context) -> bool {
-    let on = |n| {
-        ctx.read_response(id(n))
-            .is_some_and(|r| r.contains_pointer())
-    };
-    (0..SHOWN).any(on)
+    /// Whether the pointer is on one.
+    pub(super) fn pointed_at(&self, ctx: &Context) -> bool {
+        let on = |m: &Message| {
+            ctx.read_response(m.id())
+                .is_some_and(|r| r.contains_pointer())
+        };
+        self.0.iter().any(on)
+    }
 }
 
 impl App {
@@ -130,7 +135,7 @@ impl App {
             ui.ctx().request_repaint_after(message.left());
             // What lies below it is not to be dragged by it either.
             let resp = ui
-                .interact(r, id(n), Sense::click_and_drag())
+                .interact(r, message.id(), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::PointingHand);
             let p = ui.painter();
             p.rect_filled(r, 10, ink());
@@ -139,6 +144,16 @@ impl App {
             let cross = pos2(r.right() - 19., r.center().y);
             symbol(p, cross, 13., surface(), Icon::Close);
             accessible(ui, &resp, &message.text, None);
+            // Read out as it comes, one that lasts before anything else.
+            let (role, live) = if message.lasting {
+                (accesskit::Role::Alert, accesskit::Live::Assertive)
+            } else {
+                (accesskit::Role::Status, accesskit::Live::Polite)
+            };
+            ui.ctx().accesskit_node_builder(resp.id, |n| {
+                n.set_role(role);
+                n.set_live(live);
+            });
             if resp.clicked() {
                 close = Some(n);
             }

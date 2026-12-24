@@ -3,7 +3,6 @@
 //! meanwhile cannot put another file in the place of one.
 use super::*;
 use crate::{
-    messages,
     rename::{self, rename},
     trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
@@ -830,7 +829,7 @@ impl App {
             .accesskit_node_builder(resp.id, |n| n.set_label("New name"));
         if resp.lost_focus() {
             // Putting a message away is not leaving the name.
-            if messages::pointed_at(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
+            if self.messages.pointed_at(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
                 self.renaming = Some(renaming);
                 return true;
             }
