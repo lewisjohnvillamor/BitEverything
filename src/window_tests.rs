@@ -117,6 +117,20 @@ impl Desk {
         Some(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.))
     }
 
+    // The same once it moves no more: a panel takes a few frames to be measured.
+    fn still(&mut self, text: &str) -> Pos2 {
+        let mut last = None;
+        for _ in 0..50 {
+            self.frame(vec![]);
+            let at = self.find(text);
+            if at.is_some() && at == last {
+                return at.unwrap();
+            }
+            last = at;
+        }
+        panic!("{text} does not come to rest: {last:?}");
+    }
+
     fn until(&mut self, done: impl Fn(&App) -> bool) {
         let begun = Instant::now();
         while !done(&self.app) {
@@ -658,14 +672,11 @@ fn reading_pictures_is_not_saved_without_a_folder() {
     desk.app.settings(&ctx);
     assert!(desk.app.pictures_have_folder());
     desk.app.options.read_pictures = Some(true);
-    // Its place is known once the panel was measured.
-    for _ in 0..3 {
-        desk.frame(vec![]);
-    }
-    let save = desk.find("Save").unwrap();
+    let save = desk.still("Save");
     desk.click(save);
     assert_eq!(desk.app.dialog, Some(Dialog::Settings));
-    assert!(desk.app.error.contains("needs a folder"));
+    let error = &desk.app.error;
+    assert!(error.contains("needs a folder"), "{error:?}");
     assert_eq!(desk.app.prefs.read_pictures, None);
     // Outside the search locations is as good as none.
     desk.app.options.picture_folders = vec!["/elsewhere".into()];
