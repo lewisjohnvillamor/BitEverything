@@ -5,10 +5,11 @@ import Faq from "@/components/Faq.astro";
 import QueryTabs from "@/components/QueryTabs.astro";
 import Clip from "@/components/Clip.astro";
 import Icon from "@/components/Icon.astro";
+import Shot from "@/components/Shot.astro";
 import type { IconName } from "@/lib/icons";
 import FeatureGroup from "@/components/FeatureGroup.astro";
 import { HOME_FAQ } from "@/data/faq";
-import { screenshotUrls } from "@/data/shots";
+import { SHOTS, screenshotUrls } from "@/data/shots";
 import { VOLUMES, SEARCH_RANGE, searchDash } from "@/data/facts";
 import { APP_VERSION, SITE_URL, TIERS } from "@/config";
 import { faqPage, freeApp, tourVideo } from "@/lib/schema";
@@ -175,6 +176,20 @@ const [searching, indexing, everyDay, privacy] = [groups[1], groups[0], groups[2
       </div>
       <figcaption id="tour-caption" class="mt-3 text-sm text-muted-foreground">
         Recorded on Windows 11. It has a music track and starts muted.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="usage-title" class="wrap section" data-reveal>
+    <h2 id="usage-title" class="h2">See what fills your disk</h2>
+    <p class="mt-4 max-w-[38rem]">Press Ctrl+U for a map of your folders. Click a block to look inside it.</p>
+    <figure class="mt-8">
+      <div class="shot shot-crop-usage">
+        <Shot src={SHOTS.usage.src} alt={SHOTS.usage.alt} sizes="(min-width: 1152px) 1120px, (min-width: 640px) 100vw, 409vw" />
+      </div>
+      <figcaption class="mt-3 text-sm text-muted-foreground">
+        Larger blocks take more space. Colours are kinds of file.
+        <a href={SHOTS.usage.src.src} class="link mt-1 flex min-h-11 items-center sm:hidden">Open the full screenshot</a>
       </figcaption>
     </figure>
   </section>

@@ -4,6 +4,7 @@ import filtersDark from "@/assets/screens/2-filters-dark.png";
 import inside from "@/assets/screens/3-inside-files-light.png";
 import patternDark from "@/assets/screens/4-pattern-dark.png";
 import settings from "@/assets/screens/5-settings-light.png";
+import usage from "@/assets/screens/6-disk-usage-light.png";
 
 export const SHOTS = {
   search: {
@@ -30,6 +31,11 @@ export const SHOTS = {
     src: settings,
     alt: "BitEverything settings: appearance, launch at sign-in, the Ctrl+Shift+Space global shortcut, keeping the index between launches, the Use less memory option and hidden files.",
     caption: "Settings, including the Use less memory option",
+  },
+  usage: {
+    src: usage,
+    alt: "Disk usage in BitEverything: a map of 1.1 GB in five folders, with larger blocks for larger folders, coloured by kind of file, beside a list of the biggest files.",
+    caption: "Disk usage: larger blocks take more space",
   },
 };
 

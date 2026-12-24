@@ -345,6 +345,15 @@
       max-width: none;
       transform: translate(-30.875%, -54.89%);
     }
+    /* Disk usage: the smaller folders, 896 to 1287 across and 207 to 819 down. */
+    .shot-crop-usage {
+      aspect-ratio: 391 / 612;
+    }
+    .shot-crop-usage img {
+      width: 409.2%;
+      max-width: none;
+      transform: translate(-56%, -23%);
+    }
   }
 
 
