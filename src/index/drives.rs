@@ -296,6 +296,110 @@ fn a_drive_that_never_stays_long_is_compared_in_the_end() {
     });
 }
 
+// Two folders of such a drive, each a location, take turns.
+#[test]
+fn every_location_on_a_drive_that_never_stays_long_has_its_turn() {
+    const FOLDERS: usize = 100;
+    let tmp = Temp::new("bit-slow-bit-undated-turns-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    let roots = ["a", "b"].map(|name| drive.join(name));
+    roots.iter().for_each(|root| grow(root, FOLDERS));
+    indexed(&roots, |now| {
+        let right = || (roots.iter()).all(|root| held(&now(), root) == disk(root));
+        until("the scan", || !now().scanning);
+        let leave = || {
+            shift(&drive, &away);
+            until("its going", || {
+                roots.iter().all(|root| now().find(root).is_none())
+            });
+        };
+        leave();
+        shift(&away, &drive);
+        until("the first return", || !now().scanning && right());
+        leave();
+        for i in 0..FOLDERS * 2 {
+            let root = away.join(["a", "b"][i % 2]);
+            fs::write(root.join(format!("{}/{}/made.txt", i / 100, i / 2)), "1").unwrap();
+        }
+        // Each time it is gone after about half of one location.
+        let mut stays = 0;
+        loop {
+            stays += 1;
+            assert!(stays <= 10, "not compared in {stays} stays");
+            counted(&drive);
+            shift(&away, &drive);
+            let looks = std::cell::Cell::new(0);
+            until("some of the comparison", || {
+                looks.set(looks.get() + counted(&drive).0);
+                looks.get() >= FOLDERS / 2
+            });
+            if right() {
+                break;
+            }
+            leave();
+        }
+        eprintln!("compared in {stays} stays");
+    });
+}
+
+// Folders that do not answer when they change, nor when they are tried again.
+#[test]
+fn a_folder_that_answers_late_is_right_in_the_end() {
+    let tmp = Temp::new("bit-silent-");
+    let drive = tmp.0.join("drive");
+    grow(&drive, 60);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        quiet(&tmp.0);
+        // Listed so soon after a change that no time vouches for them.
+        let folders = ["0/7", "0/9"].map(|name| drive.join(name));
+        for folder in &folders {
+            fs::write(folder.join("before.txt"), "1").unwrap();
+        }
+        until("a change", || held(&now(), &drive) == disk(&drive));
+        let missed = Missed::new(&drive.join("0"));
+        for folder in &folders {
+            fs::create_dir(folder.join("new")).unwrap();
+        }
+        // Two looks at each folder each time.
+        until("the second try", || missed.count() >= 8);
+        std::thread::sleep(Duration::from_millis(200));
+        drop(missed);
+        // The next change there finds what came before it as well.
+        fs::write(folders[1].join("after.txt"), "1").unwrap();
+        let took = until("the next change", || {
+            held(&now(), &folders[1]) == disk(&folders[1])
+        });
+        assert!(took < Duration::from_secs(7), "only after {took:.1?}");
+        // And without one it is found when it is tried once more.
+        until("the third try", || held(&now(), &drive) == disk(&drive));
+        until("the count", || now().skipped == 0);
+    });
+}
+
+// A location moved and put back at once has lost its watches, also for the
+// folder a change waits in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_changes_as_its_location_is_back_at_once_is_followed() {
+    let tmp = Temp::new("bit-followed-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    grow(&drive, 200);
+    let file = drive.join("1/60/file.txt");
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        quiet(&tmp.0);
+        for text in ["longer", "longer still"] {
+            fs::write(&file, text).unwrap();
+            shift(&drive, &away);
+            shift(&away, &drive);
+            quiet(&tmp.0);
+            fs::write(&file, text.repeat(2)).unwrap();
+            until("the second change", || held(&now(), &drive) == disk(&drive));
+        }
+    });
+}
+
 // Looks at the folders of a drive fail for a moment while it is compared, and
 // it is there again before anybody asks.
 fn drops_out(tag: &str) {
@@ -549,6 +653,37 @@ mod journal {
                 });
                 // The position in the journal stood all the while.
                 assert!(proven(&now()));
+            }
+        });
+    }
+
+    // The app can be closed at any moment, and the next launch goes on from
+    // the position that was saved.
+    #[test]
+    fn no_position_is_given_out_before_the_drive_was_compared() {
+        let tmp = Temp::new("bit-slow-position-");
+        let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+        grow(&drive, 100);
+        let _kept = Kept::new(&drive);
+        std::thread::sleep(Duration::from_secs(3));
+        indexed(std::slice::from_ref(&drive), |now| {
+            until("the scan", || proven(&now()));
+            for turn in 0..2 {
+                shift(&drive, &away);
+                until("its going", || now().find(&drive).is_none());
+                // By another system, which writes no journal.
+                for i in 0..100 {
+                    let made = format!("{}/{i}/made{turn}.txt", i / 50);
+                    fs::write(away.join(made), "1").unwrap();
+                }
+                shift(&away, &drive);
+                let wanted = disk(&drive);
+                until("its position", || {
+                    let now = now();
+                    let given = now.find(&drive).is_some() && proven(&now);
+                    assert!(!given || held(&now, &drive) == wanted, "given too soon");
+                    given
+                });
             }
         });
     }

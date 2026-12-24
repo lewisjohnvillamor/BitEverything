@@ -1220,7 +1220,10 @@ impl Tree {
                 // Without its time it is read again at the next occasion,
                 // be that a later launch.
                 self.skip(path, 1);
-                let Some(old) = old.filter(|old| old.stamp != 0) else {
+                // Until then no change is taken in by its name alone.
+                let sure =
+                    |old: &Arc<Directory>| old.stamp != 0 || old.fresh.load(Ordering::Relaxed);
+                let Some(old) = old.filter(sure) else {
                     return false;
                 };
                 let mut dir = old.copy();
@@ -1346,19 +1349,16 @@ fn load(
     // Linux needs one watch per folder. Ask just before reading each one,
     // which avoids a second walk and watches on exclusions. Watching comes
     // first so that no change can fall between the two.
-    // One that lost its watch, as with a drive that went, is offered another
-    // whatever it is read for.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let bare = || tree.watcher.as_ref().is_some_and(|w| !w.watching(path));
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let bare = || false;
-    let wanted = if cfg!(any(target_os = "linux", target_os = "android")) {
-        old.is_none() || sweep || bare()
-    } else {
-        // Elsewhere one watch covers a location. A saved one is watched
-        // before any of its folders is compared.
-        old.is_none() && settings.roots.iter().any(|p| p == path.as_ref())
+    let wanted = {
+        // A location that was away and is back has lost its watches.
+        let bare = |w: &Watcher| !w.watching(path);
+        old.is_none() || sweep || tree.watcher.as_ref().is_some_and(bare)
     };
+    // Elsewhere one watch covers a location. A saved one is watched before
+    // any of its folders is compared.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let wanted = old.is_none() && settings.roots.iter().any(|p| p == path.as_ref());
     let wanted = wanted && settings.allows(path);
     // When the share of watches runs out, the folders that changed last
     // keep theirs. A folder not yet read ranks by depth alone, which saves
@@ -1523,6 +1523,12 @@ struct Shard<'a> {
     vouched: bool,
     // The locations that were unmounted and are there again already.
     again: Vec<PathBuf>,
+    // Folders that did not answer twice, when each is tried again, and how
+    // long that was put off.
+    silent: HashMap<Arc<Path>, (Instant, Duration)>,
+    // The locations that are back and were not compared since. A launch is not
+    // to go on from a position in the journal for these.
+    unsure: HashSet<PathBuf>,
     // The locations that have been away, until when comparing each again
     // rests, and which volume was there when that was last begun.
     rests: HashMap<PathBuf, (Instant, Option<u64>)>,
@@ -1541,8 +1547,9 @@ struct Shard<'a> {
     swept: usize,
     // The folder to go on from in each location that went away before all of
     // its folders were compared. `order` is by path if it began at these, as
-    // some systems number the folders anew each time a drive is back.
-    cut: HashMap<PathBuf, PathBuf>,
+    // some systems number the folders anew each time a drive is back. With
+    // each goes how far ahead it was, as several locations take turns.
+    cut: HashMap<PathBuf, (usize, PathBuf)>,
     onward: bool,
     verified: usize,
     // The locations `order` is about.
@@ -1594,6 +1601,7 @@ impl Shard<'_> {
                 next,
             }));
         }
+        cursors.retain(|c| !self.unsure.contains(&c.root));
         Part {
             touched,
             view: self.tree.dirs.view(),
@@ -1640,10 +1648,11 @@ impl Shard<'_> {
         }
         let left = &self.order[self.swept.min(self.order.len())..];
         if !left.is_empty() {
-            let mut ahead = left.iter().filter_map(|&p| self.tree.dirs.path_at(p));
+            let path = |(i, &p): (usize, &Place)| Some((i, self.tree.dirs.path_at(p)?));
+            let mut ahead = left.iter().enumerate().filter_map(path);
             let next = match self.onward {
-                true => ahead.find(|path| path.starts_with(root)),
-                false => Some(root.to_owned()),
+                true => ahead.find(|(_, path)| path.starts_with(root)),
+                false => Some((0, root.to_owned())),
             };
             match next {
                 Some(next) => self.cut.insert(root.to_owned(), next),
@@ -1659,11 +1668,13 @@ impl Shard<'_> {
     }
 
     // Every folder lined up has been compared. They are read again by place on
-    // the disk, which `offset` is about.
-    fn compared(&mut self) {
+    // the disk, which `offset` is about. Returns whether that is worth saving.
+    fn compared(&mut self) -> bool {
+        let mut sure = false;
         for root in &self.about {
             if self.tree.dirs.contains(root) {
                 self.cut.remove(root);
+                sure |= self.unsure.remove(root);
             }
         }
         if std::mem::take(&mut self.onward) {
@@ -1673,6 +1684,7 @@ impl Shard<'_> {
                 self.tree.dirs.unpin();
             }
         }
+        sure && self.journal.is_some()
     }
 
     // Whether the location that holds `path` has gone away, which it is then
@@ -1718,12 +1730,20 @@ impl Shard<'_> {
         self.tree.dirs.stale(&self.about);
         self.onward = self.about.iter().any(|root| self.cut.contains_key(root));
         if self.onward {
-            self.about.sort_by_key(|root| !self.cut.contains_key(root));
+            // What comes before the place to go on from waits until every
+            // other location had its turn, or a drive that never stays long
+            // would go round and round the first of them.
+            let turn = |root: &PathBuf| self.cut.get(root).map_or(usize::MAX, |cut| cut.0);
+            self.about.sort_by_key(turn);
             self.order.clear();
+            let mut rest = vec![];
             for root in &self.about {
-                let from = self.cut.get(root).unwrap_or(root);
-                self.order.extend(self.tree.dirs.path_order(root, from));
+                let from = self.cut.get(root).map_or(root, |cut| &cut.1);
+                let (ahead, before) = self.tree.dirs.path_order(root, from);
+                self.order.extend(ahead);
+                rest.extend(before);
             }
+            self.order.extend(rest);
         } else {
             self.order = self.tree.dirs.disk_order(RECORD, &self.about);
         }
@@ -1930,6 +1950,9 @@ impl Shard<'_> {
                     Loaded::Read(Ok(_), _) => {
                         self.dormant.remove(&path, |_, _| {});
                         self.kept.retain(|c| *c.root != *path);
+                        if !had {
+                            self.unsure.remove(&*path);
+                        }
                     }
                     _ => {}
                 }
@@ -1940,13 +1963,23 @@ impl Shard<'_> {
                 _ => found.push(id, path),
             };
             // It is tried once more in a while. After that it is one that
-            // cannot be read, and what is known of it stays.
-            let retry = matches!(loaded, Loaded::Unsure)
+            // cannot be read, and what is known of it stays. It is still
+            // tried, at growing distances, for as long as it does not answer.
+            let unsure = matches!(loaded, Loaded::Unsure);
+            let retry = unsure
                 && !(self.tree.skipped.contains_key(&path)
                     && old.as_ref().is_some_and(|old| old.stamp == 0));
             changed |= (self.tree).apply(path.clone(), had, watch, loaded, &mut push, settings);
             if why == Why::Change {
                 self.changes.done(&path, took + began.elapsed());
+            }
+            if unsure && !retry {
+                let last = self.silent.get(&path).map_or(RECHECK, |s| s.1);
+                let wait = rest(last, 2, RECHECK);
+                self.silent.insert(path, (Instant::now() + wait, wait));
+                continue;
+            } else if !self.silent.is_empty() && !unsure {
+                self.silent.remove(&path);
             }
             if retry {
                 self.changes.whole(&path, self.journal.map_or(0, |j| j.1));
@@ -2054,6 +2087,22 @@ impl Shard<'_> {
         !batch.is_empty() && self.read(batch, Why::Check)
     }
 
+    // Folders that did not answer count as changed once it is time to try them
+    // again. One that has left the index is forgotten.
+    fn ask_again(&mut self) {
+        let now = Instant::now();
+        let from = self.journal.map_or(0, |j| j.1);
+        let (dirs, changes) = (&self.tree.dirs, &mut self.changes);
+        self.silent.retain(|path, (at, wait)| {
+            if *at <= now {
+                changes.whole(path, from);
+                // Until it is known how that went.
+                *at = now + *wait;
+            }
+            dirs.contains(path)
+        });
+    }
+
     // Locations come and go without a word: a drive is unplugged or comes
     // back, a folder above one is renamed. Compare each with what is held.
     // Returns whether anything the index holds has changed.
@@ -2063,13 +2112,23 @@ impl Shard<'_> {
         for root in self.roots {
             let now = system::stamp(root).map(|s| s.id);
             if now == self.tree.dirs.id(root) {
-                // An empty folder a drive left behind is not that drive.
-                if now.is_some() && again.contains(root) && !self.dormant.contains(root) {
+                if now.is_some() && again.contains(root) {
                     self.tree.dated.lock().unwrap().clear();
-                    self.retire(root);
-                    back.push(root.clone());
+                    if self.dormant.contains(root) {
+                        // An empty folder a drive left behind is not that
+                        // drive. It is read, and watched, once more.
+                        self.found.push(0, root.clone());
+                    } else {
+                        self.retire(root);
+                        back.push(root.clone());
+                    }
                 }
                 continue;
+            }
+            // Another drive was mounted in the place of this one at once. None
+            // of its folders is the one of that name there was before.
+            if now.is_some() && again.contains(root) && !is_empty(root) {
+                changed |= self.tree.remove(root);
             }
             // What comes in the place of another drive may date its folders
             // differently.
@@ -2134,6 +2193,7 @@ impl Shard<'_> {
                 }
             }
             self.owe(root);
+            self.unsure.insert(root.clone());
         }
         trace(|| {
             let rest = until - now;
@@ -2396,6 +2456,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         lost: false,
         vouched: false,
         again: vec![],
+        silent: HashMap::new(),
+        unsure: HashSet::new(),
         rests: HashMap::new(),
         bare,
         recheck: false,
@@ -2885,6 +2947,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         let working = working || catching || !s.settled;
         if !working && s.swept >= s.order.len() && looked.elapsed() >= LOOK {
             looked = Instant::now();
+            s.ask_again();
             changed |= s.look(&mut volume, &mut catching);
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -2927,7 +2990,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             s.spent(took);
             let ended = s.swept == s.order.len();
             if ended {
-                s.compared();
+                changed |= s.compared();
             }
             if s.checking {
                 // At half speed.
