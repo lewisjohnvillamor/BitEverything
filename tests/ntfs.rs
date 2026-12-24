@@ -1200,7 +1200,11 @@ mod back {
             .unwrap();
             let done = Command::new("diskpart").arg("/s").arg(&script).output();
             let _ = fs::remove_file(&script);
-            done.is_ok_and(|o| o.status.success())
+            let done = done.unwrap();
+            if !done.status.success() {
+                println!("{commands}: {}", String::from_utf8_lossy(&done.stdout));
+            }
+            done.status.success()
         }
     }
     impl Drop for Disk {
@@ -1244,6 +1248,10 @@ mod back {
             .output();
         assert!(journal.unwrap().status.success());
         grow(&root);
+        // It can be taken away while nothing here has it open.
+        assert!(disk.part("detach vdisk"));
+        assert!(disk.part("attach vdisk"));
+        until("the drive", || root.exists());
         indexed(&root, |now| {
             until("the scan", || exact(&now().0, &root));
             for turn in 0..4 {
