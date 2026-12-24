@@ -73,6 +73,28 @@ fn keys_after(dialog: &Dialog, picked: bool, usage: bool) -> Keys {
     }
 }
 
+/// Scroll what is only there to be read with the keys that do so elsewhere.
+fn scroll_keys(ui: &Ui) {
+    // A little of what was read stays in view.
+    let page = ui.clip_rect().height() * 0.9;
+    let all = 1e6;
+    let keys = [
+        (Key::ArrowDown, 40.),
+        (Key::ArrowUp, -40.),
+        (Key::PageDown, page),
+        (Key::PageUp, -page),
+        (Key::End, all),
+        (Key::Home, -all),
+    ];
+    let down: f32 = ui.input_mut(|i| {
+        let far = |(key, by)| i.count_and_consume_key(Modifiers::NONE, key) as f32 * by;
+        keys.map(far).iter().sum()
+    });
+    if down != 0. {
+        ui.scroll_with_delta_animation(vec2(0., -down), style::ScrollAnimation::none());
+    }
+}
+
 impl App {
     pub(super) fn settings(&mut self, ctx: &Context) {
         self.draft = self.config.clone();
@@ -258,9 +280,12 @@ impl App {
                     Dialog::Preview(path, text) => {
                         ui.label(path.display().to_string());
                         ui.separator();
+                        let height = (ctx.screen_rect().height() - 185.).max(80.);
                         ScrollArea::vertical()
-                            .max_height((ctx.screen_rect().height() - 185.).max(80.))
+                            .max_height(height)
+                            .min_scrolled_height(height)
                             .show(ui, |ui| {
+                                scroll_keys(ui);
                                 ui.add(Label::new(RichText::new(text).monospace()).wrap());
                             });
                     }
@@ -273,7 +298,10 @@ impl App {
                         ScrollArea::vertical()
                             .max_height(height)
                             .min_scrolled_height(height)
-                            .show(ui, Self::help);
+                            .show(ui, |ui| {
+                                scroll_keys(ui);
+                                Self::help(ui);
+                            });
                     }
                     Dialog::Settings => {
                         close |= self.settings_panel(ctx, ui);

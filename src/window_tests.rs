@@ -316,6 +316,11 @@ fn ctrl_q_quits() {
     assert!(commands.contains(&ViewportCommand::Close), "{commands:?}");
 }
 
+// How high the text is, on screen or scrolled out of it.
+fn shown_at(desk: &mut Desk, text: &str) -> f32 {
+    desk.told(text).unwrap().bounds().unwrap().y0 as f32
+}
+
 // Every text of the dialog as it is drawn.
 fn texts(desk: &mut Desk) -> String {
     fn of(shape: &Shape, out: &mut String) {
@@ -755,4 +760,44 @@ fn a_screen_reader_is_told_of_messages_and_choices() {
     desk.app.options.theme = "Dark".into();
     let menu = desk.told("Appearance").unwrap();
     assert_eq!(menu.value(), Some("Dark"));
+}
+
+#[test]
+fn what_is_there_to_be_read_scrolls_with_the_keys() {
+    let mut desk = Desk::new("read", &["a.sh"]);
+    let text: String = (0..300).map(|n| format!("Line {n}\n")).collect();
+    let preview = Dialog::Preview(desk.folder.join("a.sh"), text.clone());
+    for (dialog, first) in [
+        (
+            Dialog::Help,
+            "regex: and content: ignore case but keep accents.",
+        ),
+        (preview, &text),
+    ] {
+        desk.app.dialog = Some(dialog);
+        for _ in 0..3 {
+            desk.frame(vec![]);
+        }
+        let top = shown_at(&mut desk, first);
+        for (key, back) in [
+            (Key::ArrowDown, Key::ArrowUp),
+            (Key::PageDown, Key::PageUp),
+            (Key::End, Key::Home),
+        ] {
+            desk.press(key);
+            let moved = top - shown_at(&mut desk, first);
+            match key {
+                Key::ArrowDown => assert_eq!(moved, 40.),
+                Key::PageDown => assert!((400. ..600.).contains(&moved), "{moved}"),
+                _ => assert!(moved > 500., "{moved}"),
+            }
+            desk.press(back);
+            assert_eq!(shown_at(&mut desk, first), top);
+        }
+    }
+    // The shortcuts are at the end of the tips.
+    desk.app.dialog = Some(Dialog::Help);
+    desk.press(Key::End);
+    let last = shown_at(&mut desk, "Clear the selection, search and filters");
+    assert!((0. ..desk.size.y).contains(&last), "{last}");
 }
