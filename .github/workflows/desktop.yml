@@ -333,7 +333,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" quay.io/fedora/fedora:latest sh -ec '
-            dnf install -y -q /dist/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth
+            # Its mirrors do not always answer the first time.
+            for wait in 15 45 0; do
+              dnf install -y -q /dist/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth && break
+              sleep "$wait"
+            done
             rpm -q --requires biteverything
             mkdir -p /root/docs && touch /root/docs/hello-report.txt
             bite -n 5 hello report | grep -q hello-report.txt
