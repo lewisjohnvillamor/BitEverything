@@ -177,7 +177,7 @@ bite '<invoice|receipt> !draft' # quote | < > ( ) * ? and ! for the shell
 
 A value can also follow `=`, as in `--limit=5`. An unknown option that starts with `--` is refused; put `--` before words that begin so. The dates of `-l` are local ones. While the app runs, it hands over at most 10,000 results, and `bite` says on stderr when there are more. With the app closed there is no such limit.
 
-When nothing matched, `bite` lists close matches as the app does, in the same format, and says so on stderr. In JSON they come with `"close": true`, and `-n 0` counts only what matches. It still exits with 1.
+When nothing matched and you run it in a terminal, `bite` lists close matches as the app does and says so on stderr. In JSON they come with `"close": true`. When the output goes to a script or a file, it holds nothing, in JSON too, and stderr says that there are close matches. `-n 0` counts only what matches. It exits with 1 in each case.
 
 It exits with 0 when something matched, 1 when nothing did and 2 when the search could not be understood, took too long or could not be run, with the reason on stderr. The running app gives a search 15 seconds. Run `bite --help` for every option.
 

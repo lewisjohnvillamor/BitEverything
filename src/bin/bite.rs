@@ -52,8 +52,9 @@ A value can also follow =, as in --limit=5.
 While the app runs it lists at most 10000 results, and bite says on stderr
 when there are more.
 
-When nothing matched it lists close matches, such as those with a word in the
-folder instead, and says so on stderr. In JSON they have \"close\": true.
+When nothing matched, a terminal shows close matches, such as those with a word
+in the folder instead, and bite says so on stderr. In JSON they have
+\"close\": true. A script or a file gets nothing on stdout then.
 
 Exit status is 0 when something matched, 1 when nothing did, close matches or
 not, and 2 when the search could not be understood, took too long or could not
@@ -371,6 +372,11 @@ fn main() -> ExitCode {
         );
     }
     let terminal = io::IsTerminal::is_terminal(&io::stdout());
+    if reply.close && !terminal {
+        // Whatever reads this would take them for matches.
+        eprintln!("bite: nothing matched. There are close matches, which only a terminal shows.");
+        return ExitCode::from(1);
+    }
     if reply.close {
         eprintln!("bite: nothing matched. These are close matches.");
     }

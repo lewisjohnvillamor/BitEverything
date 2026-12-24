@@ -54,11 +54,26 @@ fn close_matches_are_listed_and_said_to_be() {
     };
     let readme = atlas.join("README.md");
     let line = format!("{}\n", readme.display());
-    for args in [&["atlas", "readme"][..], &["atlas readme", "ext:md"]] {
+    // A script gets nothing to take for a match, in any form.
+    for args in [
+        &["atlas", "readme"][..],
+        &["atlas readme", "ext:md"],
+        &["-l", "atlas readme"],
+        &["--json", "atlas readme"],
+    ] {
         let (out, err, code) = run(args);
-        assert_eq!((&*out, code), (&*line, Some(1)));
+        assert_eq!((&*out, code), ("", Some(1)));
         assert!(err.contains("close matches"), "{err}");
     }
+    // A person sees them.
+    let (shown, code) = on_terminal(&home, &["atlas", "readme"]);
+    assert!(shown.contains("These are close matches"), "{shown}");
+    assert!(shown.contains(line.trim()) && code == Some(1), "{shown}");
+    let (shown, code) = on_terminal(&home, &["--json", "atlas readme"]);
+    assert!(
+        shown.contains("\"close\":true") && code == Some(1),
+        "{shown}"
+    );
     // Nothing of that where something matches, as this path does.
     for text in ["readme", "Atlas Plans/readme", readme.to_str().unwrap()] {
         let (out, err, code) = run(&[text]);
@@ -69,12 +84,51 @@ fn close_matches_are_listed_and_said_to_be() {
     let (out, err, code) = run(&["-n", "0", "atlas readme"]);
     assert_eq!((&*out, code), ("0\n", Some(1)));
     assert!(!err.contains("close"), "{err}");
-    let json = |text| serde_json::from_str::<serde_json::Value>(&run(&["--json", text]).0).unwrap();
-    assert_eq!(json("atlas readme")["close"], true);
-    assert!(json("readme").get("close").is_none());
-    let (out, _, code) = run(&["atlas budget"]);
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json", "readme"]).0).unwrap();
+    assert!(json["total"] == 1 && json.get("close").is_none());
+    let (out, err, code) = run(&["atlas budget"]);
     assert_eq!((&*out, code), ("", Some(1)));
+    assert!(!err.contains("close"), "{err}");
     fs::remove_dir_all(&home).unwrap();
+}
+
+/// What a terminal shows of both outputs, and the exit code.
+fn on_terminal(home: &Path, args: &[&str]) -> (String, Option<i32>) {
+    use std::{
+        ffi::{CStr, c_char, c_int},
+        fs::File,
+        io::Read,
+        os::fd::{AsRawFd, FromRawFd},
+    };
+    unsafe extern "C" {
+        fn posix_openpt(flags: c_int) -> c_int;
+        fn grantpt(fd: c_int) -> c_int;
+        fn unlockpt(fd: c_int) -> c_int;
+        fn ptsname(fd: c_int) -> *const c_char;
+    }
+    // Read and write, and no terminal of this process's own.
+    let fd = unsafe { posix_openpt(0o2 | 0o400) };
+    assert!(fd >= 0);
+    let mut screen = unsafe { File::from_raw_fd(fd) };
+    let name = unsafe {
+        assert!(grantpt(screen.as_raw_fd()) == 0 && unlockpt(screen.as_raw_fd()) == 0);
+        CStr::from_ptr(ptsname(screen.as_raw_fd()))
+            .to_str()
+            .unwrap()
+    };
+    let end = File::options().read(true).write(true).open(name).unwrap();
+    let mut command = command(home);
+    command.args(args).stdout(end.try_clone().unwrap());
+    let mut child = command.stderr(end).spawn().unwrap();
+    // This holds the other end open.
+    drop(command);
+    // It ends with an error once nobody has the other end.
+    let mut shown = vec![];
+    let _ = screen.read_to_end(&mut shown);
+    (
+        String::from_utf8(shown).unwrap(),
+        child.wait().unwrap().code(),
+    )
 }
 
 #[test]

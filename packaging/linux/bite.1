@@ -43,6 +43,9 @@ treat the words that follow as words, even when they start with \-
 .PP
 A value can also follow =, as in \-\-limit=5. While the app runs it lists at
 most 10000 results, and a note on standard error says when there are more.
+.PP
+When nothing matched, a terminal shows close matches. A script or a file gets
+nothing, and a note on standard error says that there are some.
 .SH EXIT STATUS
 0 when something matched, 1 when nothing did, close matches or not, 2 when
 the search could not be understood, took too long or could not be run.
