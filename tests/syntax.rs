@@ -636,9 +636,37 @@ fn a_path_finds_what_it_leads_to() {
     assert_eq!(find("brief -\"design team/\""), ["docs brief.txt"]);
     assert_eq!(find("docs/brief/"), [""; 0]);
     assert_eq!(find("https://example.com/docs/brief"), [""; 0]);
+    // Beside a path too, a word left out is.
+    assert_eq!(find("Design Team/docs/brief -bak"), brief[..1]);
     // Of names alone, as ever.
     assert_eq!(find("docs brief"), ["docs brief.txt"]);
     assert_eq!(find("regex:docs.brief"), ["docs brief.txt"]);
+}
+
+#[test]
+fn a_word_left_out_beside_a_path_is_left_out() {
+    let (home, data) = home(&[
+        "docs/report -old.txt",
+        "docs/report new.txt",
+        "docs/report old.txt",
+        "docs/report - old.txt",
+    ]);
+    let find = |text: &str| paths(&q(text).search(data.clone(), || false).unwrap(), &home);
+    for text in [
+        "report -old",
+        "docs/report -old",
+        "docs/report !old",
+        "me/docs/report -old.txt",
+        // Not closed yet.
+        "docs/report -<old",
+        "docs/report !<old|zz",
+    ] {
+        assert_eq!(find(text), ["docs/report new.txt"], "{text}");
+    }
+    // A dash between spaces is a word, so a path that has one is found.
+    let dash = "docs/report - old.txt";
+    assert!(find(dash).contains(&dash.to_owned()));
+    assert_eq!(find("\"docs/report -old.txt\""), ["docs/report -old.txt"]);
 }
 
 #[test]

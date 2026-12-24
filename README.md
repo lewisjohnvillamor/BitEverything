@@ -102,7 +102,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 | `date:2026-01` | In that month. A year and a day work too, and `date:2025-06..2026-01` or `date:>=2026-01-15` |
 | `folder:invoices` or `file:invoices` | Only folders, or only files |
 | `path:"Design Team" logo` | A name containing "logo" under a matching parent path |
-| `docs/brief.txt` or `"C:\Design Team\docs"` | A path, all or part of it: the file or folder, and what is in it. On Windows `/` and `\` are the same |
+| `docs/brief.txt` or `"C:\Design Team\docs"` | A path, all or part of it: the file or folder, and what is in it. On Windows `/` and `\` are the same. Put a path with ` -` in it, as in `"docs/report -old.txt"`, in quotes: without them `-old` is left out |
 | `regex:^img_\d{4}\.jpe?g$` | Names matching a pattern, in any case, with accents as written |
 | `content:"quarterly budget" ext:pdf,docx` | PDF and Word files that contain the phrase (reads each candidate, so slower) |
 | `content:invoice ext:png` | Pictures with the word in them, once **Read words in pictures** is on in Settings |

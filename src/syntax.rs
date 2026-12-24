@@ -598,13 +598,13 @@ impl Parser {
                 }
                 began = self.at;
                 either.extend(self.one(end)?);
-                ended = self.at;
+                // The end of a group that nothing closes is past the text.
+                ended = self.at.min(self.text.len());
                 self.space();
                 if self.text.get(self.at) != Some(&'|') {
                     break;
                 }
             }
-            // The end of a group may be past that of the text.
             let text = self.text.get(began..ended).unwrap_or_default();
             let is_plain = matches!(&either[..], [e] if plain(e))
                 && !self.opens(began)
@@ -766,11 +766,12 @@ fn is(field: Field) -> Result<Option<Expr>, String> {
 }
 
 // Whether a word came to be only text or a path, which has alternatives, or
-// a pattern after one.
+// a pattern after one. One left out is not: it is left out whatever is
+// beside it.
 fn plain(e: &Expr) -> bool {
     match e {
         Expr::Is(t) => matches!(t.field, Field::Name(_) | Field::Word(..)),
-        Expr::Not(e) => plain(e),
+        Expr::Not(_) => false,
         Expr::Either(_) => true,
         Expr::All(all) => {
             matches!(&all[..], [Expr::Is(t), ..] if matches!(t.field, Field::Path(..)))
@@ -1196,6 +1197,11 @@ mod tests {
                 "<[a] <path[b/c] | path[b/$] called[^c]> | path[a b/c] | path[a b/$] called[^c]> ext[txt]",
             ),
             ("\"a\" b/", "[a] <path[b/] | folder called[b$]>"),
+            // What is left out stays so, closed or not yet.
+            ("a/ -b", "<path[a/] | folder called[a$]> ![b]"),
+            ("a/ -<b", "<path[a/] | folder called[a$]> ![b]"),
+            ("-<b", "![b]"),
+            ("a -<b|c", "[a] ![b] ![c]"),
             // These are as they were.
             ("a b", "[a] [b]"),
             ("regex:a/b", "regex"),
