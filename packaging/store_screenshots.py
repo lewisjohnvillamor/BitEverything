@@ -448,9 +448,19 @@ def main():
         click(*client(hwnd, 28, -27))
         away()
 
+    def usage(hwnd):
+        click(*client(hwnd, 400, 39))
+        chord(0x11, 0x41)  # Ctrl+A
+        key(0x2E)  # Delete
+        key(0x2E, True)
+        chord(0x11, 0x55)  # Ctrl+U
+        away()
+        time.sleep(2)
+
     session(exe, out, roots, "Light", [
         ("1-search-light.png", lambda h: search(h, "invoice")),
         ("3-inside-files-light.png", lambda h: search(h, "content:revenue ext:txt")),
+        ("6-disk-usage-light.png", usage),
         ("5-settings-light.png", settings),
     ])
     session(exe, out, roots, "Dark", [

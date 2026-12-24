@@ -7,7 +7,7 @@ To test:
 4. Settings (bottom left) adds folders or whole drives, switches light or dark theme, turns on low-memory mode and changes the global shortcut.
 5. Ctrl + Shift + Space opens a quick search window from any app. The shortcut can be changed or cleared in Settings.
 6. Closing the window keeps the app in the notification area; right-click its icon and choose Quit BitEverything to exit.
-7. Launch at sign-in is off by default. It is turned on only by the user in Windows Settings > Apps > Startup (StartupTask, disabled by default).
+7. Launch at sign-in is off by default. It is turned on only by the user in Windows Settings > Apps > Startup (StartupTask, disabled by default). SignIn.exe in the package is what that task runs: it starts BitEverything in the notification area and ends.
 8. The package also contains bite, a command-line search. In a terminal run: bite --help, or bite invoice.
 
 The restricted capability runFullTrust is explained in the Restricted capabilities section. Privacy policy: https://biteverything.pages.dev/privacy/

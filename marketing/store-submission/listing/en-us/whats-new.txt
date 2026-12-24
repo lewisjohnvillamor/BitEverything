@@ -1,11 +1,12 @@
-New in 1.1.0
+New in 1.1.1
 
-• Inside files: turn it on at the foot of the window to find words inside text, code, Word, Excel, PowerPoint, PDF and more. Matches by name come first.
-• Pictures: find screenshots, scans and photos by the words in them. Off until you pick the folders. The reading happens on your PC, and Forget deletes the saved words.
-• See what fills your disk, with the full size of every folder.
-• Rename, move to the Recycle Bin, or export many results at once.
-• Whole words and your own files now rank first, and search ignores accents.
-• Leave names out of the index by pattern, such as node_modules or *.tmp.
-• OneDrive files that are only online are no longer downloaded by a search inside files.
-• Indexing no longer goes on without end where programs keep writing, as in AppData, or where Windows shows one folder in two places.
-• A new logo.
+• The quick search shortcut brings the window back after you close it, and the app tells you when another program already uses that shortcut.
+• Started at sign-in, the app stays in the notification area until you call it.
+• Drives that come and go are ready again sooner, without every folder being compared each time. Several busy drives together use less of your processor.
+• Search finds names with letters such as ł, ø, ß and æ when you type l, o, ss or ae.
+• Paste a full path to find that file or folder.
+• Opening, renaming and previewing files no longer hold up the window.
+• Holding Enter opens a file once.
+• The window fits smaller screens, and a maximized window stays maximized after quick search.
+• If the settings file is damaged, a copy of it is kept.
+• Screen readers are told of messages, and search help scrolls with the keyboard.

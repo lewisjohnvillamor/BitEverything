@@ -1,3 +1,26 @@
+biteverything (1.1.1) unstable; urgency=medium
+
+  * The quick search shortcut brings the window back after it was closed,
+    and the app says so when another program has the shortcut.
+  * Drives that come and go are taken up again without a full comparison
+    each time, and drives that change all the time share one part of the
+    processor instead of each taking its own.
+  * Names with letters such as ł, ø, ß and æ are found by l, o, ss and ae,
+    and curly quotes and long dashes by plain ones.
+  * Paste a whole path to find that file or folder.
+  * Close matches keep to the filters that were typed.
+  * Search inside files reads older text files with accented letters.
+  * Opening, renaming and previews no longer hold up the window, and a file
+    that is only online is not downloaded for a preview.
+  * Holding Enter opens a file once. Ctrl+Q quits on every system.
+  * A settings file that is damaged is kept beside a new one.
+  * The first window fits small screens, and a maximized window is maximized
+    again after quick search.
+  * Screen readers are told of messages, and help scrolls with the keys.
+  * bite takes sizes and dates as the app does.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Thu, 24 Dec 2026 12:00:00 +0000
+
 biteverything (1.1.0) unstable; urgency=medium
 
   * Turn on Inside files at the foot of the window to find words inside

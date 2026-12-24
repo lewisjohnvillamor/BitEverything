@@ -69,6 +69,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="1.1.1" date="2026-12-24">
+      <description>
+        <p>Drives that come and go are taken up again without comparing every folder each time. The quick search shortcut brings back a closed window. Letters such as ł, ø, ß and æ are found by plain ones, and a pasted path finds its file.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-22">
       <description>
         <p>Find words inside documents and, if you turn it on, inside pictures. Linux is now supported on x64 and ARM64, with AppImage, RPM and Flatpak builds. Search ignores accents, so resume finds résumé.</p>
