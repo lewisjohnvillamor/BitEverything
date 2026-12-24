@@ -155,6 +155,8 @@ mod system {
         // The mount table, which marks itself when something is mounted or
         // unmounted, and the mount points it listed last.
         mounts: Option<(File, HashSet<PathBuf>)>,
+        // Every mount point it has listed so far.
+        points: HashSet<PathBuf>,
     }
 
     struct Watches {
@@ -269,13 +271,15 @@ mod system {
                 closed: false,
             }));
             OWNERS.lock().unwrap().insert(id, Arc::downgrade(&paths));
+            let mounts = File::open("/proc/self/mountinfo").ok().map(|mut table| {
+                let points = mounted(&mut table);
+                (table, points)
+            });
             Some(Self {
                 kernel: unsafe { File::from_raw_fd(fd) },
                 paths,
-                mounts: File::open("/proc/self/mountinfo").ok().map(|mut table| {
-                    let points = mounted(&mut table);
-                    (table, points)
-                }),
+                points: mounts.iter().flat_map(|m| m.1.clone()).collect(),
+                mounts,
             })
         }
 
@@ -362,7 +366,9 @@ mod system {
             // A mount sends no other report.
             if ready[1].returned != 0 {
                 compare(&mut self.mounts, &mut each);
+                (self.points).extend(self.mounts.iter().flat_map(|m| m.1.clone()));
             }
+            let mut told = HashSet::new();
             let mut all = self.paths.lock().unwrap();
             let mut buffer = [0_u8; 1 << 16];
             let mut seen = 0;
@@ -387,7 +393,22 @@ mod system {
                     // it by now.
                     if mask & UNMOUNT != 0 && !compared {
                         compare(&mut self.mounts, &mut each);
+                        (self.points).extend(self.mounts.iter().flat_map(|m| m.1.clone()));
                         compared = true;
+                    }
+                    // Every folder that was watched there says so, and the
+                    // table shows nothing where the same is mounted again by
+                    // now. One word about the whole of it is enough.
+                    if mask & UNMOUNT != 0
+                        && let Some((folder, _)) = all.paths.get(&watch)
+                        && let Some(point) = (folder.ancestors())
+                            .find(|at| at.parent().is_some() && self.points.contains(*at))
+                    {
+                        if told.insert(point.to_owned()) {
+                            each(Change::Mount(point.to_owned()));
+                        }
+                        all.forget(watch);
+                        continue;
                     }
                     if mask & OVERFLOW != 0 {
                         each(Change::Lost);

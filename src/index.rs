@@ -1511,6 +1511,8 @@ struct Shard<'a> {
     // same of the pass under way.
     lost: bool,
     vouched: bool,
+    // The locations that were unmounted and are there again already.
+    again: Vec<PathBuf>,
     // The locations that have been away, until when comparing each again
     // rests, and which volume was there when that was last begun.
     rests: HashMap<PathBuf, (Instant, Option<u64>)>,
@@ -2047,9 +2049,16 @@ impl Shard<'_> {
     // Returns whether anything the index holds has changed.
     fn look(&mut self, volume: &mut Option<Volume>, catching: &mut bool) -> bool {
         let (mut changed, mut back) = (false, vec![]);
+        let again = std::mem::take(&mut self.again);
         for root in self.roots {
             let now = system::stamp(root).map(|s| s.id);
             if now == self.tree.dirs.id(root) {
+                // An empty folder a drive left behind is not that drive.
+                if now.is_some() && again.contains(root) && !self.dormant.contains(root) {
+                    self.tree.dated.lock().unwrap().clear();
+                    self.retire(root);
+                    back.push(root.clone());
+                }
                 continue;
             }
             // What comes in the place of another drive may date its folders
@@ -2188,6 +2197,18 @@ impl Shard<'_> {
     // away, and one that is as it was set aside is back.
     // Returns whether anything the index holds has changed.
     fn mounted(&mut self, path: PathBuf, volume: &mut Option<Volume>, catching: &mut bool) -> bool {
+        // One that is as it is held was away as well, and its watches went.
+        // One further down says nothing of itself.
+        for root in self.roots.iter().filter(|root| root.starts_with(&path)) {
+            let held = self.tree.dirs.id(root);
+            let same = held.is_some() && held == system::stamp(root).map(|s| s.id);
+            if (same || *root != path) && !self.again.contains(root) {
+                self.again.push(root.clone());
+            }
+            if same && *root == path {
+                return false;
+            }
+        }
         if self.roots.contains(&path)
             && let Some(now) = system::stamp(&path).map(|s| s.id)
             && self.tree.dirs.id(&path).is_some_and(|held| held != now)
@@ -2352,6 +2373,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         resting: Instant::now(),
         lost: false,
         vouched: false,
+        again: vec![],
         rests: HashMap::new(),
         bare,
         recheck: false,
@@ -2740,6 +2762,9 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 }
                 watch::Change::Lost => s.lose(),
             }
+        }
+        if s.settled && !s.again.is_empty() {
+            changed |= s.look(&mut volume, &mut catching);
         }
         if let (Some(v), Some((id, from))) = (&mut volume, s.journal)
             && (catching && tries == 0 || short.is_zero() && polled.elapsed() >= TICK)
