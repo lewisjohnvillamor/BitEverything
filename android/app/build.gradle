@@ -21,8 +21,8 @@ android {
         applicationId = name
         minSdk = oldest
         targetSdk = 36
-        versionCode = 6
-        versionName = '0.5.1'
+        versionCode = 7
+        versionName = '0.5.2'
         // The text library comes for x86 as well, where there is no engine and
         // the app would not start.
         if (bundle) ndk.abiFilters.addAll(abis.keySet())

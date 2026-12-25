@@ -56,8 +56,20 @@ fn more_than_the_body_is_read() {
         has(name, &["Unit", "Fourteen"]);
     }
     // Numbers of a sheet are in the file as numbers.
-    has("letter.xlsx", &["184.5"]);
-    has("letter.ods", &["184.5"]);
+    for name in ["letter.xlsx", "letter.xls", "letter.ods"] {
+        has(name, &["184.5"]);
+    }
+}
+
+// The older files name their typefaces and styles in the same bytes as text.
+#[test]
+fn what_nobody_wrote_is_left_out() {
+    for name in ["letter.doc", "letter.xls", "letter.docx", "letter.rtf"] {
+        let text = text(&file(name));
+        for w in ["Calibri", "Times New Roman", "Normal", "Microsoft"] {
+            assert!(!text.contains(w), "{name} has {w:?}: {text:?}");
+        }
+    }
 }
 
 #[test]
@@ -157,5 +169,39 @@ fn a_store_from_an_earlier_version_starts_afresh() {
     assert_eq!(texts.next(None, None), Next::Wait);
     let list = fs::read_to_string(folder.join("pictures.jsonl")).unwrap();
     assert_eq!(list, "1\n");
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn documents_read_the_old_way_are_read_again() {
+    let folder = std::env::temp_dir().join(format!("bite-papers-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    for name in ["documents.jsonl", "documents.3.txt", "pictures.jsonl"] {
+        fs::write(folder.join(name), "3\n").unwrap();
+    }
+    Texts::load(&folder, Of::Documents);
+    let left = |name: &str| folder.join(name).exists();
+    assert!(!left("documents.jsonl") && !left("documents.3.txt") && left("pictures.jsonl"));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+// As when an update of the app has search take ł for l.
+#[test]
+fn texts_are_folded_again_when_search_folds_another_way() {
+    let folder = std::env::temp_dir().join(format!("bite-letters-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let old = "RESUME\u{301} at noon";
+    fs::write(folder.join("pictures.4.txt"), old).unwrap();
+    let list = format!("4\n[\"/a.png\",1,2,0,{},[]]\n", old.len());
+    fs::write(folder.join("pictures.jsonl"), list).unwrap();
+    let kept = |n: u64| fs::read_to_string(folder.join(format!("pictures.{n}.txt")));
+    Texts::load(&folder, Of::Pictures);
+    assert_eq!(kept(5).unwrap(), "resume at noon");
+    // Only once.
+    let mut texts = Texts::load(&folder, Of::Pictures);
+    assert_eq!(texts.progress(None, None), (0, 0));
+    assert!(kept(5).is_ok() && kept(6).is_err());
+    let list = fs::read_to_string(folder.join("pictures.jsonl")).unwrap();
+    assert_eq!(list, "5\n[\"/a.png\",1,2,0,14,[]]\n");
     fs::remove_dir_all(folder).unwrap();
 }
