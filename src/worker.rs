@@ -145,16 +145,6 @@ const KEPT: usize = 100_000;
 /// a longer page cannot be asked for.
 const NAMES: usize = 10_000;
 
-/// What a query that finds nothing may have meant.
-enum Near {
-    // Close matches, looked for again when the index changes.
-    Loose,
-    // The query without its typing mistakes, or none. Looking for one takes
-    // longest of all, so it is kept while the query stands, however the disk
-    // changes. What it finds is looked for again all the same.
-    Word(Option<String>),
-}
-
 /// Paint the window once for something that came between frames. A plain
 /// request paints twice, the second time only to settle animations, which
 /// new results do not start.
@@ -382,7 +372,10 @@ impl Searches {
         // for a change on disk to be taken in without searching afresh.
         let mut last: Option<(Query, Results)> = None;
         // What came of looking for what was meant when it found nothing.
-        let mut tried: Option<Near> = None;
+        // The last query without its typing mistakes, or none. Looking for one
+        // takes longest of all, so it is kept while the query stands, however
+        // the disk changes. What it finds is looked for again all the same.
+        let mut right: Option<Option<String>> = None;
         // Whether close matches were the last thing handed over.
         let mut loose = false;
         // Files that came or changed are looked into on a thread of its own,
@@ -517,11 +510,8 @@ impl Searches {
             index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
             let nothing =
                 results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
-            if !nothing
-                || matches!(tried, Some(Near::Loose))
-                || last.as_ref().is_none_or(|(q, _)| *q != query)
-            {
-                tried = None;
+            if !nothing || last.as_ref().is_none_or(|(q, _)| *q != query) {
+                right = None;
             }
             last = Some((query.clone(), results.basis()));
             let page = nothing.then(|| {
@@ -542,16 +532,7 @@ impl Searches {
             let Some(page) = page else {
                 continue;
             };
-            let data = || page.snapshot.clone();
-            let mut found = query.loosely(data(), cancel);
-            if found.is_none() {
-                found = match &tried {
-                    Some(Near::Word(word)) => word
-                        .as_ref()
-                        .and_then(|word| query.search_as(word, data(), cancel)),
-                    _ => query.corrected(data(), cancel),
-                };
-            }
+            let mut found = query.meant_again(&mut right, page.snapshot.clone(), cancel);
             if let Some(found) = &mut found {
                 found.unread = unread;
             }
@@ -560,12 +541,6 @@ impl Searches {
                 continue;
             }
             pace.last = Some((began, began.elapsed()));
-            tried = Some(match (&found, tried) {
-                (Some(found), _) if found.corrected.is_none() => Near::Loose,
-                (_, Some(Near::Word(word))) => Near::Word(word),
-                (Some(found), _) => Near::Word(found.corrected.as_ref().map(|c| c.shown.clone())),
-                (None, _) => Near::Word(None),
-            });
             if loose || found.is_some() {
                 loose = found.is_some();
                 if output.put(id, found.unwrap_or(page), cancel) {
@@ -1123,6 +1098,24 @@ mod tests {
         // A file that has it as typed.
         desk.index(&["invocie.txt", "invoice.txt"]);
         desk.until(|r| r.total == 1 && !r.loose && r.corrected.is_none());
+    }
+
+    #[test]
+    fn a_word_put_right_stays_when_it_begins_words_by_chance() {
+        let desk = Desk::new("chance", |_| Query {
+            text: "strign".into(),
+            ..Query::default()
+        });
+        let chance = "stripIgnoredCharacters.js";
+        desk.index(&[chance, "string.h"]);
+        desk.until(|r| r.total == 1 && r.corrected.is_some());
+        desk.index(&[chance, "string.h", "strings.h"]);
+        desk.until(|r| r.total == 2 && r.corrected.is_some());
+        // Then only the close match is left, and it comes back after that.
+        desk.index(&[chance]);
+        desk.until(|r| r.total == 1 && r.loose && r.corrected.is_none());
+        desk.index(&[chance, "string.h", "strings.h"]);
+        desk.until(|r| r.total == 2 && r.corrected.is_some());
     }
 
     #[test]

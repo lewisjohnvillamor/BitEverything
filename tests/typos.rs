@@ -241,3 +241,87 @@ fn looking_for_a_word_ends_when_it_is_not_wanted_any_more() {
     assert!(asked.into_inner() < 20);
     assert!(query.corrected(data, || false).is_some());
 }
+
+#[test]
+fn chance_starts_of_words_do_not_hide_what_a_mistyped_word_meant() {
+    let chance = "stripIgnoredCharacters.js";
+    let shown = |names: &[&str]| {
+        let found = found(&q("strign"), &data(&[("/a", names)])).unwrap();
+        let shown = found.corrected.as_ref().map(|c| c.shown.clone());
+        (shown, found.total, found.loose)
+    };
+    let string = Some("string".to_owned());
+    let names = [chance, "string.h", "strings.txt", "to_string.c"];
+    assert_eq!(shown(&names), (string.clone(), 3, true));
+    // As many of each, of which it is the whole word that is meant.
+    assert_eq!(shown(&names[..2]), (string, 1, true));
+    // More that it does begin the words of.
+    let names = [chance, "stripIgnoredCharacters.ts", "string.h"];
+    assert_eq!(shown(&names), (None, 2, true));
+    assert_eq!(shown(&[chance]), (None, 1, true));
+    // What several words find in the folder's path was not mistyped.
+    let data = data(&[("/Strign", &["readme.md"]), ("/b", &["string readme"])]);
+    let found = found(&q("strign readme"), &data).unwrap();
+    assert_eq!((found.corrected, found.total), (None, 1));
+}
+
+#[test]
+fn the_plural_and_words_told_by_capitals_have_the_word_as_well() {
+    let both = ["Invoices 2024.pdf", "My invoices.docx"];
+    let capitals = ["MyInvoiceList.pdf"];
+    for typo in ["invocie", "invoce", "imvoice", "invoicr"] {
+        assert_eq!(instead(typo, &both).unwrap(), "invoice", "{typo}");
+        assert_eq!(instead(typo, &capitals).unwrap(), "invoice", "{typo}");
+    }
+    assert_eq!(instead("invocies", &both).unwrap(), "invoices");
+    assert_eq!(
+        instead("invocielist", &["InvoiceList.pdf"]).unwrap(),
+        "invoicelist"
+    );
+    assert_eq!(instead("taks", &["Tasks.ods"]).unwrap(), "tasks");
+    assert_eq!(instead("resmué", &["Résumés.pdf"]).unwrap(), "resume");
+    // Nothing tells where a word ends in these.
+    for (text, name) in [("swiftly", "swiftgyb"), ("tasl", "tas"), ("tsa", "tas")] {
+        assert_eq!(instead(text, &[name]), None, "{text}");
+    }
+    // One that is there as it is comes first, however many have the plural.
+    let names = ["waders 1", "waders 2", "water"];
+    assert_eq!(instead("waier", &names).unwrap(), "water");
+}
+
+#[test]
+fn a_word_is_taken_that_all_else_in_the_query_fits() {
+    let mut names = vec!["planet.pdf".to_owned(), "planet report.txt".to_owned()];
+    for end in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+        for i in 0..3 {
+            names.push(format!("plane{end} {i}.txt"));
+        }
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let others = [("/b", &names[2..]), ("/a", &names[..2])];
+    let data = data(&others);
+    for (text, want) in [
+        ("planek ext:pdf", "planet ext:pdf"),
+        ("planek regex:pdf$", "planet regex:pdf$"),
+        ("path:/a planek", "path:/a planet"),
+        ("planek -txt", "planet -txt"),
+        ("planek reprot", "planet report"),
+        ("planek report", "planet report"),
+    ] {
+        let found = found(&q(text), &data).unwrap();
+        assert_eq!(found.corrected.unwrap().shown, want);
+    }
+}
+
+#[test]
+fn a_pasted_text_is_not_compared_with_every_name() {
+    let data = data(&[("/a", &["invoice.txt"])]);
+    let asked = AtomicUsize::new(0);
+    let ask = || {
+        asked.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let query = q(&"many words that were pasted ".repeat(20));
+    assert!(query.corrected(data, ask).is_none());
+    assert_eq!(asked.into_inner(), 0);
+}

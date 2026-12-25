@@ -159,6 +159,11 @@ fn main() {
         ("typing mistake two", "mircosfot"),
         ("typing mistake three words", "mircosoft confgi reprot"),
         ("typing mistake far", "réprot ext:zzz"),
+        (
+            "typing mistake twelve words",
+            "mircosoft confgi reprot system windows module assets update \
+             resources program cache index",
+        ),
     ] {
         if value("--only").is_some_and(|o| !label.contains(o.as_str())) {
             continue;
@@ -180,9 +185,9 @@ fn main() {
             (times[times.len() / 2], found)
         };
         let total = |r: Option<biteverything::search::Results>| r.map_or(0, |r| r.total);
-        let (close, _) = took(&|| total(q.loosely(data.clone(), || false)));
-        let (ms, found) = took(&|| total(q.corrected(data.clone(), || false)));
-        println!("{label}\t{ms:.3}\t{found}\t0\t(close matches {close:.3})");
+        let (ms, found) = took(&|| total(q.meant(data.clone(), || false)));
+        let (word, _) = took(&|| total(q.corrected(data.clone(), || false)));
+        println!("{label}\t{ms:.3}\t{found}\t0\t(without close matches {word:.3})");
     }
     for (label, text, sort, descending) in [
         ("miss", "zzqx", Sort::Best, false),

@@ -110,15 +110,31 @@ fn name(path: &Path) -> String {
 
 /// A name in a sentence, not longer than a message has room for.
 pub(super) fn quoted(path: &Path) -> String {
-    in_quotes(&name(path))
+    let name = name(path);
+    if name.chars().count() <= 40 {
+        return format!("“{name}”");
+    }
+    let start: String = name.chars().take(38).collect();
+    format!("“{start}…”")
 }
 
-pub(super) fn in_quotes(text: &str) -> String {
-    if text.chars().count() <= 40 {
-        return format!("“{text}”");
-    }
-    let start: String = text.chars().take(38).collect();
-    format!("“{start}…”")
+/// Two searches in quotes, cut to where they differ if there is no room for
+/// all of both.
+pub(super) fn apart(typed: &str, shown: &str) -> [String; 2] {
+    const ROOM: usize = 28;
+    let both = [typed, shown].map(|text| text.chars().collect::<Vec<_>>());
+    let same = both[0].iter().zip(&both[1]).take_while(|(a, b)| a == b);
+    let same = &both[0][..same.count()];
+    let word = same.iter().rposition(|c| c.is_whitespace());
+    let from = word.map_or(0, |space| space + 1);
+    let long = both.iter().any(|text| text.len() > ROOM);
+    both.map(|text| {
+        let from = if long { from } else { 0 };
+        let part: String = text[from..].iter().take(ROOM).collect();
+        let before = if from > 0 { "…" } else { "" };
+        let after = if text.len() > from + ROOM { "…" } else { "" };
+        format!("“{before}{part}{after}”")
+    })
 }
 
 fn items(n: usize) -> String {

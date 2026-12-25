@@ -949,6 +949,28 @@ fn a_typing_mistake_shows_what_was_meant_and_says_so() {
 }
 
 #[test]
+fn the_line_about_a_mistake_far_into_a_search_shows_it() {
+    let name = "annual report for the whole company and its people report.sh";
+    let mut desk = Desk::new("far", &[name]);
+    let typed = name.replace("report.sh", "reprot");
+    desk.frame(vec![Event::Text(typed.clone())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    let [line, whole] = desk.app.corrected().unwrap();
+    assert_eq!(line, "No matches for “…reprot”. Showing “…report”.");
+    // Pointing at it and a screen reader give all of it.
+    let right = name.trim_end_matches(".sh");
+    assert_eq!(
+        whole,
+        format!("No matches for “{typed}”. Showing “{right}”.")
+    );
+    desk.frame(vec![]);
+    assert!(desk.told(&whole).is_some());
+    let [typed, shown] = actions::apart("anual reprot of all there is to say", "annual report");
+    assert_eq!(typed, "“anual reprot of all there is…”");
+    assert_eq!(shown, "“annual report”");
+}
+
+#[test]
 fn enter_before_close_matches_are_seen_opens_none() {
     let mut desk = Desk::new("early", &["invoice.sh", "zebra.sh"]);
     desk.frame(vec![Event::Text("invocie".into()), stroke(Key::Enter)]);

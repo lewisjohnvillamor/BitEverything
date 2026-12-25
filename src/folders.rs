@@ -363,7 +363,7 @@ impl Block {
     }
 
     /// The path of folder `i` into `into`, and where the next path starts.
-    fn path_into(&self, i: usize, into: &mut Vec<u8>) -> usize {
+    pub(crate) fn path_into(&self, i: usize, into: &mut Vec<u8>) -> usize {
         let mut at = self.restarts[i / RESTART] as usize;
         into.clear();
         for _ in i / RESTART * RESTART..=i {

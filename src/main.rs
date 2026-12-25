@@ -960,11 +960,15 @@ impl App {
         (if chips { 130. } else { 96. }) + self.note_height()
     }
 
-    /// What was searched for instead of what was typed, if it was.
-    fn corrected(&self) -> Option<String> {
+    /// What was searched for instead of what was typed, if it was, as there
+    /// is room for it and whole.
+    fn corrected(&self) -> Option<[String; 2]> {
         let changed = self.results.corrected.as_ref()?;
-        let [typed, shown] = [&changed.typed, &changed.shown].map(|t| actions::in_quotes(t));
-        Some(format!("No matches for {typed}. Showing {shown}."))
+        let (typed, shown) = (&changed.typed, &changed.shown);
+        let whole = [typed, shown].map(|text| format!("“{text}”"));
+        let line =
+            |[typed, shown]: [String; 2]| format!("No matches for {typed}. Showing {shown}.");
+        Some([actions::apart(typed, shown), whole].map(line))
     }
 
     // The room a message takes under the search box, where there is none.
@@ -1092,9 +1096,9 @@ impl App {
         }
         let line = rect(x + 2., 63., w - x - 26., 20.);
         if let Some(problem) = &self.results.problem {
-            note(ui, line, problem, warning());
-        } else if let Some(changed) = self.corrected() {
-            note(ui, line, &changed, ink());
+            note(ui, line, [problem, problem], warning());
+        } else if let Some([short, whole]) = self.corrected() {
+            note(ui, line, [&short, &whole], ink());
         }
         let mut start = x;
         if !compact {
@@ -1293,7 +1297,7 @@ fn hide(ctx: &Context) {
 
 // Why nothing was searched for, or what was instead, on one line, whole when
 // pointed at.
-fn note(ui: &Ui, r: Rect, text: &str, color: Color32) {
+fn note(ui: &Ui, r: Rect, [text, whole]: [&str; 2], color: Color32) {
     clipped(
         ui.painter(),
         r.left_center(),
@@ -1303,8 +1307,8 @@ fn note(ui: &Ui, r: Rect, text: &str, color: Color32) {
         color,
     );
     let resp = ui.interact(r, Id::new("search-problem"), Sense::hover());
-    accessible(ui, &resp, text, None);
-    resp.on_hover_text(text);
+    accessible(ui, &resp, whole, None);
+    resp.on_hover_text(whole);
 }
 
 fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
@@ -1529,8 +1533,8 @@ impl eframe::App for App {
                         Some(problem) => problem.clone(),
                         None => quick::counted(self.results.total, kind),
                     };
-                    if let Some(changed) = self.corrected() {
-                        label = format!("{changed} {label}");
+                    if let Some([_, whole]) = self.corrected() {
+                        label = format!("{whole} {label}");
                     }
                     if self.results.found_inside() > 0 {
                         let inside = self.results.found_inside();

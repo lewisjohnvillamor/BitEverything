@@ -203,9 +203,15 @@ impl App {
             self.action(ui.ctx(), a)
         }
         if let Some(problem) = &self.results.problem {
-            note(ui, rect(57., 78., w - 77., 20.), problem, warning());
-        } else if let Some(changed) = self.corrected() {
-            note(ui, rect(55., 74., w - 75., 20.), &changed, ink());
+            note(
+                ui,
+                rect(57., 78., w - 77., 20.),
+                [problem, problem],
+                warning(),
+            );
+        } else if let Some([short, whole]) = self.corrected() {
+            let line = rect(55., 74., w - 75., 20.);
+            note(ui, line, [&short, &whole], ink());
         } else if self.results.hits.is_empty() {
             let waits = self.loading
                 || self.results.partial
