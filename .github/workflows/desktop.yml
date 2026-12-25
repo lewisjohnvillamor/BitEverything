@@ -18,7 +18,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Real disks
         if: runner.os == 'Windows'
-        run: cargo test --locked --no-default-features --test ntfs -- --nocapture back::
+        run: cargo test --locked --no-default-features --test ntfs -- --nocapture back
         env: { BIT_EXPECT_NTFS: admin, BIT_TRACE: 1 }
       - name: In the index
         if: always()
