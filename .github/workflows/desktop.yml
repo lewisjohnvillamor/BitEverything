@@ -4,32 +4,27 @@ on:
 permissions:
   contents: read
 jobs:
-  mac:
-    name: Eject / ${{ matrix.code }}
-    runs-on: macos-15
-    timeout-minutes: 40
+  turns:
+    name: Turns / ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        code: [before, after]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - shell: bash
-        env:
-          CODE: ${{ matrix.code }}
         run: |
-          if [ "$CODE" = before ]; then
-            perl -0pi -e 's/if !eject::leaving\(path\) \{\n\s*tests::slow\(path\);\n\s*\}/tests::slow(path);/' src/index.rs
-            test "$(git diff --numstat | wc -l)" = 1
-          fi
           cargo test --locked --no-default-features --lib --no-run
-          # Beside the other index tests, as in a full run.
-          for i in 1 2 3; do
-            cargo test --locked --no-default-features --lib -- --nocapture index::drives 2>&1 | grep -a "let go\|FAILED\|panicked\|result:" || true
+          for i in $(seq 40); do
+            BIT_TRACE=1 cargo test --locked --no-default-features --lib -- --nocapture every_location_on > out.txt 2>&1 && ok=passed || ok=FAILED
+            echo "RUN $ok $(grep -a ' stays, ' out.txt | head -1)"
+            if [ $ok = FAILED ] && [ ! -e shown ]; then touch shown; cat out.txt; fi
           done
-          for i in $(seq 15); do
-            cargo test --locked --no-default-features --lib -- --nocapture an_eject_does_not 2>&1 | grep -a "let go\|panicked" || true
+          for i in 1 2 3; do
+            cargo test --locked --no-default-features --lib -- --nocapture index::drives 2>&1 | grep -a "FAILED\|panicked\| stays, \|result:" | sed 's/^/SUITE /' || true
           done

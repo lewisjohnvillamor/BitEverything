@@ -311,7 +311,7 @@ fn a_drive_that_never_stays_long_is_compared_in_the_end() {
 #[test]
 fn every_location_on_a_drive_that_never_stays_long_has_its_turn() {
     const FOLDERS: usize = 100;
-    let tmp = Temp::new("bit-slow-bit-bare-bit-undated-turns-");
+    let tmp = Temp::new("bit-slow-bit-undated-turns-");
     let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
     let roots = ["a", "b"].map(|name| drive.join(name));
     roots.iter().for_each(|root| grow(root, FOLDERS));
@@ -332,11 +332,16 @@ fn every_location_on_a_drive_that_never_stays_long_has_its_turn() {
             let root = away.join(["a", "b"][i % 2]);
             fs::write(root.join(format!("{}/{}/made.txt", i / 100, i / 2)), "1").unwrap();
         }
-        // Each time it is gone after about half of one location.
-        let mut stays = 0;
+        // Each time it is gone after about half of one location. With a journal
+        // the stays before the next comparison is due go to what that names.
+        let (began, mut stays) = (Instant::now(), 0);
         loop {
             stays += 1;
-            assert!(stays <= 10, "not compared in {stays} stays");
+            let took = began.elapsed();
+            assert!(
+                stays <= 10 || took < RECHECK * 6,
+                "not compared in {stays} stays, {took:.1?}"
+            );
             counted(&drive);
             shift(&away, &drive);
             let looks = std::cell::Cell::new(0);
@@ -349,7 +354,7 @@ fn every_location_on_a_drive_that_never_stays_long_has_its_turn() {
             }
             leave();
         }
-        eprintln!("compared in {stays} stays");
+        eprintln!("compared in {stays} stays, {:.1?}", began.elapsed());
     });
 }
 
