@@ -26,7 +26,9 @@ pub fn export(
         ..asked.clone()
     };
     // Close matches are what the window shows when nothing has the words.
-    let found = if shown.loose {
+    let found = if let Some(corrected) = &shown.corrected {
+        query.search_as(&corrected.shown, snapshot, || false)
+    } else if shown.loose {
         query.loosely(snapshot, || false)
     } else if query.inside || query.pictures {
         // What was found inside files is what the window lists, and not what
@@ -294,12 +296,14 @@ pub(crate) fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
 pub fn reason(e: &io::Error, file: &Path) -> String {
     match e.kind() {
         // Windows can say the same of a file that is only open elsewhere.
-        io::ErrorKind::PermissionDenied if cfg!(windows) && file.exists() => {
-            "It may be open in another program, or you do not have permission to write there."
-                .into()
-        }
+        #[cfg(windows)]
+        io::ErrorKind::PermissionDenied if file.exists() => crate::holders::or_denied(file)
+            .unwrap_or_else(|| {
+                "It may be open in another program, or you do not have permission to write there."
+                    .into()
+            }),
         io::ErrorKind::PermissionDenied => "You do not have permission to write there.".into(),
-        _ => crate::rename::reason(e),
+        _ => crate::rename::why(e, file),
     }
 }
 
@@ -558,6 +562,27 @@ mod tests {
     }
 
     #[test]
+    fn what_was_meant_is_written_as_it_is_shown() {
+        let mut dir = Directory::new(Arc::from(Path::new("/data")));
+        for i in 0..5 {
+            dir.push(&format!("invoice {i}.txt"), false, 1, 1);
+        }
+        let data = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let query = Query {
+            text: "invocie".into(),
+            limit: 2,
+            ..Query::default()
+        };
+        let shown = query.meant(data.clone(), || false).unwrap().basis();
+        assert_eq!((shown.total, shown.hits.len()), (5, 2));
+        let file = std::env::temp_dir().join(format!("bit-meant-{}.txt", std::process::id()));
+        assert_eq!(export(&file, query, data, &shown).unwrap(), 5);
+        let written = fs::read_to_string(&file).unwrap();
+        assert_eq!(written.matches("invoice").count(), 5);
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn every_match_is_written_not_only_the_page() {
         let mut dir = Directory::new(Arc::from(Path::new("/data")));
         for i in 0..5000 {
@@ -633,13 +658,12 @@ mod tests {
         // As a spreadsheet has it open.
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+            let held = crate::holders::tests::Held::new(&file);
             let shown = Results::default();
             let e = export(&file, query.clone(), snapshot.clone(), &shown).unwrap_err();
             let why = reason(&e, &file);
-            assert!(why.contains("open in another program"), "{why}");
-            drop(held.unwrap());
+            assert!(why.starts_with("It is open in "), "{why}");
+            drop(held);
         }
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);

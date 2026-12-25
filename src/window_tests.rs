@@ -2,6 +2,7 @@
 //! test's own. The files are named as programs, which a key asks about rather
 //! than open.
 use super::*;
+use crate::trash::MOVE_TO_TRASH;
 use biteverything::index::{Directory, Snapshot};
 use eframe::App as _;
 
@@ -222,6 +223,8 @@ fn a_renamed_top_row_stays_the_one_picked_and_is_then_let_go() {
     assert_eq!(desk.targets(), ["a old.sh"]);
     desk.press(Key::F2);
     desk.call_it("zz");
+    // A slow disk is not waited for by the window.
+    desk.until(|app| app.renamed.is_some());
     assert!(desk.folder.join("zz.sh").exists());
     desk.names[0] = "zz.sh".into();
     desk.index();
@@ -690,15 +693,20 @@ fn reading_pictures_is_not_saved_without_a_folder() {
 /// Only Linux takes these folders from the environment.
 #[cfg(target_os = "linux")]
 fn at_home(test: &str) -> Option<PathBuf> {
-    let home = std::env::temp_dir().join(format!("bit-desk-home-{test}"));
-    if std::env::var_os("XDG_CONFIG_HOME").as_deref() == Some(home.join("config").as_os_str()) {
-        return Some(home);
+    const HOME: &str = "BIT_DESK_HOME";
+    if let Some(home) = std::env::var_os(HOME) {
+        return Some(home.into());
     }
+    // Not shared with another run of the tests at the same time.
+    let home = format!("bit-desk-home-{test}-{}", std::process::id());
+    let home = std::env::temp_dir().join(home);
     let _ = std::fs::remove_dir_all(&home);
     let done = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("window_tests::{test}")])
+        .env(HOME, &home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&home);
@@ -901,4 +909,294 @@ fn what_is_there_to_be_read_scrolls_with_the_keys() {
     desk.press(Key::End);
     let last = shown_at(&mut desk, "Clear the selection, search and filters");
     assert!((0. ..desk.size.y).contains(&last), "{last}");
+}
+
+const LARGE: usize = 1_100_000;
+
+// Files of a megabyte, each filled with one byte and so many days old, and
+// the duplicates among them.
+fn duplicates(tag: &str, files: &[(&str, u8, u64)]) -> Desk {
+    let names: Vec<_> = files.iter().map(|f| f.0).collect();
+    let mut desk = Desk::new(tag, &names);
+    let mut dir = Directory::new(Arc::from(&*desk.folder));
+    let now = std::time::SystemTime::now();
+    for (name, holds, days) in files {
+        let path = desk.folder.join(name);
+        std::fs::write(&path, vec![*holds; LARGE]).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(now - Duration::from_secs(days * 86_400))
+            .unwrap();
+        dir.push(name, false, LARGE as u64, 1);
+    }
+    let index = Arc::new(Snapshot::from_dirs(vec![dir]));
+    desk.app.worker.index(index);
+    desk.until(|app| app.results.snapshot.count > 0 && !app.waiting);
+    desk.until(|app| (0..app.results.hits.len()).all(|i| app.results.row(i).1.size() > 1));
+    let ctx = desk.ctx.clone();
+    desk.app.show_duplicates(&ctx, None);
+    desk
+}
+
+fn there(desk: &Desk) -> Vec<String> {
+    let all = std::fs::read_dir(&desk.folder).unwrap().flatten();
+    let mut all: Vec<_> = all.map(|e| e.file_name().into_string().unwrap()).collect();
+    all.sort();
+    all
+}
+
+// Until a screen reader is told of this.
+fn wait_for(desk: &mut Desk, text: &str) -> accesskit::Node {
+    let begun = Instant::now();
+    loop {
+        if let Some(node) = desk.told(text) {
+            return node;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "no {text}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn warned(desk: &Desk, part: &str) -> bool {
+    desk.app.messages.all().iter().any(|m| m.0.contains(part))
+}
+
+#[test]
+fn not_every_copy_can_be_selected_to_go() {
+    let files = [("old.sh", 1, 9), ("mid.sh", 1, 5), ("new.sh", 1, 1)];
+    let mut desk = duplicates("copies", &files);
+    wait_for(&mut desk, "1 group, up to 2.1 MB can be freed");
+    assert!(desk.told("Nothing selected").is_some());
+    assert!(desk.told(MOVE_TO_TRASH).is_none());
+    // The keys go from the oldest to the newest. The space selects.
+    for _ in 0..3 {
+        desk.press(Key::ArrowDown);
+        desk.press(Key::Space);
+    }
+    let text = "3 copies of 1.0 MB. All selected. Leave one out.";
+    assert!(desk.told(text).is_some());
+    let go = desk.find(MOVE_TO_TRASH).unwrap();
+    desk.click(go);
+    assert!(desk.app.dialog.is_none() && warned(&desk, "Every copy of “old.sh” is selected"));
+    desk.press(Key::Delete);
+    assert!(desk.app.dialog.is_none());
+    // One is not selected, and is asked for by itself.
+    desk.press(Key::Space);
+    let (ctx, old) = (desk.ctx.clone(), desk.folder.join("old.sh"));
+    desk.app.act_on_twin(&ctx, Action::Trash, old);
+    assert!(desk.app.dialog.is_none());
+    assert!(warned(&desk, "All other copies of “old.sh” are selected"));
+    // Without it the others are asked about.
+    desk.press(Key::Delete);
+    let Some(Dialog::Thin(paths, _)) = &desk.app.dialog else {
+        panic!("{:?}", desk.app.dialog)
+    };
+    let names: Vec<_> = paths.iter().map(|p| actions::name(p)).collect();
+    assert_eq!(names, ["mid.sh", "new.sh"]);
+    assert_eq!(there(&desk).len(), 3);
+}
+
+#[test]
+fn a_box_is_told_to_a_screen_reader_and_takes_a_click() {
+    let mut desk = duplicates("boxes", &[("a.sh", 1, 9), ("b.sh", 1, 5), ("c.sh", 2, 5)]);
+    wait_for(&mut desk, "1 group, up to 1.0 MB can be freed");
+    let home = desk.app.home.clone();
+    let folder = actions::homely(&desk.folder, home.as_deref());
+    let label = format!("Select b.sh in {folder}");
+    // Nothing is selected before someone does.
+    for on in [accesskit::Toggled::False, accesskit::Toggled::True] {
+        let node = desk.told(&label).unwrap();
+        assert_eq!(node.role(), accesskit::Role::CheckBox);
+        assert_eq!(node.toggled(), Some(on));
+        let at = desk.find(&label).unwrap();
+        desk.click(at);
+    }
+    assert!(desk.told("Nothing selected").is_some());
+    assert!(desk.told(&format!("Select c.sh in {folder}")).is_none());
+}
+
+#[test]
+fn duplicates_go_back_to_where_they_were_asked_for() {
+    let mut desk = duplicates("back", &[("a.sh", 1, 9)]);
+    let ctx = desk.ctx.clone();
+    let at = Some(desk.folder.clone());
+    let title = format!("Duplicates in {}", desk.app.place_name(&desk.folder));
+    // From the list, and then from disk usage.
+    desk.app.disk = None;
+    desk.app
+        .act(&ctx, Action::Duplicates, vec![desk.folder.clone()]);
+    wait_for(&mut desk, &title);
+    desk.press(Key::Escape);
+    assert!(desk.app.disk.is_none());
+    desk.app.show_usage(&ctx, at);
+    let link = desk.still("Find duplicates");
+    desk.click(link);
+    wait_for(
+        &mut desk,
+        "No duplicates found. No two files of this size here hold the same.",
+    );
+    desk.press(Key::Escape);
+    assert!(desk.app.disk.as_ref().unwrap().duplicates.is_none());
+    desk.press(Key::Escape);
+    assert!(desk.app.disk.is_none());
+}
+
+#[test]
+fn everything_in_the_duplicates_view_fits_the_smallest_window() {
+    let files = [("a.sh", 1, 9), ("b.sh", 1, 5), ("c.sh", 1, 5)];
+    let mut desk = duplicates("small", &files);
+    desk.size = place::SMALLEST;
+    wait_for(&mut desk, "1 group, up to 2.1 MB can be freed");
+    let select = desk.still("Select all but the oldest");
+    desk.click(select);
+    let mut last = f32::MAX;
+    for text in [
+        "Close duplicates  ·  Esc",
+        "Size of files to compare",
+        "2 selected  ·  2.1 MB",
+        "Clear selection",
+        MOVE_TO_TRASH,
+        "Select all but the oldest",
+    ] {
+        let r = desk.told(text).expect(text).bounds().unwrap();
+        assert!(r.x0 >= 0. && r.x1 <= f64::from(desk.size.x), "{text} {r:?}");
+        assert!(r.y0 >= 0. && r.y1 <= f64::from(desk.size.y), "{text} {r:?}");
+        if [
+            "Clear selection",
+            MOVE_TO_TRASH,
+            "Select all but the oldest",
+        ]
+        .contains(&text)
+        {
+            assert!(r.x1 as f32 <= last, "{text} lies on another");
+            last = r.x0 as f32;
+        }
+    }
+}
+
+/// The whole way, with the trash of the system.
+#[cfg(target_os = "linux")]
+#[test]
+fn all_but_the_oldest_go_to_the_trash_and_it_stays() {
+    let name = "all_but_the_oldest_go_to_the_trash_and_it_stays";
+    let Some(home) = at_home(name) else { return };
+    let files = [
+        ("a new.sh", 1, 1),
+        ("b old.sh", 1, 9),
+        ("c mid.sh", 1, 5),
+        ("d new.sh", 2, 1),
+        ("e old.sh", 2, 9),
+        ("f alone.sh", 3, 9),
+    ];
+    let mut desk = duplicates("thin", &files);
+    wait_for(&mut desk, "2 groups, up to 3.1 MB can be freed");
+    let select = desk.still("Select all but the oldest");
+    desk.click(select);
+    // One of them is another file by the time it would go.
+    std::fs::write(desk.folder.join("d new.sh"), vec![7; LARGE]).unwrap();
+    let go = desk.still(MOVE_TO_TRASH);
+    desk.click(go);
+    assert!(matches!(desk.app.dialog, Some(Dialog::Thin(..))));
+    assert_eq!(there(&desk).len(), 6);
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    // The button that goes on has the keyboard.
+    desk.press(Key::Enter);
+    desk.until(|app| !app.messages.all().is_empty());
+    let said = desk.app.messages.all();
+    let part = "Moved 2 of 3 items. “d new.sh” was not moved. It is no longer";
+    assert!(said.iter().any(|m| m.0.contains(part)), "{said:?}");
+    assert_eq!(
+        there(&desk),
+        ["b old.sh", "d new.sh", "e old.sh", "f alone.sh"]
+    );
+    let trash = std::fs::read_dir(home.join("data/Trash/files")).unwrap();
+    assert_eq!(trash.count(), 2);
+    // The list holds what is still there twice.
+    wait_for(&mut desk, "1 group, up to 1.0 MB can be freed");
+}
+
+#[test]
+fn a_typing_mistake_shows_what_was_meant_and_says_so() {
+    let names = ["invoice.sh", "invoice 2.sh", "zebra.sh"];
+    let mut desk = Desk::new("typo", &names);
+    desk.frame(vec![Event::Text("invocie".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 2);
+    let line = "No matches for “invocie”. Showing “invoice”.";
+    // What was typed stays, to be put right or saved.
+    assert_eq!(desk.app.query.text, "invocie");
+    for (quick, sidebar, size) in [
+        (false, true, vec2(1080., 720.)),
+        (false, false, place::SMALLEST),
+        (true, true, vec2(500., 310.)),
+    ] {
+        (desk.app.quick, desk.app.prefs.sidebar_expanded) = (quick, sidebar);
+        desk.size = size;
+        desk.frame(vec![]);
+        let told = desk.told(line).unwrap().bounds().unwrap();
+        assert!(told.x0 >= 0. && told.x1 <= f64::from(size.x));
+        // Above the rows, and over none of them.
+        let first = desk.app.results.path(0);
+        let name = first.file_name().unwrap().to_str().unwrap();
+        let row = desk.told(name).unwrap().bounds().unwrap();
+        assert!(told.y1 <= row.y0, "{told:?} {row:?}");
+        let status = format!("{line} 2 close matches, selected {name}");
+        assert!(desk.told(&status).is_some(), "{status}");
+    }
+    // Nothing of it stays with the next search.
+    let select = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    desk.app.quick = false;
+    desk.app.focus = true;
+    desk.frame(vec![]);
+    desk.frame(vec![select, Event::Text("zebra".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    assert!(desk.told(line).is_none() && !desk.app.results.loose);
+}
+
+#[test]
+fn the_line_about_a_mistake_far_into_a_search_shows_it() {
+    let name = "annual report for the whole company and its people report.sh";
+    let mut desk = Desk::new("far", &[name]);
+    let typed = name.replace("report.sh", "reprot");
+    desk.frame(vec![Event::Text(typed.clone())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    let [line, whole] = desk.app.corrected().unwrap();
+    assert_eq!(line, "No matches for “…reprot”. Showing “…report”.");
+    // Pointing at it and a screen reader give all of it.
+    let right = name.trim_end_matches(".sh");
+    assert_eq!(
+        whole,
+        format!("No matches for “{typed}”. Showing “{right}”.")
+    );
+    desk.frame(vec![]);
+    assert!(desk.told(&whole).is_some());
+    let [typed, shown] = actions::apart("anual reprot of all there is to say", "annual report");
+    assert_eq!(typed, "“anual reprot of all there is…”");
+    assert_eq!(shown, "“annual report”");
+}
+
+#[test]
+fn enter_before_close_matches_are_seen_opens_none() {
+    let mut desk = Desk::new("early", &["invoice.sh", "zebra.sh"]);
+    desk.frame(vec![Event::Text("invocie".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.results.total == 1 && app.held_back.is_none());
+    assert_eq!(desk.app.dialog, None);
+    // They stay on screen until the next are there, which are as new.
+    desk.frame(vec![lift(Key::Enter)]);
+    desk.frame(vec![Event::Text("e".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.held_back.is_none());
+    assert!(desk.app.results.loose || desk.app.results.total == 0);
+    desk.frame(vec![lift(Key::Enter)]);
+    assert_eq!(desk.app.dialog, None);
+    // Once there, the first of them opens like any other.
+    desk.frame(vec![stroke(Key::Backspace)]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.press(Key::Enter);
+    assert!(desk.asked().unwrap().ends_with("invoice.sh"));
 }

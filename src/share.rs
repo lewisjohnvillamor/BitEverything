@@ -240,6 +240,9 @@ pub struct Reply {
     /// Nothing matched. These are close matches, which were asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close: bool,
+    /// What was searched for to find them, where words had typing mistakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected: Option<String>,
 }
 
 pub fn kind(name: &str) -> Option<Kind> {
@@ -360,7 +363,7 @@ fn answer_within(
     let mut found = query.search(snapshot.clone(), late);
     // While names are still coming, one that matches may yet be among them.
     if request.close && !snapshot.scanning && found.as_ref().is_some_and(|f| f.total == 0) {
-        found = query.loosely(snapshot.clone(), late).or(found);
+        found = query.meant(snapshot.clone(), late).or(found);
     }
     if found.is_none() {
         // What it had is let go of: a part would pass for all there is.
@@ -368,6 +371,7 @@ fn answer_within(
     }
     if let Some(found) = found {
         reply.close = found.loose;
+        reply.corrected = found.corrected.as_ref().map(|c| c.shown.clone());
         reply.total = found.total;
         for i in 0..found.hits.len() {
             let (_, e) = found.row(i);
@@ -965,6 +969,11 @@ mod tests {
         assert_eq!((close.total, close.hits.len(), close.close), (1, 1, true));
         let none = ask("atlas readme", false);
         assert_eq!((none.total, none.close), (0, false));
+        assert_eq!(close.corrected, None);
+        let near = ask("raedme", true);
+        assert_eq!((near.total, near.close), (1, true));
+        assert_eq!(near.corrected.as_deref(), Some("readme"));
+        assert_eq!(ask("raedme", false).total, 0);
         let found = ask("readme", true);
         assert_eq!((found.total, found.close), (1, false));
         let none = ask("atlas budget", true);
@@ -972,7 +981,7 @@ mod tests {
         // Another program sees nothing new unless there is something to say,
         // and what one from before says or asks is understood.
         let text = serde_json::to_string(&found).unwrap();
-        assert!(!text.contains("close"), "{text}");
+        assert!(!text.contains("close") && !text.contains("corrected"));
         assert!(!serde_json::from_str::<Reply>(&text).unwrap().close);
         let old = serde_json::from_str::<Request>(r#"{"text":"x"}"#).unwrap();
         assert!(!old.close);

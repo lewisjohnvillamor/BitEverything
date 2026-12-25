@@ -1,5 +1,6 @@
 mod content;
 mod documents;
+pub mod eject;
 pub mod filters;
 pub mod folders;
 pub mod index;
@@ -19,6 +20,8 @@ pub mod sizes;
 pub mod store;
 mod syntax;
 mod system;
+pub mod twins;
+mod typos;
 mod watch;
 mod wild;
 

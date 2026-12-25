@@ -1,6 +1,7 @@
 //! Searching inside files.
 use crate::{
     documents::{self, Format, Scratch, Stop, charset},
+    eject,
     index::Entry,
     pictures::words::{self, Words},
     store,
@@ -213,6 +214,17 @@ impl<'a> Reader<'a> {
     /// the bytes as they are. Read a piece at a time, so a large file costs no
     /// more memory than a small one, and given up as soon as `cancel` says.
     pub fn holds(&mut self, path: &Path, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
+        // Not on a drive being ejected, which waits for this to end.
+        let Some(pass) = eject::pass(path) else {
+            self.unsure = true;
+            return false;
+        };
+        let found = self.look(path, needle, &|| cancel() || pass.leaving());
+        self.unsure |= !found && pass.leaving();
+        found
+    }
+
+    fn look(&mut self, path: &Path, needle: &Needle, cancel: &dyn Fn() -> bool) -> bool {
         // Until it has been read.
         let unsure = std::mem::replace(&mut self.unsure, true);
         let Ok(before) = std::fs::symlink_metadata(path) else {
@@ -225,20 +237,8 @@ impl<'a> Reader<'a> {
         if online_only(&before) {
             return false;
         }
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true);
-        #[cfg(unix)]
-        {
-            // Not through a link swapped in since, and never waiting on a pipe.
-            const NOFOLLOW: i32 = crate::system::NO_FOLLOW;
-            const NONBLOCK: i32 = if cfg!(target_os = "macos") {
-                0x4
-            } else {
-                0o4000
-            };
-            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, NOFOLLOW | NONBLOCK);
-        }
-        let Ok(mut file) = open.open(path) else {
+        // Not through a link swapped in since, and never waiting on a pipe.
+        let Ok(mut file) = crate::system::open_plain(path) else {
             return false;
         };
         // Still the regular file looked at, not something put in its place.
@@ -839,6 +839,30 @@ mod tests {
         assert_eq!(run("Cafe\u{301} Kilo Ma\u{df}").unwrap(), b"lo ma");
         assert_eq!(run("\u{e9}t\u{e9}"), None);
         assert_eq!(run("budget"), None);
+    }
+
+    #[test]
+    fn a_drive_being_ejected_is_not_read() {
+        use eject::{Hold, MADE, News, tell};
+        let drive = format!("{MADE}content-{}", std::process::id());
+        let drive = std::env::temp_dir().join(drive);
+        std::fs::create_dir_all(&drive).unwrap();
+        let path = drive.join("a.txt");
+        std::fs::write(&path, "a needle").unwrap();
+        let mut hold = Hold::on(&drive).unwrap();
+        let mut reader = Reader::new(None);
+        let needle = Needle::new("needle");
+        assert!(reader.holds(&path, &needle, &|| false) && !reader.unsure);
+        // Whoever ejects it is not kept waiting, and it is not said that the
+        // file lacks the text.
+        hold.close();
+        let took = tell(&drive, News::Removal);
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        assert!(!reader.holds(&path, &needle, &|| false) && reader.unsure);
+        tell(&drive, News::Refused);
+        reader.unsure = false;
+        assert!(reader.holds(&path, &needle, &|| false) && !reader.unsure);
+        std::fs::remove_dir_all(&drive).unwrap();
     }
 
     // Written as the page this computer uses has it, whichever that is.

@@ -145,16 +145,6 @@ const KEPT: usize = 100_000;
 /// a longer page cannot be asked for.
 const NAMES: usize = 10_000;
 
-/// What a query that finds nothing may have meant.
-enum Near {
-    // Close matches, looked for again when the index changes.
-    Loose,
-    // A spelling to try, or none. Looking for one takes longest of all, so
-    // it is kept while the query stands, however the disk changes. Close
-    // matches are looked for again all the same.
-    Hint(Option<String>),
-}
-
 /// Paint the window once for something that came between frames. A plain
 /// request paints twice, the second time only to settle animations, which
 /// new results do not start.
@@ -382,7 +372,10 @@ impl Searches {
         // for a change on disk to be taken in without searching afresh.
         let mut last: Option<(Query, Results)> = None;
         // What came of looking for what was meant when it found nothing.
-        let mut tried: Option<Near> = None;
+        // The last query without its typing mistakes, or none. Looking for one
+        // takes longest of all, so it is kept while the query stands, however
+        // the disk changes. What it finds is looked for again all the same.
+        let mut right: Option<Option<String>> = None;
         // Whether close matches were the last thing handed over.
         let mut loose = false;
         // Files that came or changed are looked into on a thread of its own,
@@ -494,7 +487,7 @@ impl Searches {
                 (None, None) => query.search_live(before, snapshot, cancel, &mut show),
             };
             // Given up for a newer one, which is on its way here.
-            let Some(mut results) = found else {
+            let Some(results) = found else {
                 continue;
             };
             let cost = || {
@@ -517,14 +510,8 @@ impl Searches {
             index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
             let nothing =
                 results.total == 0 && results.problem.is_none() && !results.snapshot.scanning;
-            if !nothing
-                || matches!(tried, Some(Near::Loose))
-                || last.as_ref().is_none_or(|(q, _)| *q != query)
-            {
-                tried = None;
-            }
-            if let Some(Near::Hint(hint)) = &tried {
-                results.suggestion = hint.clone();
+            if !nothing || last.as_ref().is_none_or(|(q, _)| *q != query) {
+                right = None;
             }
             last = Some((query.clone(), results.basis()));
             let page = nothing.then(|| {
@@ -542,32 +529,20 @@ impl Searches {
                     repaint(window);
                 }
             }
-            let Some(mut page) = page else {
+            let Some(page) = page else {
                 continue;
             };
-            let mut found = query.loosely(page.snapshot.clone(), cancel);
+            let mut found = query.meant_again(&mut right, page.snapshot.clone(), cancel);
             if let Some(found) = &mut found {
                 found.unread = unread;
             }
-            // Shown above already, if there was one.
-            let known = matches!(tried, Some(Near::Hint(_)));
-            let hint = match (&found, &tried) {
-                (Some(_), _) => None,
-                (None, Some(Near::Hint(hint))) => hint.clone(),
-                _ => biteverything::filters::suggest(&page.snapshot, &query, cancel),
-            };
             // Unless a newer search has begun meanwhile.
             if cancel() {
                 continue;
             }
             pace.last = Some((began, began.elapsed()));
-            tried = Some(match &found {
-                Some(_) => Near::Loose,
-                None => Near::Hint(hint.clone()),
-            });
-            if loose || found.is_some() || (hint.is_some() && !known) {
+            if loose || found.is_some() {
                 loose = found.is_some();
-                page.suggestion = hint;
                 if output.put(id, found.unwrap_or(page), cancel) {
                     repaint(window);
                 }
@@ -1099,6 +1074,48 @@ mod tests {
         desk.until(|r| !r.partial && r.total == 1);
         words.remove_outside(&[]).unwrap();
         desk.until(|r| !r.partial && r.total == 0);
+    }
+
+    #[test]
+    fn a_query_put_right_follows_the_disk() {
+        let desk = Desk::new("typo", |_| Query {
+            text: "invocie".into(),
+            ..Query::default()
+        });
+        desk.index(&["invoice.txt", "notes.txt"]);
+        desk.until(|r| r.total == 1 && r.corrected.is_some());
+        // The rows stay until the new ones are there.
+        desk.index(&["invoice.txt", "invoice 2.txt"]);
+        desk.until(|r| {
+            assert!(r.total > 0, "it went for a moment");
+            r.total == 2 && r.corrected.as_ref().is_some_and(|c| c.shown == "invoice")
+        });
+        desk.index(&["notes.txt"]);
+        desk.until(|r| r.total == 0 && !r.loose && r.corrected.is_none());
+        // It may only have been away for a moment.
+        desk.index(&["invoice.txt"]);
+        desk.until(|r| r.total == 1 && r.corrected.is_some());
+        // A file that has it as typed.
+        desk.index(&["invocie.txt", "invoice.txt"]);
+        desk.until(|r| r.total == 1 && !r.loose && r.corrected.is_none());
+    }
+
+    #[test]
+    fn a_word_put_right_stays_when_it_begins_words_by_chance() {
+        let desk = Desk::new("chance", |_| Query {
+            text: "strign".into(),
+            ..Query::default()
+        });
+        let chance = "stripIgnoredCharacters.js";
+        desk.index(&[chance, "string.h"]);
+        desk.until(|r| r.total == 1 && r.corrected.is_some());
+        desk.index(&[chance, "string.h", "strings.h"]);
+        desk.until(|r| r.total == 2 && r.corrected.is_some());
+        // Then only the close match is left, and it comes back after that.
+        desk.index(&[chance]);
+        desk.until(|r| r.total == 1 && r.loose && r.corrected.is_none());
+        desk.index(&[chance, "string.h", "strings.h"]);
+        desk.until(|r| r.total == 2 && r.corrected.is_some());
     }
 
     #[test]

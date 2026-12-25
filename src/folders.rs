@@ -187,6 +187,31 @@ impl Noise {
     }
 }
 
+/// Folders of a system and its programs, at the top of the disk it is on.
+pub(crate) const SYSTEM: [&str; 21] = [
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system",
+    "usr",
+    "var",
+    "etc",
+    "opt",
+    "lib",
+    "lib32",
+    "lib64",
+    "bin",
+    "sbin",
+    "boot",
+    "dev",
+    "proc",
+    "sys",
+    "run",
+    "snap",
+    "nix",
+];
+
 // Whether a folder named `part` in `before`, which ends in a separator,
 // holds what programs keep, or, inside such a place, what people do.
 fn judge(before: &[u8], part: &[u8]) -> Option<bool> {
@@ -225,30 +250,7 @@ fn judge(before: &[u8], part: &[u8]) -> Option<bool> {
         || any(&["debug", "release"]) && under("target")
         || is("contents") && parent().ends_with(b".app")
         || library()
-        || top()
-            && any(&[
-                "windows",
-                "program files",
-                "program files (x86)",
-                "programdata",
-                "system",
-                "usr",
-                "var",
-                "etc",
-                "opt",
-                "lib",
-                "lib32",
-                "lib64",
-                "bin",
-                "sbin",
-                "boot",
-                "dev",
-                "proc",
-                "sys",
-                "run",
-                "snap",
-                "nix",
-            ]);
+        || top() && any(&SYSTEM);
     if noisy {
         return Some(true);
     }
@@ -363,7 +365,7 @@ impl Block {
     }
 
     /// The path of folder `i` into `into`, and where the next path starts.
-    fn path_into(&self, i: usize, into: &mut Vec<u8>) -> usize {
+    pub(crate) fn path_into(&self, i: usize, into: &mut Vec<u8>) -> usize {
         let mut at = self.restarts[i / RESTART] as usize;
         into.clear();
         for _ in i / RESTART * RESTART..=i {

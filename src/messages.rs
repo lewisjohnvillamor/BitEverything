@@ -1,7 +1,7 @@
 //! What the window tells the person at its foot, and what threads that do
 //! something away from the window tell it.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// What came of something done away from the window.
 #[derive(Debug, PartialEq)]
@@ -14,6 +14,8 @@ pub(super) enum News {
     // A new name for a file, whether it was entered, and where the file is
     // now or why it is not.
     Renamed(actions::Renaming, bool, Result<PathBuf, String>),
+    // Duplicates that are no longer in their place.
+    Gone(HashSet<PathBuf>),
 }
 
 /// How long a message stays.
@@ -104,6 +106,11 @@ impl App {
             News::Failed(text) => self.warn(text),
             News::Launched(path, reveal, result) => self.launched(path, reveal, result),
             News::Renamed(renaming, entered, to) => self.renamed(renaming, entered, to),
+            News::Gone(paths) => {
+                if let Some(view) = self.disk.as_mut().and_then(|d| d.duplicates.as_mut()) {
+                    view.gone(&paths);
+                }
+            }
         }
     }
 

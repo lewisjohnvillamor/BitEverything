@@ -42,8 +42,10 @@ You can always [build from source](#build-from-source).
 - Text inside files with `content:`: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, saved mail and web pages, with accented letters in any case. No copy or index of what files hold is kept. [What it reads and what it does not](docs/desktop.md#searching-inside-files).
 - Two switches in the footer, both off at first. **Inside files** has plain words looked for in documents, text and code too, listed after the names. **Pictures** does the same with the words in screenshots, scans and photos, in the folders you pick in Settings. They are read on your computer with what Windows and macOS have built in, or with `tesseract` on Linux, and those words are saved there. [How the switches work](docs/desktop.md#the-switches-in-the-footer).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
+- Find duplicate files in a folder or everywhere, compared byte for byte, and move the copies you select to the trash. One of each always stays. [How it decides](docs/desktop.md#duplicate-files).
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
+- On Windows, a USB drive with a search location on it can be ejected while the app runs, and its files stay in the index for when it is back. When a file cannot be renamed or moved because it is open, the message names the program that has it open.
 - Export every match as CSV or a list of paths.
 - A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
 - A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.
@@ -111,7 +113,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 
 Quotes make text literal: `"wow!"`, `"a|b"`. Without quotes, `!` is only special at the start of a word, and brackets with no `|` inside are text, so `report (1)` finds `Report (1).pdf`.
 
-When nothing matches, the app shows close matches: some of the words can be in the path of the folder, so `atlas readme` finds `Atlas/README.md`. The filters `ext:`, `size:`, `date:`, `path:`, `file:` and `folder:` and words left out still count. Searches with `content:`, `regex:` or `|` have no close matches.
+When nothing matches, the app shows close matches: some of the words can be in the path of the folder, so `atlas readme` finds `Atlas/README.md`. If there are none of those either, words with a typing mistake are changed to the nearest ones your files have, and a line under the search box says so: *No matches for “invocie”. Showing “invoice”.* A single word is also changed when that finds at least as many files as the close matches. Numbers, words in quotes and words left out are never changed. The filters `ext:`, `size:`, `date:`, `path:`, `file:` and `folder:` and words left out still count. Searches with `content:`, `regex:` or `|` have no close matches, but typing mistakes beside a `regex:` are put right.
 
 A filter that cannot be understood, such as `size:big` or `date:soon`, finds nothing and says why under the search box.
 
@@ -140,7 +142,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 ## Privacy
 
-BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, a search for duplicates, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
 
 ## BitEverything Pro
 

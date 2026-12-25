@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     rename::{self, rename},
-    trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
+    trash::{self, MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
 use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 
@@ -15,7 +15,7 @@ const MOST: usize = 100;
 /// How many rows Ctrl A picks at most. Each one's path is kept.
 const ALL: usize = 100_000;
 /// Height of the bar shown while several rows are picked.
-const BAR: f32 = 46.;
+pub(super) const BAR: f32 = 46.;
 
 /// A file whose name is being typed anew in its row.
 #[derive(Debug, PartialEq)]
@@ -101,7 +101,7 @@ pub(super) fn lines(paths: &[PathBuf]) -> String {
     all.join("\n")
 }
 
-fn name(path: &Path) -> String {
+pub(super) fn name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -116,6 +116,25 @@ pub(super) fn quoted(path: &Path) -> String {
     }
     let start: String = name.chars().take(38).collect();
     format!("“{start}…”")
+}
+
+/// Two searches in quotes, cut to where they differ if there is no room for
+/// all of both.
+pub(super) fn apart(typed: &str, shown: &str) -> [String; 2] {
+    const ROOM: usize = 28;
+    let both = [typed, shown].map(|text| text.chars().collect::<Vec<_>>());
+    let same = both[0].iter().zip(&both[1]).take_while(|(a, b)| a == b);
+    let same = &both[0][..same.count()];
+    let word = same.iter().rposition(|c| c.is_whitespace());
+    let from = word.map_or(0, |space| space + 1);
+    let long = both.iter().any(|text| text.len() > ROOM);
+    both.map(|text| {
+        let from = if long { from } else { 0 };
+        let part: String = text[from..].iter().take(ROOM).collect();
+        let before = if from > 0 { "…" } else { "" };
+        let after = if text.len() > from + ROOM { "…" } else { "" };
+        format!("“{before}{part}{after}”")
+    })
 }
 
 fn items(n: usize) -> String {
@@ -134,8 +153,13 @@ fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What became of moving `paths` to the trash, in a sentence.
-fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>) -> News {
+/// What became of moving `paths` to the trash, in a sentence. Only the first
+/// that stays is named, so `why` may take its time to say more of it.
+pub(super) fn moved(
+    paths: &[PathBuf],
+    mut each: impl FnMut(&Path) -> Result<Went, String>,
+    why: impl FnOnce(&Path, String) -> String,
+) -> News {
     let mut stayed: Option<(&Path, String)> = None;
     let mut lost = vec![];
     let mut done = 0;
@@ -147,6 +171,7 @@ fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>)
             Err(_) => {}
         }
     }
+    let stayed = stayed.map(|(path, e)| (path, why(path, e)));
     // What cannot be brought back comes first.
     let lost = match &lost[..] {
         [] => String::new(),
@@ -273,9 +298,18 @@ fn pick_file() -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Which view an item is in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum From {
+    List,
+    /// It goes into a folder on Enter and has no row to rename.
+    Usage,
+    /// There the space selects a file.
+    Duplicates,
+}
+
 /// What a right click offers for `n` items, `folders` of which are folders.
-/// The disk usage view goes into a folder on Enter and has no row to rename.
-pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option<Action> {
+pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, from: From) -> Option<Action> {
     ui.set_min_width(190.);
     let one = n == 1;
     let folder = one && folders == 1;
@@ -296,7 +330,7 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
     }
     let count = items(n);
     if one {
-        let inside = usage && folder;
+        let inside = from == From::Usage && folder;
         if inside {
             entry(ui, "Look inside", OPEN_KEY, Action::Usage);
         }
@@ -304,10 +338,17 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
         if shell::OPEN_WITH && !folder {
             entry(ui, "Open with…", "", Action::OpenWith);
         }
-        entry(ui, "Preview", "Space", Action::Preview);
+        let key = match from {
+            From::Duplicates => "F3",
+            _ => "Space",
+        };
+        entry(ui, "Preview", key, Action::Preview);
         entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
-        if folder && !usage {
+        if folder && !inside {
             entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
+        }
+        if folder {
+            entry(ui, "Find duplicates", "", Action::Duplicates);
         }
     } else {
         entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
@@ -330,7 +371,7 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
     entry(ui, path, &format!("{MOD} Shift C"), Action::Copy);
     entry(ui, name, "", Action::CopyNames);
     ui.separator();
-    if one && !usage {
+    if one && from == From::List {
         entry(ui, "Rename", "F2", Action::Rename);
     }
     let key = if MAC { "Cmd Delete" } else { "Delete" };
@@ -581,11 +622,12 @@ impl App {
 
     /// Room at the foot of the table for the bar of a selection.
     pub(super) fn bar_height(&self) -> f32 {
-        if self.many() && !self.quick && self.disk.is_none() {
-            BAR
-        } else {
-            0.
-        }
+        let view = self.disk.as_ref().map(|d| d.duplicates.as_ref());
+        let shown = match view {
+            Some(view) => view.is_some_and(|v| v.barred()),
+            None => self.many() && !self.quick,
+        };
+        if shown { BAR } else { 0. }
     }
 
     /// How many are picked and how large they are.
@@ -656,7 +698,12 @@ impl App {
 
     /// What a right click offers for what is picked.
     pub(super) fn menu(&self, ui: &mut Ui) -> Option<Action> {
-        menu(ui, self.selection.len(), self.selection.folders(), false)
+        menu(
+            ui,
+            self.selection.len(),
+            self.selection.folders(),
+            From::List,
+        )
     }
 
     pub(super) fn action(&mut self, ctx: &Context, action: Action) {
@@ -683,7 +730,7 @@ impl App {
         }
         let by_name = matches!(
             action,
-            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage
+            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage | Action::Duplicates
         );
         if !by_name && !self.all_reachable(&paths) {
             return;
@@ -762,6 +809,7 @@ impl App {
                 self.show_row(ctx);
             }
             Action::Usage => self.show_usage(ctx, Some(paths[0].clone())),
+            Action::Duplicates => self.show_duplicates(ctx, Some(paths[0].clone())),
             Action::Trash => {
                 // One may come from elsewhere than the list, several never do.
                 let folders = match &paths[..] {
@@ -960,24 +1008,27 @@ impl App {
         ui: &mut Ui,
         paths: &[PathBuf],
         folders: bool,
+        twins: Option<&Arc<Vec<duplicates::Going>>>,
     ) -> bool {
         some(ui, &paths.iter().collect::<Vec<_>>(), self.home.as_deref());
         let about = format!(
             "{}{}",
-            if folders {
-                "Folders go with everything in them. "
-            } else {
-                ""
+            match twins {
+                _ if folders => "Folders go with everything in them. ",
+                Some(_) => "Each goes only if a copy of it is still there. ",
+                None => "",
             },
             promise(paths.len() == 1),
         );
         ui.label(RichText::new(about).size(12.).color(muted()));
         let (go, cancel) = self.choice(ui, MOVE_TO_TRASH);
-        if go {
+        if go && let Some(going) = twins {
+            self.move_twins(ctx, going);
+        } else if go {
             let (paths, send, ctx) = (paths.to_vec(), self.news.0.clone(), ctx.clone());
             // A large folder or a slow disk does not hold up the window.
             std::thread::spawn(move || {
-                let _ = send.send(moved(&paths, trash));
+                let _ = send.send(moved(&paths, trash, trash::named));
                 ctx.request_repaint();
             });
         }
@@ -1364,16 +1415,19 @@ mod tests {
     fn the_message_says_what_stayed() {
         let all = paths(&["/a/one.txt", "/a/two.txt", "/a/three.txt"]);
         let (done, failed) = (News::Done, |s: &str| News::Failed(s.into()));
+        fn told(paths: &[PathBuf], each: impl FnMut(&Path) -> Result<Went, String>) -> News {
+            moved(paths, each, |_, e| e)
+        }
         assert_eq!(
-            moved(&all[..1], |_| Ok(Went::ToTrash)),
+            told(&all[..1], |_| Ok(Went::ToTrash)),
             done(format!("Moved “one.txt” to the {TRASH}"))
         );
         assert_eq!(
-            moved(&all, |_| Ok(Went::ToTrash)),
+            told(&all, |_| Ok(Went::ToTrash)),
             done(format!("Moved 3 items to the {TRASH}"))
         );
         assert_eq!(
-            moved(&all[..1], |_| Err("No.".into())),
+            told(&all[..1], |_| Err("No.".into())),
             failed("“one.txt” was not moved. No.")
         );
         let two = |p: &Path| {
@@ -1384,18 +1438,18 @@ mod tests {
             }
         };
         assert_eq!(
-            moved(&all, two),
+            told(&all, two),
             failed("Moved 2 of 3 items. “two.txt” was not moved. No.")
         );
         // One deleted for good is never said to have moved.
         assert_eq!(
-            moved(&all[..1], |_| Ok(Went::ForGood)),
+            told(&all[..1], |_| Ok(Went::ForGood)),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it."
             ))
         );
         assert_eq!(
-            moved(&all, |_| Ok(Went::ForGood)),
+            told(&all, |_| Ok(Went::ForGood)),
             failed(&format!(
                 "3 items were deleted for good. The {TRASH} did not take them."
             ))
@@ -1406,18 +1460,24 @@ mod tests {
             _ => Ok(Went::ToTrash),
         };
         assert_eq!(
-            moved(&all, some),
+            told(&all, some),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 3 items. “two.txt” was not moved. No."
             ))
         );
         assert_eq!(
-            moved(&[all[0].clone(), all[2].clone()], some),
+            told(&[all[0].clone(), all[2].clone()], some),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 2 items."
             ))
+        );
+        // More is asked of the one that is shown, and of no other.
+        let named = |p: &Path, e: String| format!("{e} {}", p.display());
+        assert_eq!(
+            moved(&all, |_| Err("No.".into()), named),
+            failed("Moved 0 of 3 items. “one.txt” was not moved. No. /a/one.txt")
         );
     }
 

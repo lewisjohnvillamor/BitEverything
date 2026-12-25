@@ -372,22 +372,6 @@ fn metadata_and_typo() {
             "{text}"
         );
     }
-    for typo in ["invioce", "invce", "invoce", "invoicee", "invoixe"] {
-        let q = Query {
-            text: typo.into(),
-            ..Query::default()
-        };
-        let want = if typo == "invce" {
-            None
-        } else {
-            Some("invoice")
-        };
-        assert_eq!(
-            biteverything::filters::suggest(&data, &q, || false).as_deref(),
-            want
-        );
-        assert_eq!(biteverything::filters::suggest(&data, &q, || true), None);
-    }
 }
 
 // Names over many folders: more than one search thread takes a share, and

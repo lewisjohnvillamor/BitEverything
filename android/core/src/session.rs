@@ -9,7 +9,6 @@ use crate::{
     texts::{Found, Next, Of, Texts, arrange},
 };
 use biteverything::{
-    filters,
     index::{self, Kind, Settings, Snapshot},
     opened::{self, Keeper, Opened},
     report::{self, Usage},
@@ -384,19 +383,22 @@ impl Session {
         );
         let files = match &ask.inside {
             Some(text) if !readable(&ask.query, text) => no_files(&snapshot, Duration::ZERO, false),
-            _ if loose => ask.query.loosely(snapshot, || false).unwrap_or_default(),
+            _ if loose => ask.query.meant(snapshot, || false).unwrap_or_default(),
             _ => ask.query.search(snapshot, || false).unwrap_or_default(),
         };
         if let Some(problem) = files.problem {
             return Err(problem);
         }
         let mut out = std::fs::File::create(file).map(std::io::BufWriter::new);
-        let done = out.as_mut().map_err(|e| export::reason(e)).and_then(|out| {
-            export::table(&files, out)
-                .and_then(|()| export::more(&texts, out))
-                .and_then(|()| std::io::Write::flush(out))
-                .map_err(|e| export::reason(&e))
-        });
+        let done = out
+            .as_mut()
+            .map_err(|e| export::reason(e, file))
+            .and_then(|out| {
+                export::table(&files, out)
+                    .and_then(|()| export::more(&texts, out))
+                    .and_then(|()| std::io::Write::flush(out))
+                    .map_err(|e| export::reason(&e, file))
+            });
         done.map(|()| texts.len() + files.hits.len())
     }
 
@@ -670,10 +672,8 @@ fn answer(
         last = Some((query.clone(), basis));
         let nothing = results.total == 0 && results.problem.is_none() && inside.is_none();
         if nothing && !snapshot.scanning {
-            if let Some(near) = query.loosely(snapshot.clone(), stale) {
+            if let Some(near) = query.meant(snapshot.clone(), stale) {
                 results = near;
-            } else {
-                results.suggestion = filters::suggest(snapshot, query, stale);
             }
             if stale() {
                 continue;

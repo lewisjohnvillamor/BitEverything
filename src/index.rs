@@ -1,5 +1,6 @@
 //! Immutable per-directory blocks let searches keep reading while a folder changes.
 use crate::{
+    eject::{self, Hold},
     folders::{Block, Folder, Folders, Place, Run, View},
     ntfs::{self, Mend, Volume},
     pace::{Allowance, Changes, MOST, rest},
@@ -302,7 +303,7 @@ fn voiced(kana: char, half: bool) -> Option<char> {
     char::from_u32(to)
 }
 
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
 
@@ -801,9 +802,13 @@ fn read(
     let leaves = settings.leaves(&path);
     #[cfg(unix)]
     let mut listed = Vec::new();
-    for item in fs::read_dir(&path)? {
+    for (i, item) in fs::read_dir(&path)?.enumerate() {
         if stop.load(Ordering::Relaxed) {
             break;
+        }
+        // A drive being ejected waits for this. What was listed is not all.
+        if i % 256 == 255 && eject::leaving(&path) {
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let Ok(file) = item else {
             *skipped += 1;
@@ -1343,7 +1348,12 @@ fn load(
     #[cfg(test)]
     drives::looked(path);
     #[cfg(test)]
+    drives::stuck(path);
+    #[cfg(test)]
     if drives::missed(path) {
+        return (None, Loaded::Gone);
+    }
+    if eject::leaving(path) {
         return (None, Loaded::Gone);
     }
     // Linux needs one watch per folder. Ask just before reading each one,
@@ -1504,6 +1514,10 @@ struct Shard<'a> {
     stop: &'a AtomicBool,
     roots: &'a [PathBuf],
     tree: Tree,
+    // Word of the drive being ejected, where the system gives any, and whether
+    // it was asked to since a location there was last found.
+    hold: Option<Hold>,
+    asked: bool,
     // Folders a scan has still to read.
     pending: Queue,
     // Folders found since by other means. They are read in the background,
@@ -1638,6 +1652,31 @@ impl Shard<'_> {
                 next,
             });
         }
+    }
+
+    // The drive is being ejected, or is gone. Close all there is open on it, and
+    // set what was known of its locations aside as for one that was unplugged.
+    fn let_go(&mut self, volume: &mut Option<Volume>) {
+        *volume = None;
+        self.tree.watcher = Watcher::new();
+        self.tree.watch_failed =
+            self.tree.watcher.is_none() && !cfg!(any(target_os = "linux", target_os = "android"));
+        // Whoever ejects it need not wait for the rest.
+        if let Some(hold) = &mut self.hold {
+            hold.close();
+        }
+        for root in self.roots {
+            if self.tree.dirs.contains(root) {
+                self.retire(root);
+                self.tree.remove(root);
+            }
+        }
+        self.unline();
+        // What was still to be read is found again once the drive is back.
+        (self.pending, self.found) = (Queue::default(), Found::default());
+        self.journal = None;
+        self.tree.dirs.drop_ids();
+        trace(|| format!("{:?}: let go of", self.roots));
     }
 
     // Keep the place in `order` where comparing or reading this location ends
@@ -2413,6 +2452,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
     let bare = std::env::var_os("BIT_NO_JOURNAL").is_some_and(|v| !v.is_empty());
     #[cfg(test)]
     let bare = bare || drives::bare(&roots[0]);
+    // Before anything there is opened.
+    let hold = Hold::on(&roots[0]);
     let mut volume = match bare {
         true => None,
         false => Volume::open(&roots[0]),
@@ -2448,6 +2489,8 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             surveyed: HashMap::new(),
             dated: Mutex::default(),
         },
+        hold,
+        asked: false,
         pending: Queue::default(),
         found: Found::default(),
         changes: Changes::default(),
@@ -2677,6 +2720,31 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         if stop.load(Ordering::Relaxed) {
             return;
         }
+        let there = roots.iter().any(|root| s.tree.dirs.contains(root));
+        if s.hold.is_none() && s.asked != there {
+            s.asked = there;
+            s.hold = roots
+                .iter()
+                .find(|root| s.tree.dirs.contains(root))
+                .and_then(|root| Hold::on(root));
+        }
+        if let Some(hold) = &mut s.hold {
+            let (leaving, gone) = (hold.leaving(), hold.gone());
+            let back = !leaving && !gone && !hold.open();
+            if back {
+                hold.reopen();
+            } else if gone || hold.open() && hold.asked() {
+                s.let_go(&mut volume);
+                (changed, catching, tries) = (true, false, 0);
+            }
+            if gone {
+                (s.hold, s.asked) = (None, false);
+            }
+            // It is there again, or another one is already.
+            if back || gone {
+                looked = Instant::now().checked_sub(LOOK).unwrap_or(looked);
+            }
+        }
         let waiting = before.is_some_and(|b| !b.load(Ordering::Relaxed));
         // A scan ends once every folder there was has been read. What is
         // reported or found meanwhile is taken in beside it and after it, or
@@ -2868,7 +2936,13 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             // that resumes, a handful after that.
             let (to, read) = match v.journal() {
                 Some((same, until)) if same == id => {
-                    ntfs::follow(from, until, stop, |from| v.changes(id, from, &mut known))
+                    ntfs::follow(from, until, stop, |from| {
+                        // An eject waits for this, however much there is to read.
+                        match eject::leaving(&roots[0]) {
+                            true => Err(io::ErrorKind::Interrupted.into()),
+                            false => v.changes(id, from, &mut known),
+                        }
+                    })
                 }
                 _ => (from, false),
             };

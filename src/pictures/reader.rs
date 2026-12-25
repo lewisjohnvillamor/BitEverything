@@ -3,7 +3,10 @@ use super::{
     Engine,
     machine::{Pause, Pauses},
 };
-use crate::ocr::{self, Refused};
+use crate::{
+    eject,
+    ocr::{self, Refused},
+};
 use std::{
     collections::{HashSet, VecDeque},
     fs::File,
@@ -381,6 +384,11 @@ impl Work {
                 lock(&self.shared.control).progress.read += 1;
                 return Ok(false);
             }
+            Loaded::Away => {
+                // The shelf offers it again should the drive stay after all.
+                self.wait(Some(Duration::from_secs(1)), false)?;
+                return Ok(false);
+            }
             Loaded::Halted => {
                 self.queue.push_front(picture);
                 return Ok(false);
@@ -524,6 +532,8 @@ enum Loaded {
     Known,
     /// Not as the index says, or not to be had now.
     Passed,
+    /// Its drive is being ejected.
+    Away,
     Halted,
 }
 
@@ -535,6 +545,10 @@ fn load(
     known: impl FnOnce(&mut Picture, &File) -> Go<Option<bool>>,
 ) -> Go<Loaded> {
     const PIECE: u64 = 1 << 20;
+    // A drive being ejected waits for this to end.
+    let Some(pass) = eject::pass(&picture.path) else {
+        return Ok(Loaded::Away);
+    };
     let Ok(mut file) = ocr::open(&picture.path) else {
         return Ok(Loaded::Passed);
     };
@@ -557,6 +571,9 @@ fn load(
     loop {
         if halt() {
             return Ok(Loaded::Halted);
+        }
+        if pass.leaving() {
+            return Ok(Loaded::Away);
         }
         match (&mut file).take(PIECE).read_to_end(&mut bytes) {
             Ok(0) => break,
