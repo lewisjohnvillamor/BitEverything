@@ -1348,6 +1348,8 @@ fn load(
     #[cfg(test)]
     drives::looked(path);
     #[cfg(test)]
+    drives::stuck(path);
+    #[cfg(test)]
     if drives::missed(path) {
         return (None, Loaded::Gone);
     }
@@ -2731,7 +2733,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
             let back = !leaving && !gone && !hold.open();
             if back {
                 hold.reopen();
-            } else if gone || leaving && hold.open() {
+            } else if gone || hold.open() && hold.asked() {
                 s.let_go(&mut volume);
                 (changed, catching, tries) = (true, false, 0);
             }

@@ -73,6 +73,17 @@ impl Drop for Missed {
     }
 }
 
+// Reading a folder of this name on a drive that is ejected takes for as long
+// as this file stands beside the drive.
+pub fn stuck(path: &Path) {
+    if path.ends_with("drive/stuck") && path.to_string_lossy().contains(eject::MADE) {
+        let until = path.parent().unwrap().with_file_name("wait");
+        while until.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(tag: &str) -> Self {
@@ -946,5 +957,34 @@ fn an_eject_does_not_wait_for_a_scan_to_end() {
         until("the rest of it", || {
             !now().scanning && held(&now(), &drive) == disk(&drive)
         });
+    });
+}
+
+// One folder takes longer to read than an eject waits, so it is refused before
+// the index gets to look. The folders passed over meanwhile are not deleted.
+#[test]
+fn an_eject_refused_during_a_long_read_loses_no_folder() {
+    use eject::{News, tell};
+    let tmp = Temp::new("bit-slow-bit-bare-bit-eject-stuck-");
+    let drive = tmp.0.join("drive");
+    // Made first, as folders are mostly read in that order.
+    fs::create_dir_all(drive.join("stuck")).unwrap();
+    for i in 0..400 {
+        fs::create_dir_all(drive.join(format!("{i}/sub"))).unwrap();
+    }
+    let wait = tmp.0.join("wait");
+    fs::write(&wait, "").unwrap();
+    counted(&drive);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the long read", || counted(&drive.join("stuck")).0 > 0);
+        let took = tell(&drive, News::Removal);
+        assert!(took >= Duration::from_secs(2), "nothing was read: {took:?}");
+        tell(&drive, News::Refused);
+        fs::remove_file(&wait).unwrap();
+        until("every folder", || {
+            !now().scanning && held(&now(), &drive) == disk(&drive)
+        });
+        fs::write(drive.join("399/sub/after.txt"), "1").unwrap();
+        until("a later change", || held(&now(), &drive) == disk(&drive));
     });
 }

@@ -295,7 +295,7 @@ pub fn reason(e: &io::Error, file: &Path) -> String {
     match e.kind() {
         // Windows can say the same of a file that is only open elsewhere.
         #[cfg(windows)]
-        io::ErrorKind::PermissionDenied if file.exists() => crate::holders::of(file)
+        io::ErrorKind::PermissionDenied if file.exists() => crate::holders::or_denied(file)
             .unwrap_or_else(|| {
                 "It may be open in another program, or you do not have permission to write there."
                     .into()

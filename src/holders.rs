@@ -7,7 +7,7 @@ use std::path::Path;
 /// Who has a file open, in words that can be shown.
 #[derive(Debug, Default, PartialEq)]
 struct Holders {
-    /// What a person can close.
+    /// What a person can close, if need be as whoever started it.
     programs: Vec<String>,
     /// Services and other parts of Windows, which nobody can.
     services: Vec<String>,
@@ -22,6 +22,18 @@ struct Holders {
 /// take a few seconds, so not for the window's own thread.
 #[cfg(windows)]
 pub fn of(path: &Path) -> Option<String> {
+    said(&ask(path)?)
+}
+
+/// The same where Windows only said that access was denied. It says so of a
+/// file that is open and of one this user may not change, so both are named.
+#[cfg(windows)]
+pub fn or_denied(path: &Path) -> Option<String> {
+    said_or_denied(&ask(path)?)
+}
+
+#[cfg(windows)]
+fn ask(path: &Path) -> Option<Holders> {
     // Windows would look at the file beside it.
     if !crate::rename::reachable(path) || !path.is_file() {
         return None;
@@ -31,25 +43,37 @@ pub fn of(path: &Path) -> Option<String> {
     // It ends by itself, and what it started with it, also if that is late.
     std::thread::spawn(move || tell.send(system::ask(&path)));
     let wait = std::time::Duration::from_secs(2);
-    said(&told.recv_timeout(wait).ok()??)
+    told.recv_timeout(wait).ok()?
 }
 
-fn said(who: &Holders) -> Option<String> {
-    let list = |all: &[String], more: bool| match all {
+fn list(all: &[String], more: bool) -> String {
+    match all {
         [one] if !more => one.clone(),
         [one] => format!("{one} and others"),
         [one, two] if !more => format!("{one} and {two}"),
         [one, two, ..] => format!("{one}, {two} and others"),
         [] => String::new(),
-    };
-    let (programs, services) = (&who.programs[..], &who.services[..]);
-    let more = programs.len() > 2 || !services.is_empty() || who.unnamed;
-    if !programs.is_empty() {
-        let names = list(programs, more);
-        return Some(format!(
-            "It is open in {names}. Close it there and try again."
-        ));
     }
+}
+
+// The programs a person can close, if there are any.
+fn open_in(who: &Holders) -> Option<String> {
+    let more = who.programs.len() > 2 || !who.services.is_empty() || who.unnamed;
+    (!who.programs.is_empty()).then(|| format!("It is open in {}.", list(&who.programs, more)))
+}
+
+fn said_or_denied(who: &Holders) -> Option<String> {
+    let open = open_in(who)?;
+    Some(format!(
+        "{open} If closing it there does not help, you may not have permission to write there."
+    ))
+}
+
+fn said(who: &Holders) -> Option<String> {
+    if let Some(open) = open_in(who) {
+        return Some(format!("{open} Close it there and try again."));
+    }
+    let services = &who.services[..];
     if who.unnamed {
         return None;
     }
@@ -168,10 +192,12 @@ mod system {
                 "" => program(process).unwrap_or_default(),
                 _ => name,
             };
-            who.add(
-                &name,
-                [RmService, RmCritical].contains(&one.ApplicationType),
-            );
+            // What this user may not end is called critical, be it part of
+            // Windows or only a program that runs as an administrator. No
+            // program a person started is in session 0.
+            let kind = one.ApplicationType;
+            let service = kind == RmService || kind == RmCritical && one.TSSessionId == 0;
+            who.add(&name, service);
         }
         who
     }
@@ -192,6 +218,29 @@ mod system {
         };
         let path = PathBuf::from(std::ffi::OsString::from_wide(path.get(..len as usize)?));
         (ok != 0).then(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?
+    }
+
+    #[test]
+    fn a_program_run_as_administrator_is_no_service() {
+        let one = |name: &str, kind, session| {
+            let mut one = RM_PROCESS_INFO {
+                ApplicationType: kind,
+                TSSessionId: session,
+                ..Default::default()
+            };
+            for (to, c) in one.strAppName.iter_mut().zip(name.encode_utf16()) {
+                *to = c;
+            }
+            one
+        };
+        let who = sorted(&[
+            one("Notepad++", RmCritical, 1),
+            one("Local Security Authority Process", RmCritical, 0),
+            one("Windows Search", RmService, 0),
+        ]);
+        assert_eq!(who.programs, ["Notepad++"]);
+        let services = ["Local Security Authority Process", "Windows Search"];
+        assert_eq!(who.services, services);
     }
 }
 
@@ -264,6 +313,19 @@ pub mod tests {
             ..who(&["Word"], &[])
         };
         assert_eq!(says(&both), says(&who(&["Word"], &[])));
+    }
+
+    #[test]
+    fn a_program_is_not_blamed_for_a_lack_of_permission() {
+        let word = "It is open in Word. If closing it there does not help, you may not have \
+            permission to write there.";
+        assert_eq!(said_or_denied(&who(&["Word"], &[])).unwrap(), word);
+        // Nothing here would help to close these.
+        let own = Holders {
+            own: true,
+            ..who(&[], &["Backup"])
+        };
+        assert_eq!(said_or_denied(&own), None);
     }
 
     #[test]

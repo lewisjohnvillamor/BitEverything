@@ -50,6 +50,8 @@ struct Drive {
     // The folder it is mounted at, such as `E:\`.
     top: PathBuf,
     leaving: AtomicBool,
+    // It was at some time since the index last took it up.
+    asked: AtomicBool,
     gone: AtomicBool,
     // How many hold a pass.
     passes: AtomicUsize,
@@ -170,8 +172,10 @@ impl Drive {
             News::Unlocked => until[1] = None,
             News::Gone => self.gone.store(true, SeqCst),
         }
-        self.leaving
-            .store(until.iter().any(Option::is_some), SeqCst);
+        let leaving = until.iter().any(Option::is_some);
+        // First, so that whoever finds it leaving finds this as well.
+        self.asked.fetch_or(leaving, SeqCst);
+        self.leaving.store(leaving, SeqCst);
         if matches!(news, News::Removal | News::Lock) {
             #[cfg(windows)]
             system::step_off(&self.top);
@@ -236,6 +240,11 @@ impl Hold {
     pub fn leaving(&self) -> bool {
         self.drive.leaving()
     }
+    /// Whether it was being ejected at any time since it was opened. Folders
+    /// were passed over then, even if it stays after all.
+    pub fn asked(&self) -> bool {
+        self.drive.asked.load(SeqCst)
+    }
     /// It was removed. Another one may come in its place.
     pub fn gone(&self) -> bool {
         self.drive.gone.load(SeqCst)
@@ -249,6 +258,8 @@ impl Hold {
         self.pass = None;
     }
     pub fn reopen(&mut self) {
+        // An eject that begins from here on is seen to by the next look.
+        self.drive.asked.store(false, SeqCst);
         self.pass = self.drive.pass();
     }
 }
@@ -433,8 +444,10 @@ mod tests {
         });
         tell(&top, News::Refused);
         assert!(pass(&file).is_some());
+        // Also when that is all the index gets to see.
+        assert!(hold.asked() && !hold.leaving());
         hold.reopen();
-        assert!(hold.open());
+        assert!(hold.open() && !hold.asked());
     }
 
     #[test]

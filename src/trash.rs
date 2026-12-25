@@ -53,8 +53,7 @@ pub fn trash(path: &Path) -> Result<Went, String> {
     }
     // Nothing is claimed that did not happen.
     #[cfg(windows)]
-    return (system::trash(path).verdict(path.symlink_metadata().is_ok()))
-        .map_err(|said| name_holder(said, || crate::holders::of(path)));
+    return system::trash(path).verdict(path.symlink_metadata().is_ok());
     #[cfg(not(windows))]
     {
         system::trash(path)?;
@@ -62,6 +61,18 @@ pub fn trash(path: &Path) -> Result<Went, String> {
             return Err(format!("The {TRASH} did not take it."));
         }
         Ok(Went::ToTrash)
+    }
+}
+
+/// What `trash` said of `path`, with the program that has it open if that is
+/// why it stays. Asking can take a few seconds, so only for what is shown.
+pub fn named(path: &Path, said: String) -> String {
+    #[cfg(windows)]
+    return name_holder(said, || crate::holders::of(path));
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        said
     }
 }
 
@@ -962,7 +973,7 @@ mod tests {
         let file = dir.join("open.txt");
         fs::write(&file, "keep me").unwrap();
         let held = crate::holders::tests::Held::new(&file);
-        let said = trash(&file).unwrap_err();
+        let said = named(&file, trash(&file).unwrap_err());
         println!("Recycle Bin: a file in use, {said}");
         assert!(said.starts_with("It is open in "), "{said}");
         assert_ne!(said, crate::rename::IN_USE, "the program is not named");
