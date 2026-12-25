@@ -947,6 +947,7 @@ fn an_eject_does_not_wait_for_a_scan_to_end() {
         until("the scan to begin", || now().folders() > 100);
         let took = tell(&drive, News::Removal);
         let known = now().folders();
+        eprintln!("let go of after {took:.1?}");
         assert!(
             took < Duration::from_secs(2),
             "it was let go after {took:?}"

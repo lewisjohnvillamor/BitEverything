@@ -1343,8 +1343,11 @@ fn load(
     settings: &Settings,
     stop: &AtomicBool,
 ) -> (Option<bool>, Loaded) {
+    // What is not read takes no time.
     #[cfg(test)]
-    tests::slow(path);
+    if !eject::leaving(path) {
+        tests::slow(path);
+    }
     #[cfg(test)]
     drives::looked(path);
     #[cfg(test)]

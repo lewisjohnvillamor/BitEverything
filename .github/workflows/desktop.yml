@@ -4,34 +4,32 @@ on:
 permissions:
   contents: read
 jobs:
-  turns:
-    name: Turns / ${{ matrix.code }} ${{ matrix.part }}
-    runs-on: windows-latest
-    timeout-minutes: 55
+  mac:
+    name: Eject / ${{ matrix.code }}
+    runs-on: macos-15
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        code: [old, new, nohold]
-        part: [1, 2]
+        code: [before, after]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ matrix.code == 'old' && 'ee8ce1e88d1506f61888f1cec4ddef0136861a9a' || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - shell: bash
         env:
           CODE: ${{ matrix.code }}
         run: |
-          sed -i 's/bit-slow-bit-bare-bit-undated-turns-/bit-slow-bit-undated-turns-/' src/index/drives.rs
-          grep -c 'bit-slow-bit-undated-turns-' src/index/drives.rs
-          if [ "$CODE" = nohold ]; then
-            sed -i 's/let hold = Hold::on(&roots\[0\]);/let hold: Option<Hold> = None;/; s/if s.hold.is_none() \&\& s.asked != there/if false \&\& s.asked != there/' src/index.rs
-            test "$(git diff --numstat src/index.rs | cut -f1)" = 2
+          if [ "$CODE" = before ]; then
+            perl -0pi -e 's/if !eject::leaving\(path\) \{\n\s*tests::slow\(path\);\n\s*\}/tests::slow(path);/' src/index.rs
+            test "$(git diff --numstat | wc -l)" = 1
           fi
           cargo test --locked --no-default-features --lib --no-run
-          for i in $(seq 40); do
-            BIT_TRACE=1 cargo test --locked --no-default-features --lib -- --nocapture every_location_on > out.txt 2>&1 || true
-            echo "RUN $(grep -a 'in .* stays' out.txt | head -1) | backs $(grep -a -c 'back, journal' out.txt) caught $(grep -a -c 'caught up' out.txt) checked $(grep -a -c 'checked ' out.txt)"
-            if grep -qa "not compared" out.txt && [ ! -e shown ]; then touch shown; cat out.txt; fi
+          # Beside the other index tests, as in a full run.
+          for i in 1 2 3; do
+            cargo test --locked --no-default-features --lib -- --nocapture index::drives 2>&1 | grep -a "let go\|FAILED\|panicked\|result:" || true
+          done
+          for i in $(seq 15); do
+            cargo test --locked --no-default-features --lib -- --nocapture an_eject_does_not 2>&1 | grep -a "let go\|panicked" || true
           done
