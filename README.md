@@ -111,7 +111,7 @@ Searches ignore case and accents. Every word must appear in the name, in any ord
 
 Quotes make text literal: `"wow!"`, `"a|b"`. Without quotes, `!` is only special at the start of a word, and brackets with no `|` inside are text, so `report (1)` finds `Report (1).pdf`.
 
-When nothing matches, the app shows close matches: some of the words can be in the path of the folder, so `atlas readme` finds `Atlas/README.md`. The filters `ext:`, `size:`, `date:`, `path:`, `file:` and `folder:` and words left out still count. Searches with `content:`, `regex:` or `|` have no close matches.
+When nothing matches, the app shows close matches: some of the words can be in the path of the folder, so `atlas readme` finds `Atlas/README.md`. If there are none of those either, words with a typing mistake are changed to the nearest ones your files have, and a line under the search box says so: *No matches for “invocie”. Showing “invoice”.* Numbers, words in quotes and words left out are never changed. The filters `ext:`, `size:`, `date:`, `path:`, `file:` and `folder:` and words left out still count. Searches with `content:`, `regex:` or `|` have no close matches, but typing mistakes beside a `regex:` are put right.
 
 A filter that cannot be understood, such as `size:big` or `date:soon`, finds nothing and says why under the search box.
 

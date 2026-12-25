@@ -854,13 +854,21 @@ fn extended(name: &[u8], extensions: &[String]) -> bool {
     })
 }
 
+/// A query with typing mistakes, and what was searched for instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corrected {
+    pub typed: String,
+    pub shown: String,
+}
+
 #[derive(Default)]
 pub struct Results {
     pub snapshot: Arc<Snapshot>,
     pub total: usize,
-    pub suggestion: Option<String>,
     /// No name has what was typed. These are what it may have meant.
     pub loose: bool,
+    /// The words were changed to find these, which are `loose` too.
+    pub corrected: Option<Corrected>,
     /// The page. What was found inside files comes last and once all names are
     /// on it, however many that makes.
     pub hits: Vec<Hit>,
@@ -909,6 +917,7 @@ impl Results {
             spare: self.spare.clone(),
             folders: self.folders.clone(),
             loose: self.loose,
+            corrected: self.corrected.clone(),
             problem: self.problem.clone(),
             totals: self.totals.clone(),
             read: self.read.clone(),
@@ -1416,7 +1425,7 @@ impl Query {
         folders.sort_unstable();
         let spare = self.split(&mut hits);
         Some(Results {
-            suggestion: None,
+            corrected: None,
             partial: false,
             loose: false,
             problem: None,
@@ -1957,7 +1966,7 @@ impl Query {
         hits.sort_unstable_by(|a, b| order.compare(a, b));
         let spare = self.split(&mut hits);
         Some(Results {
-            suggestion: None,
+            corrected: None,
             partial: false,
             loose: false,
             problem: None,

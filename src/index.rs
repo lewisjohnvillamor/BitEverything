@@ -302,7 +302,7 @@ fn voiced(kana: char, half: bool) -> Option<char> {
     char::from_u32(to)
 }
 
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
 

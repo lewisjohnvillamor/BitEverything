@@ -1,0 +1,243 @@
+//! Queries with typing mistakes, and what is searched for instead.
+use biteverything::{
+    index::{Directory, Kind, Snapshot},
+    search::{Query, Results},
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+fn data(folders: &[(&str, &[&str])]) -> Arc<Snapshot> {
+    let dirs = folders.iter().map(|(path, names)| {
+        let mut dir = Directory::new(Arc::from(Path::new(path)));
+        for name in *names {
+            dir.push(name, !name.contains('.'), 10, 1_700_000_000);
+        }
+        dir
+    });
+    Arc::new(Snapshot::from_dirs(dirs.collect()))
+}
+
+fn q(text: &str) -> Query {
+    Query {
+        text: text.into(),
+        ..Query::default()
+    }
+}
+
+fn found(query: &Query, data: &Arc<Snapshot>) -> Option<Results> {
+    let first = query.search(data.clone(), || false).unwrap();
+    assert_eq!(first.total, 0, "{}", query.text);
+    query.meant(data.clone(), || false)
+}
+
+// What is searched for instead of the text, over these files.
+fn instead(text: &str, names: &[&str]) -> Option<String> {
+    let data = data(&[("/a", names)]);
+    found(&q(text), &data)?.corrected.map(|c| c.shown)
+}
+
+#[test]
+fn a_mistyped_word_finds_what_was_meant_and_says_so() {
+    let data = data(&[("/a", &["Invoice 7.pdf", "invoice.txt", "notes.txt"])]);
+    for typo in [
+        "invocie", "invoce", "invoicee", "invoixe", "imvoice", "Invocie ",
+    ] {
+        let found = found(&q(typo), &data).unwrap();
+        let corrected = found.corrected.clone().unwrap();
+        assert_eq!((found.total, found.loose), (2, true), "{typo}");
+        assert_eq!(corrected.typed, typo.trim());
+        assert_eq!(corrected.shown, "invoice");
+        assert_eq!(found.basis().corrected, Some(corrected));
+    }
+    // One mistake too many, and nothing like it.
+    for text in ["incvoie", "zebra"] {
+        assert!(found(&q(text), &data).is_none(), "{text}");
+    }
+}
+
+#[test]
+fn only_the_wrong_words_are_changed() {
+    let names = [
+        "Annual Report 2026.txt",
+        "Manual.pdf",
+        "Annual Budget.pdf",
+        "Annual report.pdf",
+    ];
+    for (text, want) in [
+        ("anual reprot 2026", Some("annual report 2026")),
+        ("Annual reprot 2026", Some("Annual report 2026")),
+        ("annual  reprot.pdf", Some("annual  report.pdf")),
+        ("reprot2026", None),
+        ("annual_reprot", None),
+        // Both are words of names, so neither is wrong.
+        ("manual budget", None),
+    ] {
+        assert_eq!(instead(text, &names).as_deref(), want, "{text}");
+    }
+    let names = ["annual_report2026.pdf"];
+    let want = Some("report2026".to_owned());
+    assert_eq!(instead("reprot2026", &names), want);
+    let want = Some("annual_report".to_owned());
+    assert_eq!(instead("anual_reprot", &names), want);
+}
+
+#[test]
+fn what_is_not_a_plain_word_stays_as_typed() {
+    let names = ["invoice.pdf", "invoice old.txt", "readme.md"];
+    for (text, want) in [
+        ("invocie ext:pdf", Some("invoice ext:pdf")),
+        ("size:<1mb invocie", Some("size:<1mb invoice")),
+        ("file:invocie", Some("file:invoice")),
+        ("invocie -old", Some("invoice -old")),
+        ("invocie !readme", Some("invoice !readme")),
+        ("invocie regex:pdf$", Some("invoice regex:pdf$")),
+        ("invocie *.txt", Some("invoice *.txt")),
+        ("invocie ext:md", None),
+        ("folder:invocie", None),
+        ("\"invocie\"", None),
+        ("in\"vocie\"", None),
+        ("invocie*", None),
+        ("regex:invocie", None),
+        ("path:invocie", None),
+        ("content:invocie", None),
+        ("invocie content:pdf", None),
+        ("a/invocie", None),
+        ("invocie|raedme", None),
+        ("invocie:pdf", None),
+        ("!invoice !readme !raedme", None),
+    ] {
+        assert_eq!(instead(text, &names).as_deref(), want, "{text}");
+    }
+}
+
+#[test]
+fn the_kind_and_place_chosen_at_the_side_hold() {
+    let data = data(&[
+        ("/a", &["Invoices", "invoice.pdf"]),
+        ("/b", &["invoke.png"]),
+    ]);
+    let ask = |kind, scope: Option<&str>| {
+        let query = Query {
+            kind,
+            scope: scope.map(PathBuf::from),
+            ..q("invoie")
+        };
+        Some(found(&query, &data)?.corrected.unwrap().shown)
+    };
+    assert_eq!(ask(None, None).unwrap(), "invoice");
+    assert_eq!(ask(Some(Kind::Image), None).unwrap(), "invoke");
+    assert_eq!(ask(None, Some("/b")).unwrap(), "invoke");
+    assert_eq!(ask(Some(Kind::Video), None), None);
+    // A word some name has is right, wherever that name is.
+    let query = Query {
+        scope: Some("/b".into()),
+        ..q("invoice")
+    };
+    assert!(found(&query, &data).is_none());
+    // Another program is told nothing of names outside its folders.
+    let query = Query {
+        within: vec!["/b".into()],
+        ..q("invocie")
+    };
+    assert!(found(&query, &data).is_none());
+}
+
+#[test]
+fn letters_are_compared_as_the_index_folds_them() {
+    for (text, name, want) in [
+        ("resmué", "Résumé 3.pdf", "resume"),
+        ("re\u{301}smue\u{301}", "Résumé 3.pdf", "resume"),
+        ("Strasße", "Straße.txt", "strasse"),
+        ("Договро", "договор.docx", "договор"),
+        ("τιμολόγοι", "Τιμολόγιο.pdf", "τιμολογιο"),
+    ] {
+        assert_eq!(instead(text, &[name]).as_deref(), Some(want), "{text}");
+    }
+    // One other sign is another word: a yearly report, not a quarterly one.
+    assert_eq!(instead("季度报告", &["年度报告.pdf"]), None);
+}
+
+#[test]
+fn numbers_and_short_words_are_left_alone() {
+    for (text, name) in [
+        ("2062", "2026.pdf"),
+        ("20261", "2026.pdf"),
+        ("report 2062", "report 2026.pdf"),
+        ("img_2041", "img_2014.jpg"),
+        ("tax", "tan.txt"),
+        // The first letter, or another one changed in a word of four.
+        ("dask", "task.txt"),
+        ("tesk", "task.txt"),
+        // Two mistakes in a word that is not long, or one of them first.
+        ("docmunets", "documents.txt"),
+        ("zpreadshete", "spreadsheet.ods"),
+    ] {
+        assert_eq!(instead(text, &[name]), None, "{text}");
+    }
+    assert_eq!(instead("taks", &["task.txt"]).unwrap(), "task");
+    let two = instead("spraedshete", &["spreadsheet.ods"]);
+    assert_eq!(two.unwrap(), "spreadsheet");
+}
+
+#[test]
+fn the_nearest_then_the_most_common_word_is_taken() {
+    // Fewer mistakes come before how common a word is.
+    let names = ["presentation.odp", "presentations 1", "presentations 2"];
+    assert_eq!(instead("presentatino", &names).unwrap(), "presentation");
+    // Then the first letter.
+    let names = ["hater 1", "hater 2", "water.txt"];
+    assert_eq!(instead("waterr", &names).unwrap(), "water");
+    assert_eq!(
+        instead("wster", &["easter 1", "easter 2", "wester"]).unwrap(),
+        "wester"
+    );
+    // Then how many names have it, then the alphabet.
+    let names = ["planet 1", "planed 1", "planed 2"];
+    assert_eq!(instead("planek", &names).unwrap(), "planed");
+    let names = ["planet 1", "planed 1"];
+    assert_eq!(instead("planek", &names).unwrap(), "planed");
+    // The best that has what else is asked for, not the best of all.
+    let names = ["planed 1.txt", "planed 2.txt", "planet.pdf"];
+    let want = "planet ext:pdf";
+    assert_eq!(instead("planek ext:pdf", &names).unwrap(), want);
+}
+
+#[test]
+fn the_same_word_is_taken_however_the_work_is_shared() {
+    let mut dirs = vec![];
+    for i in 0..4000 {
+        let mut dir = Directory::new(Arc::from(PathBuf::from(format!("/a/{i:04}"))));
+        // As common as each other, so that the alphabet decides.
+        dir.push(["planet.txt", "planed.txt"][i % 2], false, 1, 1);
+        dir.push(&format!("{i}.txt"), false, 1, 1);
+        dirs.push(dir);
+    }
+    let data = Arc::new(Snapshot::from_dirs(dirs));
+    for _ in 0..20 {
+        let found = found(&q("planek"), &data).unwrap();
+        assert_eq!(found.corrected.unwrap().shown, "planed");
+        assert_eq!(found.total, 2000);
+    }
+}
+
+#[test]
+fn looking_for_a_word_ends_when_it_is_not_wanted_any_more() {
+    let mut dir = Directory::new(Arc::from(Path::new("/a")));
+    for i in 0..100_000 {
+        dir.push(&format!("invoice {i}.txt"), false, 1, 1);
+    }
+    let data = Arc::new(Snapshot::from_dirs(vec![dir]));
+    let query = q("invocie");
+    assert!(query.corrected(data.clone(), || true).is_none());
+    // In the middle of a folder as well.
+    let asked = AtomicUsize::new(0);
+    let late = || asked.fetch_add(1, Ordering::Relaxed) >= 5;
+    assert!(query.corrected(data.clone(), late).is_none());
+    assert!(asked.into_inner() < 20);
+    assert!(query.corrected(data, || false).is_some());
+}

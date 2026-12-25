@@ -13,7 +13,7 @@ use crate::{
     wild::{self, APART},
 };
 use memchr::memmem::Finder;
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 pub(crate) enum Field {
     Name(Finder<'static>),
@@ -419,6 +419,8 @@ struct Parser {
     words: Words,
     // Whether there was a `|` between two terms.
     either: bool,
+    // Where the plain words are, outside of groups.
+    plain: Vec<Range<usize>>,
 }
 
 /// The terms of a query, all of which have to agree, or what is wrong with
@@ -450,7 +452,7 @@ pub(crate) fn parse_inside(text: &str, folders: bool) -> Option<Vec<Term>> {
 /// folder, and the other terms. None where some term reads files, is a
 /// pattern or has alternatives.
 pub(crate) fn parse_loose(text: &str, folders: bool) -> Option<(Vec<Finder<'static>>, Vec<Term>)> {
-    let (terms, either) = read(text, folders, Words::Loose).ok()?;
+    let (terms, parser) = read(text, folders, Words::Loose).ok()?;
     let (mut words, mut rest) = (vec![], vec![]);
     for t in terms {
         match t.field {
@@ -464,7 +466,15 @@ pub(crate) fn parse_loose(text: &str, folders: bool) -> Option<(Vec<Finder<'stat
         Field::Name(f) => f.needle().contains(&(SLASH as u8)),
         _ => false,
     };
-    (!either && !any(&rest, &other)).then_some((words, rest))
+    (!parser.either && !any(&rest, &other)).then_some((words, rest))
+}
+
+/// Where the plain words of a query are, in characters. None where it has
+/// alternatives or some term reads files.
+pub(crate) fn plain_words(text: &str, folders: bool) -> Option<Vec<Range<usize>>> {
+    let (terms, parser) = read(text, folders, Words::Names).ok()?;
+    let reads = any(&terms, &|f| matches!(f, Field::Content(_)));
+    (!parser.either && !reads).then_some(parser.plain)
 }
 
 // Words left out are of names alone. So is one too short to tell a file by,
@@ -481,8 +491,8 @@ fn settle(terms: &mut [Term], long: bool) {
     }
 }
 
-// The terms, and whether there was a `|` between any.
-fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, bool), String> {
+// The terms, and what else the parser saw.
+fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, Parser), String> {
     let text: Vec<char> = text.chars().collect();
     let mut parser = Parser {
         groups: brackets(&text),
@@ -491,6 +501,7 @@ fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, bool), St
         depth: 0,
         words,
         either: false,
+        plain: vec![],
     };
     let mut all = Expr::All(parser.all(End::Text)?);
     all.weigh(folders);
@@ -498,7 +509,7 @@ fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, bool), St
     all.terms(false, &mut terms);
     let mut next = 0;
     number(&mut terms, false, &mut next)?;
-    Ok((terms, parser.either))
+    Ok((terms, parser))
 }
 
 // Give each text that alternatives ask of a path the bit `paths` has it at.
@@ -678,6 +689,7 @@ impl Parser {
     }
 
     fn word(&mut self, end: End) -> Result<Option<Expr>, String> {
+        let from = self.at;
         let mut word: Vec<Letter> = vec![];
         let (mut quoted, mut raw) = (false, false);
         while let Some(&c) = self.text.get(self.at) {
@@ -716,6 +728,11 @@ impl Parser {
             words => words,
         };
         let found = term(word, words)?;
+        // In quotes it has more characters in the text than letters.
+        if !turned && self.depth == 0 && word.len() == self.at - from {
+            self.plain
+                .extend(plain_from(word).map(|at| from + at..self.at));
+        }
         Ok(found.map(|e| match turned {
             true => Expr::Not(Box::new(e)),
             false => e,
@@ -739,6 +756,17 @@ fn filter(word: &[Letter]) -> Option<(String, &[Letter])> {
     word[..=end].iter().all(|l| !l.1).then_some(())?;
     let name: String = word[..end].iter().map(|l| l.0).collect();
     Some((name.to_ascii_lowercase(), &word[end + 1..]))
+}
+
+// Where in a word its text begins, after file: or folder:, if that is only
+// text.
+fn plain_from(word: &[Letter]) -> Option<usize> {
+    let text = match filter(word) {
+        Some((name, rest)) if kind(&name) => rest,
+        _ => word,
+    };
+    let special = |l: &Letter| matches!(l.0, ':' | '*' | '?') || slash(&l.0);
+    (!text.is_empty() && !text.iter().any(special)).then_some(word.len() - text.len())
 }
 
 // Whether what follows is a pattern, in which `|` and brackets have a

@@ -44,8 +44,8 @@
     <string name="found_slow">%1$s of %2$s, in %3$s s</string>
     <string name="reading">%1$s so far, reading files</string>
     <string name="close">No exact match. %1$s close ones</string>
+    <string name="corrected">No match as typed. Showing “%1$s”: %2$s</string>
     <string name="nothing">Nothing found</string>
-    <string name="did_you_mean">Nothing found. Search for “%1$s” instead?</string>
     <string name="gone">That file is not there any more</string>
     <string name="no_app">No app on this phone opens that file</string>
     <string name="grant_title">Let BitEverything see your files</string>

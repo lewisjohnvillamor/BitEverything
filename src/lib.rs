@@ -19,6 +19,7 @@ pub mod sizes;
 pub mod store;
 mod syntax;
 mod system;
+mod typos;
 mod watch;
 mod wild;
 

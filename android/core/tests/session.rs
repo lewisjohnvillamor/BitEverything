@@ -426,6 +426,10 @@ fn exports_everything_and_says_what_takes_room() {
     let text = fs::read_to_string(&file).unwrap();
     assert_eq!(text.lines().count(), 31);
     assert!(text.contains("\"list 7.txt\""));
+    // With a typing mistake, what is shown instead.
+    let id = session.search(query("lsit"));
+    seen.total(id, 30);
+    assert_eq!(session.export(&file, true), Ok(30));
     let usage = session.usage(None).unwrap();
     assert_eq!((usage.files, usage.bytes), (82, 5000 + 435 + 51));
     assert_eq!((&*usage.items[0].name, usage.items[0].bytes), ("big", 5000));

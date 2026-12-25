@@ -152,20 +152,37 @@ fn main() {
             println!("{key}\t{:.1}\t0", kb / 1024.0);
         }
     }
-    if value("--only").is_none_or(|o| "suggest".contains(o.as_str())) {
+    // What follows a search that found nothing.
+    for (label, text) in [
+        ("typing mistake none", "qqjjzzxx"),
+        ("typing mistake one", "confgi"),
+        ("typing mistake two", "mircosfot"),
+        ("typing mistake three words", "mircosoft confgi reprot"),
+        ("typing mistake far", "réprot ext:zzz"),
+    ] {
+        if value("--only").is_some_and(|o| !label.contains(o.as_str())) {
+            continue;
+        }
         let q = Query {
-            text: "qqjjzzxx".into(),
+            text: text.into(),
             ..Default::default()
         };
-        let mut times: Vec<f64> = (0..runs)
-            .map(|_| {
-                let t = std::time::Instant::now();
-                biteverything::filters::suggest(&data, &q, || false);
-                t.elapsed().as_secs_f64() * 1000.0
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
-        println!("suggest\t{:.3}\t0\t0", times[times.len() / 2]);
+        let took = |look: &dyn Fn() -> usize| {
+            let mut found = 0;
+            let mut times: Vec<f64> = (0..runs)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    found = look();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            (times[times.len() / 2], found)
+        };
+        let total = |r: Option<biteverything::search::Results>| r.map_or(0, |r| r.total);
+        let (close, _) = took(&|| total(q.loosely(data.clone(), || false)));
+        let (ms, found) = took(&|| total(q.corrected(data.clone(), || false)));
+        println!("{label}\t{ms:.3}\t{found}\t0\t(close matches {close:.3})");
     }
     for (label, text, sort, descending) in [
         ("miss", "zzqx", Sort::Best, false),

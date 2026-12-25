@@ -904,3 +904,66 @@ fn what_is_there_to_be_read_scrolls_with_the_keys() {
     let last = shown_at(&mut desk, "Clear the selection, search and filters");
     assert!((0. ..desk.size.y).contains(&last), "{last}");
 }
+
+#[test]
+fn a_typing_mistake_shows_what_was_meant_and_says_so() {
+    let names = ["invoice.sh", "invoice 2.sh", "zebra.sh"];
+    let mut desk = Desk::new("typo", &names);
+    desk.frame(vec![Event::Text("invocie".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 2);
+    let line = "No matches for “invocie”. Showing “invoice”.";
+    // What was typed stays, to be put right or saved.
+    assert_eq!(desk.app.query.text, "invocie");
+    for (quick, sidebar, size) in [
+        (false, true, vec2(1080., 720.)),
+        (false, false, place::SMALLEST),
+        (true, true, vec2(500., 310.)),
+    ] {
+        (desk.app.quick, desk.app.prefs.sidebar_expanded) = (quick, sidebar);
+        desk.size = size;
+        desk.frame(vec![]);
+        let told = desk.told(line).unwrap().bounds().unwrap();
+        assert!(told.x0 >= 0. && told.x1 <= f64::from(size.x));
+        // Above the rows, and over none of them.
+        let first = desk.app.results.path(0);
+        let name = first.file_name().unwrap().to_str().unwrap();
+        let row = desk.told(name).unwrap().bounds().unwrap();
+        assert!(told.y1 <= row.y0, "{told:?} {row:?}");
+        let status = format!("{line} 2 close matches, selected {name}");
+        assert!(desk.told(&status).is_some(), "{status}");
+    }
+    // Nothing of it stays with the next search.
+    let select = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    desk.app.quick = false;
+    desk.app.focus = true;
+    desk.frame(vec![]);
+    desk.frame(vec![select, Event::Text("zebra".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    assert!(desk.told(line).is_none() && !desk.app.results.loose);
+}
+
+#[test]
+fn enter_before_close_matches_are_seen_opens_none() {
+    let mut desk = Desk::new("early", &["invoice.sh", "zebra.sh"]);
+    desk.frame(vec![Event::Text("invocie".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.results.total == 1 && app.held_back.is_none());
+    assert_eq!(desk.app.dialog, None);
+    // They stay on screen until the next are there, which are as new.
+    desk.frame(vec![lift(Key::Enter)]);
+    desk.frame(vec![Event::Text("e".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.held_back.is_none());
+    assert!(desk.app.results.loose || desk.app.results.total == 0);
+    desk.frame(vec![lift(Key::Enter)]);
+    assert_eq!(desk.app.dialog, None);
+    // Once there, the first of them opens like any other.
+    desk.frame(vec![stroke(Key::Backspace)]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.press(Key::Enter);
+    assert!(desk.asked().unwrap().ends_with("invoice.sh"));
+}

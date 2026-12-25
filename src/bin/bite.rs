@@ -53,8 +53,9 @@ While the app runs it lists at most 10000 results, and bite says on stderr
 when there are more.
 
 When nothing matched, a terminal shows close matches, such as those with a word
-in the folder instead, and bite says so on stderr. A script or a file gets
-nothing on stdout then, and --json its usual object with a total of 0.
+in the folder instead or with a typing mistake put right, and bite says so on
+stderr. A script or a file gets nothing on stdout then, and --json its usual
+object with a total of 0.
 
 Exit status is 0 when something matched, 1 when nothing did, close matches or
 not, and 2 when the search could not be understood, took too long or could not
@@ -382,8 +383,11 @@ fn main() -> ExitCode {
         if !o.json {
             return ExitCode::from(1);
         }
-        (reply.total, reply.close) = (0, false);
+        (reply.total, reply.close, reply.corrected) = (0, false, None);
         reply.hits.clear();
+    } else if let Some(corrected) = &reply.corrected {
+        let shown = plain(Path::new(corrected));
+        eprintln!("bite: nothing matched. These match “{shown}” instead.");
     } else if reply.close {
         eprintln!("bite: nothing matched. These are close matches.");
     }
