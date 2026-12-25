@@ -73,6 +73,17 @@ impl Drop for Missed {
     }
 }
 
+// Reading a folder of this name on a drive that is ejected takes for as long
+// as this file stands beside the drive.
+pub fn stuck(path: &Path) {
+    if path.ends_with("drive/stuck") && path.to_string_lossy().contains(eject::MADE) {
+        let until = path.parent().unwrap().with_file_name("wait");
+        while until.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(tag: &str) -> Self {
@@ -737,6 +748,40 @@ mod journal {
         }
     }
 
+    // The journal is left alone while someone ejects the drive, and taken up
+    // where it was if that comes to nothing.
+    #[test]
+    fn an_eject_that_is_refused_goes_on_in_the_journal() {
+        use eject::{News, tell};
+        let tmp = Temp::new("bit-undated-bit-eject-journal-");
+        let drive = tmp.0.join("drive");
+        grow(&drive, 1000);
+        let _kept = Kept::new(&drive);
+        std::thread::sleep(Duration::from_secs(3));
+        indexed(std::slice::from_ref(&drive), |now| {
+            until("the scan", || proven(&now()));
+            let took = tell(&drive, News::Removal);
+            assert!(
+                took < Duration::from_secs(2),
+                "it was let go after {took:?}"
+            );
+            until("its going", || now().find(&drive).is_none());
+            assert!(
+                !now().cursors.is_empty(),
+                "the place in the journal is lost"
+            );
+            change(&drive, 0);
+            tell(&drive, News::Refused);
+            until("what it missed", || {
+                assert!(!now().scanning, "every folder is compared as in a scan");
+                held(&now(), &drive) == disk(&drive)
+            });
+            fs::write(drive.join("1/61/made.txt"), "1").unwrap();
+            record(&drive.join("1/61"));
+            until("a change", || held(&now(), &drive) == disk(&drive));
+        });
+    }
+
     // Plugged in some time after the launch.
     #[test]
     fn a_drive_away_at_the_launch_goes_on_as_well() {
@@ -806,4 +851,140 @@ fn a_late_word_of_a_move_hides_nothing() {
             assert!(!tmp.0.join("late").exists());
         });
     }
+}
+
+// What this process has open at or beneath `at`.
+#[cfg(target_os = "linux")]
+fn open(at: &Path) -> Vec<PathBuf> {
+    let all = fs::read_dir("/proc/self/fd").unwrap().flatten();
+    let all = all.filter_map(|fd| fs::read_link(fd.path()).ok());
+    all.filter(|path| path.starts_with(at)).collect()
+}
+
+// Move a folder that nothing here has open. A virus scanner may, for a moment.
+fn moved(from: &Path, to: &Path) {
+    let began = Instant::now();
+    while let Err(e) = fs::rename(from, to) {
+        assert!(
+            began.elapsed().as_secs() < 5,
+            "something is open there: {e}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// A drive someone ejects while it is followed: by its journal, where the
+// system has one, or else by watching it.
+fn ejected(tag: &str) {
+    use eject::{News, tell};
+    let tmp = Temp::new(tag);
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    // The drive a test tells about is the location itself.
+    grow(&drive, 300);
+    indexed(std::slice::from_ref(&drive), |now| {
+        let exact = || !now().scanning && held(&now(), &drive) == disk(&drive);
+        until("the scan", exact);
+        // Another program has something open there, so it stays.
+        for turn in 0..2 {
+            let took = tell(&drive, News::Removal);
+            assert!(
+                took < Duration::from_secs(2),
+                "it was let go after {took:?}"
+            );
+            #[cfg(target_os = "linux")]
+            assert_eq!(open(&drive), [] as [PathBuf; 0], "still open");
+            until("its going", || now().find(&drive).is_none());
+            assert!(
+                now().parked.iter().any(|v| !v.is_empty()),
+                "it is forgotten"
+            );
+            // Windows moves no folder while anything in it is open, a watch
+            // among them. Nor is it opened while it is not known how it went.
+            moved(&drive, &away);
+            fs::write(away.join(format!("0/{turn}/meanwhile.txt")), "12").unwrap();
+            fs::remove_dir_all(away.join(format!("1/{}", 60 + turn))).unwrap();
+            std::thread::sleep(LOOK * 2);
+            moved(&away, &drive);
+            std::thread::sleep(LOOK * 2);
+            assert!(now().find(&drive).is_none(), "it was opened too early");
+            tell(&drive, News::Refused);
+            until("its return", || now().find(&drive).is_some());
+            until("what it missed", exact);
+            // It is followed again.
+            fs::write(drive.join(format!("2/{}/after.txt", 100 + turn)), "1").unwrap();
+            until("a later change", exact);
+        }
+        // Nothing is open any more, and it goes.
+        tell(&drive, News::Removal);
+        shift(&drive, &away);
+        tell(&drive, News::Gone);
+        until("its going", || now().find(&drive).is_none());
+        fs::write(away.join("0/5/elsewhere.txt"), "123").unwrap();
+        shift(&away, &drive);
+        until("its return", || now().find(&drive).is_some());
+        until("what was changed elsewhere", exact);
+    });
+}
+
+#[test]
+fn an_ejected_drive_is_let_go_of_and_kept_as_one_unplugged() {
+    ejected("bit-bare-bit-eject-");
+}
+
+#[test]
+fn so_is_one_that_does_not_date_its_folders() {
+    ejected("bit-bare-bit-undated-bit-eject-");
+}
+
+// Ejected in the middle of its first scan, on a disk that is slow.
+#[test]
+fn an_eject_does_not_wait_for_a_scan_to_end() {
+    use eject::{News, tell};
+    let tmp = Temp::new("bit-slow-bit-bare-bit-eject-scan-");
+    let drive = tmp.0.join("drive");
+    grow(&drive, 3000);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan to begin", || now().folders() > 100);
+        let took = tell(&drive, News::Removal);
+        let known = now().folders();
+        assert!(
+            took < Duration::from_secs(2),
+            "it was let go after {took:?}"
+        );
+        assert!(known < 3000, "the scan was over already");
+        until("its going", || now().find(&drive).is_none());
+        tell(&drive, News::Refused);
+        until("the rest of it", || {
+            !now().scanning && held(&now(), &drive) == disk(&drive)
+        });
+    });
+}
+
+// One folder takes longer to read than an eject waits, so it is refused before
+// the index gets to look. The folders passed over meanwhile are not deleted.
+#[test]
+fn an_eject_refused_during_a_long_read_loses_no_folder() {
+    use eject::{News, tell};
+    let tmp = Temp::new("bit-slow-bit-bare-bit-eject-stuck-");
+    let drive = tmp.0.join("drive");
+    // Made first, as folders are mostly read in that order.
+    fs::create_dir_all(drive.join("stuck")).unwrap();
+    for i in 0..400 {
+        fs::create_dir_all(drive.join(format!("{i}/sub"))).unwrap();
+    }
+    let wait = tmp.0.join("wait");
+    fs::write(&wait, "").unwrap();
+    counted(&drive);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the long read", || counted(&drive.join("stuck")).0 > 0);
+        let took = tell(&drive, News::Removal);
+        assert!(took >= Duration::from_secs(2), "nothing was read: {took:?}");
+        tell(&drive, News::Refused);
+        fs::remove_file(&wait).unwrap();
+        until("every folder", || {
+            !now().scanning && held(&now(), &drive) == disk(&drive)
+        });
+        fs::write(drive.join("399/sub/after.txt"), "1").unwrap();
+        until("a later change", || held(&now(), &drive) == disk(&drive));
+    });
 }

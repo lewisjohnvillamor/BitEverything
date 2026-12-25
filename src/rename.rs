@@ -85,7 +85,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(format!("There is already an item named “{name}” here."))
         }
-        Err(e) => Err(reason(&e)),
+        Err(e) => Err(why(&e, path)),
     }
 }
 
@@ -185,7 +185,21 @@ pub fn reason(e: &io::Error) -> String {
     }
 }
 
-const IN_USE: &str = "It is open in another program. Close it there and try again.";
+/// The same, with the name of the program that has `path` open if one does.
+/// Asking who that is can take a few seconds.
+pub fn why(e: &io::Error, path: &Path) -> String {
+    #[cfg(windows)]
+    if in_use(e)
+        && let Some(named) = crate::holders::of(path)
+    {
+        return named;
+    }
+    let _ = path;
+    reason(e)
+}
+
+/// What is said when nothing is known of which program that is.
+pub const IN_USE: &str = "It is open in another program. Close it there and try again.";
 
 // What Windows says of a file another program has open, or a part of it.
 fn in_use(e: &io::Error) -> bool {
@@ -411,14 +425,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_open_elsewhere_is_said_to_be_so() {
-        use std::os::windows::fs::OpenOptionsExt;
         let dir = folder("open");
         let file = dir.join("budget.xlsx");
         fs::write(&file, "one").unwrap();
-        // As Excel has it: others may read it and no more.
-        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
-        assert_eq!(rename(&file, "b.xlsx").unwrap_err(), IN_USE);
-        drop(held.unwrap());
+        let held = crate::holders::tests::Held::new(&file);
+        let said = rename(&file, "b.xlsx").unwrap_err();
+        assert!(said.starts_with("It is open in "), "{said}");
+        assert_ne!(said, IN_USE, "the program is not named");
+        // Of a folder Windows says nothing.
+        let e = io::Error::from_raw_os_error(32);
+        assert_eq!(why(&e, &dir), IN_USE);
+        drop(held);
         rename(&file, "b.xlsx").unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -159,6 +159,9 @@ pub fn settled(time: i64) -> i64 {
 #[cfg(unix)]
 pub fn stamp(path: &Path) -> Option<Stamp> {
     use std::os::unix::fs::MetadataExt;
+    if crate::eject::leaving(path) {
+        return None;
+    }
     let meta = std::fs::symlink_metadata(path).ok()?;
     let nanos = |secs: i64, rest: i64| secs.saturating_mul(1_000_000_000).saturating_add(rest);
     meta.is_dir().then(|| Stamp {
@@ -193,6 +196,18 @@ mod win {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(flags)
             .open(path)
+    }
+
+    /// The folder that the volume holding `path` is mounted at.
+    pub fn top(path: &Path) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut top = vec![0_u16; wide.len().max(MAX_PATH as usize) + 1];
+        // Both are NUL terminated and the buffer is sized as declared.
+        let ok =
+            unsafe { GetVolumePathNameW(wide.as_ptr(), top.as_mut_ptr(), top.len() as u32) } != 0;
+        let end = top.iter().position(|&c| c == 0)?;
+        ok.then(|| std::ffi::OsString::from_wide(&top[..end]).into())
     }
 
     /// The volume holding `path`, named `\\?\Volume{...}\` after its top
@@ -251,6 +266,10 @@ pub(crate) use win::*;
 #[cfg(windows)]
 pub fn stamp(path: &Path) -> Option<Stamp> {
     use std::os::windows::io::AsRawHandle;
+    // To the index a drive being ejected is away.
+    if crate::eject::leaving(path) {
+        return None;
+    }
     // Attribute access alone opens folders this user cannot list.
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     let folder = open(path, FILE_READ_ATTRIBUTES, flags).ok()?;

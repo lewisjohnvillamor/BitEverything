@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     rename::{self, rename},
-    trash::{MOVE_TO_TRASH, TRASH, Went, promise, trash},
+    trash::{self, MOVE_TO_TRASH, TRASH, Went, promise, trash},
 };
 use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 
@@ -134,8 +134,13 @@ fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What became of moving `paths` to the trash, in a sentence.
-fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>) -> News {
+/// What became of moving `paths` to the trash, in a sentence. Only the first
+/// that stays is named, so `why` may take its time to say more of it.
+fn moved(
+    paths: &[PathBuf],
+    mut each: impl FnMut(&Path) -> Result<Went, String>,
+    why: impl FnOnce(&Path, String) -> String,
+) -> News {
     let mut stayed: Option<(&Path, String)> = None;
     let mut lost = vec![];
     let mut done = 0;
@@ -147,6 +152,7 @@ fn moved(paths: &[PathBuf], mut each: impl FnMut(&Path) -> Result<Went, String>)
             Err(_) => {}
         }
     }
+    let stayed = stayed.map(|(path, e)| (path, why(path, e)));
     // What cannot be brought back comes first.
     let lost = match &lost[..] {
         [] => String::new(),
@@ -977,7 +983,7 @@ impl App {
             let (paths, send, ctx) = (paths.to_vec(), self.news.0.clone(), ctx.clone());
             // A large folder or a slow disk does not hold up the window.
             std::thread::spawn(move || {
-                let _ = send.send(moved(&paths, trash));
+                let _ = send.send(moved(&paths, trash, trash::named));
                 ctx.request_repaint();
             });
         }
@@ -1364,16 +1370,19 @@ mod tests {
     fn the_message_says_what_stayed() {
         let all = paths(&["/a/one.txt", "/a/two.txt", "/a/three.txt"]);
         let (done, failed) = (News::Done, |s: &str| News::Failed(s.into()));
+        fn told(paths: &[PathBuf], each: impl FnMut(&Path) -> Result<Went, String>) -> News {
+            moved(paths, each, |_, e| e)
+        }
         assert_eq!(
-            moved(&all[..1], |_| Ok(Went::ToTrash)),
+            told(&all[..1], |_| Ok(Went::ToTrash)),
             done(format!("Moved “one.txt” to the {TRASH}"))
         );
         assert_eq!(
-            moved(&all, |_| Ok(Went::ToTrash)),
+            told(&all, |_| Ok(Went::ToTrash)),
             done(format!("Moved 3 items to the {TRASH}"))
         );
         assert_eq!(
-            moved(&all[..1], |_| Err("No.".into())),
+            told(&all[..1], |_| Err("No.".into())),
             failed("“one.txt” was not moved. No.")
         );
         let two = |p: &Path| {
@@ -1384,18 +1393,18 @@ mod tests {
             }
         };
         assert_eq!(
-            moved(&all, two),
+            told(&all, two),
             failed("Moved 2 of 3 items. “two.txt” was not moved. No.")
         );
         // One deleted for good is never said to have moved.
         assert_eq!(
-            moved(&all[..1], |_| Ok(Went::ForGood)),
+            told(&all[..1], |_| Ok(Went::ForGood)),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it."
             ))
         );
         assert_eq!(
-            moved(&all, |_| Ok(Went::ForGood)),
+            told(&all, |_| Ok(Went::ForGood)),
             failed(&format!(
                 "3 items were deleted for good. The {TRASH} did not take them."
             ))
@@ -1406,18 +1415,24 @@ mod tests {
             _ => Ok(Went::ToTrash),
         };
         assert_eq!(
-            moved(&all, some),
+            told(&all, some),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 3 items. “two.txt” was not moved. No."
             ))
         );
         assert_eq!(
-            moved(&[all[0].clone(), all[2].clone()], some),
+            told(&[all[0].clone(), all[2].clone()], some),
             failed(&format!(
                 "“one.txt” was deleted for good. The {TRASH} did not take it. \
                  Moved 1 of 2 items."
             ))
+        );
+        // More is asked of the one that is shown, and of no other.
+        let named = |p: &Path, e: String| format!("{e} {}", p.display());
+        assert_eq!(
+            moved(&all, |_| Err("No.".into()), named),
+            failed("Moved 0 of 3 items. “one.txt” was not moved. No. /a/one.txt")
         );
     }
 
