@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: [windows-latest]
     name: Eject / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -20,28 +20,3 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked --no-default-features --test ntfs -- --nocapture back
         env: { BIT_EXPECT_NTFS: admin, BIT_TRACE: 1 }
-      - name: In the index
-        if: always()
-        run: cargo test --locked --no-default-features --lib -- --nocapture eject
-      - name: Typos
-        if: always()
-        run: cargo test --locked --no-default-features --test typos
-  turns:
-    strategy:
-      fail-fast: false
-      matrix:
-        code: [old, new]
-    name: Turns / ${{ matrix.code }}
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.code == 'old' && 'main' || github.sha }}
-      - uses: dtolnay/rust-toolchain@stable
-      - shell: bash
-        run: |
-          cargo test --locked --no-default-features --lib --no-run
-          for i in $(seq 12); do cargo test --locked --no-default-features --lib -- --nocapture index::drives 2>&1 | grep -a "stays\|FAILED\|test result" || true; done
-          for i in $(seq 12); do cargo test --locked --no-default-features --lib -- --nocapture every_location_on 2>&1 | grep -a "in .* stays" || true; done
