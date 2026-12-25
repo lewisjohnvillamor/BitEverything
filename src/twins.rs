@@ -9,19 +9,20 @@
 use crate::{
     content::online_only,
     documents::read_at,
-    folders::{Folder, Vendors},
+    folders::{Folder, SYSTEM, Vendors},
     index::{Kind, Snapshot},
     system::{self, Ids, Mark},
 };
 use std::{
     collections::{HashMap, HashSet, hash_map::RandomState},
+    ffi::OsStr,
     fs::{File, Metadata},
     hash::{BuildHasher, Hasher},
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -58,9 +59,8 @@ pub struct Twin {
 impl Twin {
     fn new(path: PathBuf, mark: Mark, ids: Ids) -> Self {
         let last = mark.modified.max(mark.changed);
-        // FAT keeps no time that programs cannot set, and what a program
-        // shows as a disk may make its own up.
-        let told = mark.changed > 0 && ids != Ids::Unsure;
+        // What a program shows as a disk may make its times up.
+        let told = mark.changed > 0 && !matches!(ids, Ids::Untimed | Ids::Unsure);
         Self {
             path,
             mark,
@@ -101,7 +101,8 @@ pub struct Group {
 }
 
 impl Group {
-    /// The bytes that come free when one file stays.
+    /// The bytes that come free when one file stays, at most: copies may
+    /// share their space on the disk, which is not looked into.
     pub fn regain(&self) -> u64 {
         let free = self.files.iter().filter(|f| !f.linked()).count();
         self.size * free.min(self.files.len().saturating_sub(1)) as u64
@@ -115,16 +116,15 @@ pub struct Left {
     /// Changed or gone since they were indexed, or while they were read.
     pub changed: usize,
     pub online: usize,
-    /// Other paths to a file that was compared, or paths that may be.
+    /// Other paths to a file that was compared.
     pub paths: usize,
+    /// Like another one, but perhaps that one by another path.
+    pub unsure: usize,
 }
 
 /// How far the work is, for whoever watches it.
 #[derive(Default)]
 pub struct Progress {
-    /// Files looked at, of how many.
-    pub files: AtomicUsize,
-    pub of: AtomicUsize,
     /// Bytes done with, of how many at most.
     pub bytes: AtomicU64,
     pub all: AtomicU64,
@@ -147,7 +147,7 @@ fn one(a: (&Mark, Ids), b: (&Mark, Ids), now: i64) -> One {
         return One::Yes;
     }
     let sure = match (of_a, of_b) {
-        (Ids::Disk, Ids::Disk) => true,
+        (Ids::Disk | Ids::Untimed, Ids::Disk | Ids::Untimed) => true,
         (Ids::Unsure, _) | (_, Ids::Unsure) => false,
         _ => here,
     };
@@ -240,6 +240,8 @@ struct Work<'a> {
     stop: &'a dyn Fn() -> bool,
     online: Online<'a>,
     progress: &'a Progress,
+    // The bytes that will be done with after the files of this size.
+    due: u64,
     left: Left,
     // Made anew each time, so that nobody can make files that look alike.
     seed: RandomState,
@@ -251,6 +253,12 @@ struct Work<'a> {
 impl Work<'_> {
     fn go_on(&self) -> Result<(), Stopped> {
         if (self.stop)() { Err(Stopped) } else { Ok(()) }
+    }
+
+    // Some files are read more than once, which is not to count for others.
+    fn done(&self, bytes: u64) {
+        let now = self.progress.bytes.load(Relaxed).saturating_add(bytes);
+        self.progress.bytes.store(now.min(self.due), Relaxed);
     }
 
     fn lose(&mut self, why: Lost) {
@@ -352,6 +360,8 @@ impl Work<'_> {
             return Ok((vec![], rest.collect()));
         };
         let (size, mut same, mut others) = (first.mark.size, vec![], vec![]);
+        // The first is read again for each lot, and counts once.
+        let mut own = 1;
         while rest.len() > 0 {
             self.go_on()?;
             let mut beside = vec![];
@@ -364,7 +374,8 @@ impl Work<'_> {
                 let one = marks.map(|(a, b)| one((&a, first.ids), (&b, twin.ids), now()));
                 match one {
                     Some(One::No) => beside.push((twin, open)),
-                    Some(_) => self.left.paths += 1,
+                    Some(One::Yes) => self.left.paths += 1,
+                    Some(One::Maybe) => self.left.unsure += 1,
                     None => self.left.unreadable += 1,
                 }
             }
@@ -387,11 +398,10 @@ impl Work<'_> {
                     }
                 }
                 missing.into_iter().for_each(|why| self.lose(why));
-                self.progress
-                    .bytes
-                    .fetch_add(len as u64 * (beside.len() as u64 + 1), Relaxed);
+                self.done(len as u64 * (beside.len() as u64 + own));
                 (at, piece) = (at + len as u64, (piece * 2).min(MOST));
             }
+            own = 0;
             let kept = system::mark(&file).is_some_and(|m| untouched(&first.mark, &m));
             if lost.is_some() || !kept {
                 // What was compared with it says nothing any more.
@@ -414,7 +424,8 @@ impl Work<'_> {
 
     // Of files that hold the same, those that are sure to be files apart.
     fn apart(&mut self, all: Vec<Twin>) -> Vec<Twin> {
-        if all.iter().all(|t| t.ids == Ids::Disk) {
+        let disk = |t: &Twin| matches!(t.ids, Ids::Disk | Ids::Untimed);
+        if all.iter().all(disk) {
             return all;
         }
         let (count, now) = (all.len(), now());
@@ -425,7 +436,7 @@ impl Work<'_> {
                 kept.push(twin);
             }
         }
-        self.left.paths += count - kept.len();
+        self.left.unsure += count - kept.len();
         kept
     }
 
@@ -446,7 +457,6 @@ impl Work<'_> {
                 Ok((hash, twin)) => alike.add(hash, twin),
                 Err(why) => self.lose(why),
             }
-            self.progress.files.fetch_add(1, Relaxed);
         }
         let mut todo = vec![];
         for all in alike.several() {
@@ -504,10 +514,13 @@ impl Alike {
 /// Where the system and programs keep files, beside what `Vendors` and the
 /// blocks know of. A copy there is there for a reason.
 fn of_programs(path: &Path) -> bool {
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 12] = [
         "$windows.~bt",
         "$windows.~ws",
         "windows.old",
+        "program files",
+        "program files (x86)",
+        "programdata",
         "system volume information",
         "msocache",
         "windowsapps",
@@ -526,39 +539,99 @@ fn of_programs(path: &Path) -> bool {
         ".musiclibrary",
         ".tvlibrary",
     ];
-    let parts: Vec<String> = path
-        .components()
-        .filter(|c| matches!(c, std::path::Component::Normal(_)))
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect();
-    let top = parts.first().map(String::as_str);
-    let pair = |a: &str, b: &str| parts.windows(2).any(|p| p[0] == a && p[1] == b);
+    let parts: Vec<String> = path.iter().map(lower).collect();
     parts.iter().any(|p| {
         let whole = WHOLE.iter().any(|w| p.ends_with(w));
         whole || NAMES.contains(&p.as_str())
-    }) || matches!(top, Some("applications" | "libexec" | "libx32"))
+    }) || parts.windows(2).any(|p| p[0] == "pkg" && p[1] == "mod")
         // Snaps keep a copy of what is theirs for each version.
-        || top == Some("home") && parts.get(2).is_some_and(|p| p == "snap")
-        || pair("pkg", "mod")
+        || parts.windows(3).any(|p| p[0] == "home" && p[2] == "snap")
 }
 
-fn left_out(vendors: &mut Vendors, snapshot: &Snapshot, f: Folder<'_>) -> bool {
-    f.block.noisy(f.index)
-        || f.block.vendored(f.index) && vendors.hold(snapshot, f.block, f.index)
-        || of_programs(&f.path())
+fn lower(name: &OsStr) -> String {
+    name.to_string_lossy().to_lowercase()
+}
+
+// Whether a system starts from the disk or folder at `top`, this one or
+// another that is only plugged in.
+fn has_system(top: &Path) -> bool {
+    let signs = [
+        "Windows/System32",
+        "windows/system32",
+        "usr/bin",
+        "System/Library",
+    ];
+    signs.iter().any(|s| top.join(s).is_dir())
+}
+
+/// Tells the folders of the system and of programs from those of people.
+#[derive(Default)]
+struct Places {
+    vendors: Vendors,
+    // Folders asked about, and whether a system starts from them.
+    systems: HashMap<PathBuf, bool>,
+}
+
+impl Places {
+    fn left_out(&mut self, snapshot: &Snapshot, f: Folder<'_>) -> bool {
+        let path = f.path();
+        f.block.noisy(f.index)
+            || f.block.vendored(f.index) && self.vendors.hold(snapshot, f.block, f.index)
+            || of_programs(&path)
+            || self.of_system(&path)
+    }
+
+    fn of_system(&mut self, path: &Path) -> bool {
+        // What lies in the last two is deleted sooner or later, so no copy
+        // there may count as the one that stays.
+        const TOP: [&str; 6] = [
+            "applications",
+            "library",
+            "libexec",
+            "libx32",
+            "tmp",
+            "temp",
+        ];
+        path.ancestors().any(|at| {
+            let Some((above, name)) = at.parent().zip(at.file_name()) else {
+                return false;
+            };
+            let name = lower(name);
+            let top = TOP.contains(&name.as_str());
+            // Homes, and drives plugged in, that lie there on Linux.
+            let own = name == "var" && path.starts_with(at.join("home"))
+                || name == "run" && path.starts_with(at.join("media"));
+            top && above.parent().is_none()
+                || (top || SYSTEM.contains(&name.as_str())) && !own && self.system(above)
+        })
+    }
+
+    fn system(&mut self, top: &Path) -> bool {
+        // Where /etc, /tmp and /var of a Mac really are.
+        let top = match top.parent() {
+            Some(above) if top.ends_with("private") => above,
+            _ => top,
+        };
+        if let Some(&known) = self.systems.get(top) {
+            return known;
+        }
+        let has = has_system(top);
+        self.systems.insert(top.to_owned(), has);
+        has
+    }
 }
 
 /// Whether the folder at `path` belongs to the system or to a program, so that
 /// `find` leaves out all it holds.
 pub fn programs(snapshot: &Snapshot, path: &Path) -> bool {
     let known = snapshot.find(path);
-    known.is_some_and(|f| left_out(&mut Vendors::default(), snapshot, f))
+    known.is_some_and(|f| Places::default().left_out(snapshot, f))
 }
 
 // Each file that has the size of another: size, shelf and entry. Those that
 // could give back the most come first.
 fn candidates(snapshot: &Snapshot, ask: &Ask) -> Vec<(u64, u32, u32)> {
-    let mut vendors = Vendors::default();
+    let mut places = Places::default();
     let mut all = vec![];
     for (n, shelf) in snapshot.shelves.iter().enumerate() {
         for i in snapshot.live(n, ask.scope.as_deref()) {
@@ -570,7 +643,7 @@ fn candidates(snapshot: &Snapshot, ask: &Ask) -> Vec<(u64, u32, u32)> {
                 counts.then_some((e.size(), n as u32, at as u32))
             }));
             let folder = Folder { block, index: i };
-            if all.len() > from && !ask.programs && left_out(&mut vendors, snapshot, folder) {
+            if all.len() > from && !ask.programs && places.left_out(snapshot, folder) {
                 all.truncate(from);
             }
         }
@@ -605,31 +678,31 @@ fn find_if(
 ) -> Left {
     system::give_way();
     let all = candidates(snapshot, ask);
-    progress.of.store(all.len(), Relaxed);
     let bytes = all.iter().fold(0_u64, |sum, c| sum.saturating_add(c.0));
     progress.all.store(bytes, Relaxed);
     let mut work = Work {
         stop,
         online,
         progress,
+        due: 0,
         left: Left::default(),
         seed: RandomState::new(),
         ids: HashMap::new(),
         pieces: [vec![], vec![]],
     };
-    let mut done = 0;
     for group in all.chunk_by(|a, b| a.0 == b.0) {
         let paths = group.iter().map(|&(_, shelf, at)| {
             let (block, at) = (&snapshot.shelves[shelf as usize].block, at as usize);
             let name = crate::index::spelled(&block.names, &block.entries[at]);
             block.path(block.holder(at)).join(&*name)
         });
+        let worth = group[0].0.saturating_mul(group.len() as u64);
+        work.due = work.due.saturating_add(worth);
         if work.groups(group[0].0, paths, each).is_err() {
             break;
         }
         // Whatever of it had to be read.
-        done += group[0].0 * group.len() as u64;
-        progress.bytes.store(done, Relaxed);
+        progress.bytes.store(work.due, Relaxed);
     }
     let left = work.left;
     drop((work, all));
@@ -894,7 +967,7 @@ mod tests {
             there
         };
         use Ids::*;
-        for ids in [Disk, Volume, Unsure] {
+        for ids in [Disk, Untimed, Volume, Unsure] {
             // Hard links, and a folder mounted twice.
             assert_eq!(ask((mark(1, 5, 10), ids), (mark(1, 5, 10), ids)), One::Yes);
         }
@@ -924,6 +997,67 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_with_a_system_is_known_by_its_folders() {
+        for sign in ["Windows/System32", "usr/bin", "System/Library"] {
+            let place = Place::new("twins-system");
+            assert!(!has_system(&place.0));
+            fs::create_dir_all(place.0.join(sign)).unwrap();
+            assert!(has_system(&place.0), "{sign}");
+        }
+    }
+
+    // On FAT the time of a change is the one that programs set.
+    #[test]
+    fn a_file_on_a_disk_that_tells_no_changes_is_read_again() {
+        let place = Place::new("twins-untimed");
+        let [a, b] = ["a", "b"].map(|n| place.file(n, b"the same"));
+        let old = |path: &Path, ids| {
+            let mut mark = system::mark(&File::open(path).unwrap()).unwrap();
+            mark.modified -= 100_000_000_000;
+            mark.changed = mark.modified;
+            (Twin::new(path.into(), mark, ids), mark)
+        };
+        for (ids, still) in [(Ids::Disk, true), (Ids::Untimed, false)] {
+            let [(a, mark), (b, other)] = [&a, &b].map(|p| old(p, ids));
+            assert_eq!(a.is_still(&mark), still, "{ids:?}");
+            assert_eq!(one((&mark, ids), (&other, b.ids), now()), One::No);
+        }
+    }
+
+    #[test]
+    fn progress_never_goes_back_nor_past_the_end() {
+        let place = Place::new("twins-progress");
+        let mut dir = Directory::new(Arc::from(&*place.0));
+        // More than are compared at once, and some that need another look.
+        for (kind, count, size) in [("a", 30_u8, 300_000), ("b", 20, 250_000)] {
+            for n in 0..count {
+                let mut holds = vec![1; size];
+                holds[100_000] = if kind == "b" { n / 2 } else { 1 };
+                let name = format!("{kind}{n}");
+                place.file(&name, &holds);
+                dir.push(&name, false, size as u64, 1);
+            }
+        }
+        let index = Snapshot::from_dirs(vec![dir]);
+        let ask = Ask {
+            programs: true,
+            ..Ask::default()
+        };
+        let (progress, last) = (Progress::default(), Cell::new(0));
+        let stop = || {
+            let now = progress.bytes.load(Relaxed);
+            assert!(now >= last.replace(now), "it went back to {now}");
+            assert!(now <= progress.all.load(Relaxed));
+            false
+        };
+        let found = Cell::new(0);
+        let each = &mut |_| found.set(found.get() + 1);
+        find_if(&index, &ask, &progress, &stop, &|_| false, each);
+        assert_eq!(found.get(), 11);
+        assert_eq!(progress.bytes.load(Relaxed), 14_000_000);
+    }
+
+    #[test]
     fn places_of_the_system_and_of_programs_are_left_out() {
         let dirs = [
             ("/usr/share/doc", true),
@@ -935,6 +1069,24 @@ mod tests {
             ("/home/me/Pictures/Photos.photoslibrary/originals", true),
             ("/srv/games/SteamLibrary/steamapps/common", true),
             ("/home/me/.config/tent", true),
+            // Emptied by the system.
+            ("/tmp/report", true),
+            ("/private/tmp/report", true),
+            ("/private/var/folders/x", true),
+            // Systems on other disks.
+            ("/media/me/OS/Program Files (x86)/App", true),
+            ("/media/me/OS/ProgramData/x", true),
+            ("/mnt/other/Windows/System32", true),
+            ("/mnt/other/usr/lib", true),
+            ("/mnt/other/Library/x", true),
+            ("/mnt/other/private/etc", true),
+            ("/mnt/other/tmp", true),
+            ("/mnt/other/home/me/snap/firefox/4021", true),
+            ("/mnt/other/home/me/Documents", false),
+            ("/mnt/other/var/home/me/Documents", false),
+            ("/run/media/me/stick", false),
+            ("/mnt/backup/usr/me", false),
+            ("/home/me/tmp", false),
             ("/home/me/Documents", false),
             ("/home/me/Pictures/mod", false),
             ("/home/me/Pictures/snap", false),
@@ -946,14 +1098,20 @@ mod tests {
             dir
         });
         let index = Snapshot::from_dirs(made.into());
+        let mut places = Places::default();
+        places.systems.insert("/mnt/other".into(), true);
+        places.systems.insert("/".into(), true);
         for (path, out) in dirs {
-            assert_eq!(programs(&index, Path::new(path)), out, "{path}");
+            let folder = index.find(Path::new(path)).unwrap();
+            assert_eq!(places.left_out(&index, folder), out, "{path}");
         }
-        assert_eq!(candidates(&index, &Ask::default()).len(), 4);
         let all = Ask {
             programs: true,
             ..Ask::default()
         };
         assert_eq!(candidates(&index, &all).len(), dirs.len());
+        // Which of them more depends on the disk of this computer.
+        let kept = candidates(&index, &Ask::default()).len();
+        assert!((6..dirs.len()).contains(&kept), "{kept}");
     }
 }

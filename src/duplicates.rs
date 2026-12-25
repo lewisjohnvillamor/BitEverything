@@ -13,7 +13,7 @@ use biteverything::{
 };
 use std::collections::HashSet;
 
-const NOTE: &str = "Left out: system, program and hidden folders, online-only files and other names of the same file.";
+const NOTE: &str = "Left out: system, program, temporary and hidden folders, online-only files and other names of the same file.";
 const ROW: f32 = 44.;
 /// The smallest files to compare, as the menu calls them.
 const SIZES: [(&str, u64); 3] = [
@@ -115,8 +115,12 @@ pub(super) struct Duplicates {
     groups: Vec<Group>,
     // The row each group starts at, and after them how many rows there are.
     starts: Vec<usize>,
+    // The bytes all groups could give back, kept as they are shown in every
+    // frame, and those of what is ticked.
+    free: u64,
     left: Left,
     ticked: HashSet<PathBuf>,
+    weight: u64,
     chosen: Option<PathBuf>,
     clicks: Clicks,
     offset: f32,
@@ -137,8 +141,10 @@ impl Duplicates {
             work: None,
             groups: vec![],
             starts: vec![0],
+            free: 0,
             left: Left::default(),
             ticked: HashSet::new(),
+            weight: 0,
             chosen: None,
             clicks: Clicks::default(),
             offset: 0.,
@@ -162,7 +168,7 @@ impl Duplicates {
         self.work = None;
         self.state = State::Waiting;
         self.groups.clear();
-        self.ticked.clear();
+        self.tick_none();
         self.left = Left::default();
         self.count();
     }
@@ -181,6 +187,15 @@ impl Duplicates {
             at += 1 + g.files.len();
             at
         }));
+        self.free = self.groups.iter().map(Group::regain).sum();
+    }
+
+    fn weigh(&mut self) {
+        let sizes = self.groups.iter().map(|g| {
+            let ticked = g.files.iter().filter(|f| self.ticked.contains(&f.path));
+            ticked.count() as u64 * g.size
+        });
+        self.weight = sizes.sum();
     }
 
     fn take_in(&mut self) {
@@ -230,6 +245,7 @@ impl Duplicates {
         self.ticked.retain(|p| left.contains(p));
         self.chosen.take_if(|p| !left.contains(p));
         self.count();
+        self.weigh();
     }
 
     // The group a row is of, and which of its files. The first row has none.
@@ -268,12 +284,19 @@ impl Duplicates {
         if !self.ticked.remove(path) {
             self.ticked.insert(path.to_owned());
         }
+        self.weigh();
+    }
+
+    fn tick_none(&mut self) {
+        self.ticked.clear();
+        self.weight = 0;
     }
 
     // Files are in order of age.
     fn tick_all_but_the_oldest(&mut self) {
         let newer = self.groups.iter().flat_map(|g| &g.files[1..]);
         self.ticked = newer.map(|f| f.path.clone()).collect();
+        self.weigh();
     }
 
     fn whole(&self, group: &Group) -> bool {
@@ -281,7 +304,7 @@ impl Duplicates {
     }
 
     /// What goes when these do, each with the copies that stay. Where none
-    /// would, the name of such a file.
+    /// would, one of that group, and one that is not ticked if there is any.
     fn going(&self, paths: &HashSet<PathBuf>) -> Result<Vec<Going>, PathBuf> {
         let mut all = vec![];
         for group in &self.groups {
@@ -293,7 +316,8 @@ impl Duplicates {
             let stays = |f: &&Twin| !goes(f) && !self.ticked.contains(&f.path);
             let stays: Arc<[Twin]> = group.files.iter().filter(stays).cloned().collect();
             if stays.is_empty() {
-                return Err(group.files[0].path.clone());
+                let free = group.files.iter().find(|f| !self.ticked.contains(&f.path));
+                return Err(free.unwrap_or(&group.files[0]).path.clone());
             }
             all.extend(group.files.iter().filter(goes).map(|f| Going {
                 file: f.clone(),
@@ -408,7 +432,7 @@ impl App {
     }
 
     // Nothing of a group goes to the trash but by way of `thin`.
-    fn act_on_twin(&mut self, ctx: &Context, action: Action, path: PathBuf) {
+    pub(super) fn act_on_twin(&mut self, ctx: &Context, action: Action, path: PathBuf) {
         match action {
             Action::Trash => self.thin(Some(path)),
             _ => self.act(ctx, action, vec![path]),
@@ -434,10 +458,12 @@ impl App {
             Err(path) => {
                 view.chosen = Some(path.clone());
                 view.follow = true;
-                self.warn(format!(
-                    "Every copy of {} is selected. Leave at least one out.",
-                    actions::quoted(&path)
-                ));
+                let name = actions::quoted(&path);
+                let which = match view.ticked.contains(&path) {
+                    true => format!("Every copy of {name} is selected."),
+                    false => format!("All other copies of {name} are selected."),
+                };
+                self.warn(format!("{which} Leave at least one out."));
             }
         }
     }
@@ -550,7 +576,12 @@ impl App {
             State::Stopped => ("Stopped", "Nothing was found so far.".into()),
             State::Done { programs: true } => (
                 "This folder is not looked in",
-                "It belongs to the system or to a program, which may need every copy.".into(),
+                "It belongs to the system or to a program, which may need every copy or delete files itself.".into(),
+            ),
+            State::Done { .. } if view.left.unsure > 0 => (
+                "No sure duplicates found",
+                "Some files look the same but may be one file by two paths. This drive does not tell."
+                    .into(),
             ),
             State::Done { .. } => (
                 "No duplicates found",
@@ -722,7 +753,7 @@ impl App {
         if some {
             let place = row.allocate_space(vec2(28., 28.)).1;
             if icon_button(&mut row, place, Icon::Close, "Clear selection").clicked() {
-                view.ticked.clear();
+                view.tick_none();
             }
             if action_sized(&mut row, MOVE_TO_TRASH, false, 64.).clicked() {
                 view.wish = Some(Wish::Thin);
@@ -736,14 +767,11 @@ impl App {
         }
         let text = match view.ticked.len() {
             0 => "Nothing selected".into(),
-            n => {
-                let sizes = view.groups.iter().map(|g| {
-                    let ticked = g.files.iter().filter(|f| view.ticked.contains(&f.path));
-                    ticked.count() as u64 * g.size
-                });
-                let bytes = platform::bytes(sizes.sum());
-                format!("{} selected  ·  {bytes}", number(n))
-            }
+            n => format!(
+                "{} selected  ·  {}",
+                number(n),
+                platform::bytes(view.weight)
+            ),
         };
         let wide = row.min_rect().left() - left - 12.;
         clipped(
@@ -801,6 +829,12 @@ fn noted(left: &Left) -> String {
         let files = count_of(left.changed, "file", "files");
         text.push_str(&format!(" {files} changed or went meanwhile."));
     }
+    if left.unsure > 0 {
+        let files = count_of(left.unsure, "file", "files");
+        text.push_str(&format!(
+            " {files} may hold the same as another, or be that file by another path."
+        ));
+    }
     text
 }
 
@@ -831,9 +865,11 @@ fn duplicates_state(ui: &mut Ui, view: &mut Duplicates, left: f32, right: f32) {
         }
         _ => {}
     }
-    let free: u64 = view.groups.iter().map(Group::regain).sum();
     let groups = count_of(view.groups.len(), "group", "groups");
-    let free = format!("{groups}, {} can be freed", platform::bytes(free));
+    let free = format!(
+        "{groups}, up to {} can be freed",
+        platform::bytes(view.free)
+    );
     let none = view.groups.is_empty();
     // Read out once and not with every new number.
     let (text, says) = match (view.state, &view.work) {
@@ -876,7 +912,10 @@ fn group_head(ui: &mut Ui, view: &Duplicates, at: usize, r: Rect) {
     let (free, c) = match group.regain() {
         _ if view.whole(group) => ("All selected. Leave one out.".into(), warning()),
         0 => ("Nothing to free".into(), muted()),
-        free => (format!("{} can be freed", platform::bytes(free)), muted()),
+        free => (
+            format!("Up to {} can be freed", platform::bytes(free)),
+            muted(),
+        ),
     };
     let font = FontId::proportional(12.5);
     let end = p.text(
@@ -985,6 +1024,37 @@ mod tests {
         assert!(view.groups.is_empty());
     }
 
+    // What the bar and the head show is kept, and has to follow every change.
+    #[test]
+    fn the_sums_follow_what_is_selected_and_what_is_left() {
+        let (_place, mut view) = view("dup-sums", &[2, 3]);
+        let oldest = view.groups[0].files[0].path.clone();
+        assert_eq!((view.free, view.weight), (2 * 4999 + 5000, 0));
+        view.tick(&oldest);
+        assert_eq!(view.weight, 4999);
+        view.tick(&oldest);
+        assert_eq!(view.weight, 0);
+        view.tick_all_but_the_oldest();
+        assert_eq!(view.weight, 2 * 4999 + 5000);
+        view.gone(&HashSet::from([view.groups[1].files[1].path.clone()]));
+        assert_eq!((view.free, view.weight), (2 * 4999, 2 * 4999));
+        view.tick_none();
+        assert_eq!(view.weight, 0);
+        view.tick_all_but_the_oldest();
+        view.again();
+        assert_eq!((view.free, view.weight), (0, 0));
+    }
+
+    #[test]
+    fn files_that_may_be_one_are_told_of() {
+        let left = |unsure| Left {
+            unsure,
+            ..Left::default()
+        };
+        assert_eq!(noted(&left(0)), NOTE);
+        assert!(noted(&left(2)).contains("2 files may hold the same"));
+    }
+
     // Each file by itself, the box of another ticked, all of them, twice.
     #[test]
     fn no_way_of_asking_takes_the_last_copy() {
@@ -996,7 +1066,9 @@ mod tests {
             .collect();
         assert!(view.going(&paths.iter().cloned().collect()).is_err());
         view.ticked = paths[1..].iter().cloned().collect();
-        assert!(view.going(&HashSet::from([paths[0].clone()])).is_err());
+        // The box of this one is empty, and the message is about it.
+        let asked = view.going(&HashSet::from([paths[0].clone()]));
+        assert_eq!(asked, Err(paths[0].clone()));
         view.ticked.clear();
         // Asked one after another, none knowing of the one before.
         let each = |p: &PathBuf| view.going(&HashSet::from([p.clone()])).unwrap();

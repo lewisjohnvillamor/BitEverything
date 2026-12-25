@@ -960,7 +960,7 @@ fn warned(desk: &Desk, part: &str) -> bool {
 fn not_every_copy_can_be_selected_to_go() {
     let files = [("old.sh", 1, 9), ("mid.sh", 1, 5), ("new.sh", 1, 1)];
     let mut desk = duplicates("copies", &files);
-    wait_for(&mut desk, "1 group, 2.1 MB can be freed");
+    wait_for(&mut desk, "1 group, up to 2.1 MB can be freed");
     assert!(desk.told("Nothing selected").is_some());
     assert!(desk.told(MOVE_TO_TRASH).is_none());
     // The keys go from the oldest to the newest. The space selects.
@@ -975,8 +975,13 @@ fn not_every_copy_can_be_selected_to_go() {
     assert!(desk.app.dialog.is_none() && warned(&desk, "Every copy of “old.sh” is selected"));
     desk.press(Key::Delete);
     assert!(desk.app.dialog.is_none());
-    // Without the oldest it may go on, and two are asked about.
+    // One is not selected, and is asked for by itself.
     desk.press(Key::Space);
+    let (ctx, old) = (desk.ctx.clone(), desk.folder.join("old.sh"));
+    desk.app.act_on_twin(&ctx, Action::Trash, old);
+    assert!(desk.app.dialog.is_none());
+    assert!(warned(&desk, "All other copies of “old.sh” are selected"));
+    // Without it the others are asked about.
     desk.press(Key::Delete);
     let Some(Dialog::Thin(paths, _)) = &desk.app.dialog else {
         panic!("{:?}", desk.app.dialog)
@@ -989,7 +994,7 @@ fn not_every_copy_can_be_selected_to_go() {
 #[test]
 fn a_box_is_told_to_a_screen_reader_and_takes_a_click() {
     let mut desk = duplicates("boxes", &[("a.sh", 1, 9), ("b.sh", 1, 5), ("c.sh", 2, 5)]);
-    wait_for(&mut desk, "1 group, 1.0 MB can be freed");
+    wait_for(&mut desk, "1 group, up to 1.0 MB can be freed");
     let home = desk.app.home.clone();
     let folder = actions::homely(&desk.folder, home.as_deref());
     let label = format!("Select b.sh in {folder}");
@@ -1036,7 +1041,7 @@ fn everything_in_the_duplicates_view_fits_the_smallest_window() {
     let files = [("a.sh", 1, 9), ("b.sh", 1, 5), ("c.sh", 1, 5)];
     let mut desk = duplicates("small", &files);
     desk.size = place::SMALLEST;
-    wait_for(&mut desk, "1 group, 2.1 MB can be freed");
+    wait_for(&mut desk, "1 group, up to 2.1 MB can be freed");
     let select = desk.still("Select all but the oldest");
     desk.click(select);
     let mut last = f32::MAX;
@@ -1079,7 +1084,7 @@ fn all_but_the_oldest_go_to_the_trash_and_it_stays() {
         ("f alone.sh", 3, 9),
     ];
     let mut desk = duplicates("thin", &files);
-    wait_for(&mut desk, "2 groups, 3.1 MB can be freed");
+    wait_for(&mut desk, "2 groups, up to 3.1 MB can be freed");
     let select = desk.still("Select all but the oldest");
     desk.click(select);
     // One of them is another file by the time it would go.
@@ -1104,5 +1109,5 @@ fn all_but_the_oldest_go_to_the_trash_and_it_stays() {
     let trash = std::fs::read_dir(home.join("data/Trash/files")).unwrap();
     assert_eq!(trash.count(), 2);
     // The list holds what is still there twice.
-    wait_for(&mut desk, "1 group, 1.0 MB can be freed");
+    wait_for(&mut desk, "1 group, up to 1.0 MB can be freed");
 }

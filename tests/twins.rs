@@ -369,7 +369,28 @@ mod mounted {
             let disk = |p: &Path| fs::metadata(p.join("x")).unwrap().dev();
             println!("disks {} and {}", disk(&up), disk(&shown));
             let (groups, left) = find(&[&up, &shown], Ask::default());
-            assert!(groups.is_empty() && left.paths == 1, "{groups:?} {left:?}");
+            assert!(groups.is_empty() && left.unsure == 1, "{groups:?} {left:?}");
+        });
+    }
+
+    /// Where ids cannot be trusted, two files of one date may be one.
+    #[test]
+    fn copies_that_may_be_one_file_are_counted() {
+        apart("copies_that_may_be_one_file_are_counted", || {
+            let tmp = temp("unsure");
+            assert!(mount(&["-t", "ramfs", "none", tmp.0.to_str().unwrap()]));
+            let day = SystemTime::now() - Duration::from_secs(300_000);
+            for name in ["a", "b"] {
+                put(&tmp.0.join(name), &[1; 100_000], 1);
+                let file = fs::File::options().write(true).open(tmp.0.join(name));
+                file.unwrap().set_modified(day).unwrap();
+            }
+            let (groups, left) = find(&[&tmp.0], Ask::default());
+            let want = Left {
+                unsure: 1,
+                ..Left::default()
+            };
+            assert!(groups.is_empty() && left == want, "{groups:?} {left:?}");
         });
     }
 
@@ -431,7 +452,7 @@ fn a_folder_by_another_path_holds_no_copies() {
         let (groups, left) = find(&[&real, &other], Ask::default());
         println!("{}: {left:?}", other.display());
         assert!(groups.is_empty(), "{groups:?}");
-        assert_eq!(left.paths, 1);
+        assert_eq!(left.paths + left.unsure, 1);
     }
     if given {
         run("subst", &[&drive, "/D"]);

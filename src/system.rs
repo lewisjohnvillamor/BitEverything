@@ -120,6 +120,10 @@ pub fn mark(file: &std::fs::File) -> Option<Mark> {
 pub enum Ids {
     /// A disk of this computer. Files on two of them are two files.
     Disk,
+    /// The same, but the disk may keep no time of the last change that
+    /// programs cannot set, as FAT does not. Linux and macOS then show the
+    /// one they can set in its place.
+    Untimed,
     /// Within the volume. Another may show the same files, as a network drive
     /// does that leads back to this computer.
     #[cfg_attr(windows, allow(dead_code))]
@@ -133,10 +137,16 @@ pub fn ids(path: &Path) -> Ids {
     let Some(Mount { kind, options, .. }) = mount(path) else {
         return Ids::Unsure;
     };
-    match &*kind {
+    ids_of(&kind, &options)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ids_of(kind: &str, options: &str) -> Ids {
+    match kind {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "zfs" | "f2fs" | "bcachefs" | "jfs"
-        | "ntfs" | "ntfs3" | "fuseblk" | "vfat" | "msdos" | "exfat" | "hfsplus" | "tmpfs"
-        | "udf" | "iso9660" | "squashfs" => Ids::Disk,
+        | "ntfs" | "ntfs3" | "hfsplus" | "tmpfs" | "udf" | "iso9660" | "squashfs" => Ids::Disk,
+        // The last may be NTFS or exFAT.
+        "vfat" | "msdos" | "exfat" | "fuseblk" => Ids::Untimed,
         "nfs" | "nfs4" | "overlay" => Ids::Volume,
         // Those of the server, where it has any.
         "cifs" | "smb3" if options.split(',').any(|o| o == "serverino") => Ids::Volume,
@@ -147,7 +157,8 @@ pub fn ids(path: &Path) -> Ids {
 #[cfg(target_os = "macos")]
 pub fn ids(path: &Path) -> Ids {
     match mounted(path).as_deref() {
-        Some(b"apfs" | b"hfs" | b"exfat" | b"msdos") => Ids::Disk,
+        Some(b"apfs" | b"hfs") => Ids::Disk,
+        Some(b"exfat" | b"msdos") => Ids::Untimed,
         Some(b"nfs") => Ids::Volume,
         _ => Ids::Unsure,
     }
@@ -158,7 +169,8 @@ pub fn ids(path: &Path) -> Ids {
     // A network drive, and one that subst made, have no name of their own.
     let folder = path.parent().unwrap_or(path);
     match volume(folder).map(|v| v.1).as_deref() {
-        Some("NTFS" | "ReFS" | "FAT" | "FAT32" | "exFAT") => Ids::Disk,
+        Some("NTFS" | "ReFS") => Ids::Disk,
+        Some("FAT" | "FAT32" | "exFAT") => Ids::Untimed,
         _ => Ids::Unsure,
     }
 }
@@ -714,6 +726,17 @@ pub fn spindle(_: &Path) -> Option<u64> {
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn a_disk_that_may_keep_no_time_of_a_change_is_known() {
+        use super::{Ids, ids_of};
+        for kind in ["vfat", "msdos", "exfat", "fuseblk"] {
+            assert_eq!(ids_of(kind, "rw"), Ids::Untimed, "{kind}");
+        }
+        assert_eq!(ids_of("ext4", "rw"), Ids::Disk);
+        assert_eq!(ids_of("cifs", "rw,serverino"), Ids::Volume);
+        assert_eq!(ids_of("fuse.sshfs", "rw"), Ids::Unsure);
+    }
 
     // The kernel's own folders are left out however they are reached.
     #[test]
