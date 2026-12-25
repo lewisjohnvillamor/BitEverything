@@ -294,12 +294,14 @@ pub(crate) fn table(found: &Results, out: &mut impl Write) -> io::Result<()> {
 pub fn reason(e: &io::Error, file: &Path) -> String {
     match e.kind() {
         // Windows can say the same of a file that is only open elsewhere.
-        io::ErrorKind::PermissionDenied if cfg!(windows) && file.exists() => {
-            "It may be open in another program, or you do not have permission to write there."
-                .into()
-        }
+        #[cfg(windows)]
+        io::ErrorKind::PermissionDenied if file.exists() => crate::holders::of(file)
+            .unwrap_or_else(|| {
+                "It may be open in another program, or you do not have permission to write there."
+                    .into()
+            }),
         io::ErrorKind::PermissionDenied => "You do not have permission to write there.".into(),
-        _ => crate::rename::reason(e),
+        _ => crate::rename::why(e, file),
     }
 }
 
@@ -633,13 +635,12 @@ mod tests {
         // As a spreadsheet has it open.
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+            let held = crate::holders::tests::Held::new(&file);
             let shown = Results::default();
             let e = export(&file, query.clone(), snapshot.clone(), &shown).unwrap_err();
             let why = reason(&e, &file);
-            assert!(why.contains("open in another program"), "{why}");
-            drop(held.unwrap());
+            assert!(why.starts_with("It is open in "), "{why}");
+            drop(held);
         }
         // Nothing else is left there.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);

@@ -1200,11 +1200,12 @@ mod back {
             .unwrap();
             let done = Command::new("diskpart").arg("/s").arg(&script).output();
             let _ = fs::remove_file(&script);
-            let done = done.unwrap();
-            if !done.status.success() {
-                println!("{commands}: {} {}", done.status, told(&done));
+            match &done {
+                Ok(done) if done.status.success() => return true,
+                Ok(done) => println!("{commands}: {} {}", done.status, told(done)),
+                Err(e) => println!("{commands}: {e}"),
             }
-            done.status.success()
+            false
         }
         // Take the disk away as a person does, or put it back. Windows itself
         // may look at a new disk for a moment, so ask more than once.
@@ -1243,20 +1244,22 @@ mod back {
         }
     }
 
-    #[test]
-    fn a_disk_attached_again_and_again_ends_exact() {
-        let letter = ('G'..='Z').rev().map(|l| PathBuf::from(format!("{l}:\\")));
-        let Some(root) = letter.into_iter().find(|root| !root.exists()) else {
-            return;
-        };
-        let file = std::env::temp_dir().join(format!("bit-disk-{}.vhd", std::process::id()));
+    // Disks take turns, or two would take the same letter.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    // A new disk formatted with `fs`, with a journal if that is NTFS, and its
+    // top folder. None, said in the output, where none can be made.
+    fn disk_with(fs: &str) -> Option<(Disk, PathBuf)> {
+        let mut letters = ('G'..='Z').rev().map(|l| PathBuf::from(format!("{l}:\\")));
+        let root = letters.find(|root| !root.exists())?;
+        let file = std::env::temp_dir().join(format!("bit-{fs}-{}.vhd", std::process::id()));
         let disk = Disk(file.clone(), root.clone());
         let letter = root.to_str().unwrap()[..1].to_owned();
         let made = fs::write(file.with_extension("make"), {
             let file = file.display();
             format!(
                 "create vdisk file=\"{file}\" maximum=64 type=fixed\nattach vdisk\n\
-                 create partition primary\nformat fs=ntfs quick\nassign letter={letter}\n"
+                 create partition primary\nformat fs={fs} quick\nassign letter={letter}\n"
             )
         });
         made.unwrap();
@@ -1265,17 +1268,32 @@ mod back {
             .arg(file.with_extension("make"))
             .output();
         let _ = fs::remove_file(file.with_extension("make"));
-        if !done.is_ok_and(|o| o.status.success()) || !disk.1.exists() {
-            println!("skipped: no disk can be attached here");
-            return;
+        if !done.as_ref().is_ok_and(|o| o.status.success()) || !disk.1.exists() {
+            let why = done.map_or_else(|e| e.to_string(), |o| told(&o));
+            // Where one is sure to be possible, that is a failure.
+            let sure = std::env::var("BIT_EXPECT_NTFS").is_ok_and(|v| v == "admin");
+            assert!(!sure, "no {fs} disk was made: {why}");
+            println!("skipped: no {fs} disk can be attached here: {why}");
+            return None;
         }
-        // A new volume has no journal until one is asked for.
-        let journal = ["usn", "createjournal", "m=8388608", "a=1048576"];
-        let journal = Command::new("fsutil")
-            .args(journal)
-            .arg(format!("{letter}:"))
-            .output();
-        assert!(journal.unwrap().status.success());
+        if fs == "ntfs" {
+            // A new volume has no journal until one is asked for.
+            let journal = ["usn", "createjournal", "m=8388608", "a=1048576"];
+            let journal = Command::new("fsutil")
+                .args(journal)
+                .arg(format!("{letter}:"))
+                .output();
+            assert!(journal.unwrap().status.success());
+        }
+        Some((disk, root))
+    }
+
+    #[test]
+    fn a_disk_attached_again_and_again_ends_exact() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((disk, root)) = disk_with("ntfs") else {
+            return;
+        };
         grow(&root);
         // It can be taken away while nothing here has it open.
         disk.attach(false);
@@ -1294,5 +1312,216 @@ mod back {
             // decides whether that can be gone on in.
             println!("{} scans in 4 returns", now().1);
         });
+    }
+
+    // What Windows knows the disk with this top folder by.
+    fn device(root: &Path) -> Vec<u16> {
+        let letter = &root.to_str().unwrap()[..1];
+        let ask = format!(
+            "$n = (Get-Partition -DriveLetter {letter}).DiskNumber; \
+             (Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $n).PNPDeviceID"
+        );
+        let done = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+            .output()
+            .unwrap();
+        let id = String::from_utf8_lossy(&done.stdout).trim().to_owned();
+        assert!(id.contains('\\'), "no device for {letter}: {}", told(&done));
+        id.encode_utf16().chain([0]).collect()
+    }
+
+    // An administrator may remove devices, once that right is turned on.
+    fn may_remove() {
+        use windows_sys::Win32::{
+            Foundation::*, Security::*, System::Threading::GetCurrentProcess,
+            System::Threading::OpenProcessToken,
+        };
+        let name: Vec<u16> = "SeLoadDriverPrivilege\0".encode_utf16().collect();
+        let mut token = std::ptr::null_mut();
+        let mut wanted = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        wanted.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        // The name is NUL terminated and the token is closed again.
+        let status = unsafe {
+            assert!(
+                OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) != 0
+            );
+            LookupPrivilegeValueW(
+                std::ptr::null(),
+                name.as_ptr(),
+                &mut wanted.Privileges[0].Luid,
+            );
+            let none = std::ptr::null_mut();
+            AdjustTokenPrivileges(token, 0, &wanted, 0, none, none.cast());
+            let status = GetLastError();
+            CloseHandle(token);
+            status
+        };
+        if status != 0 {
+            println!("the right to remove devices was not given: error {status}");
+        }
+    }
+
+    // Have Windows remove the disk, as ejecting it in the taskbar does. Says
+    // what was against it.
+    fn eject(device: &[u16]) -> Result<(), String> {
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+        let (mut node, mut veto, mut name) = (0, 0, [0_u16; 260]);
+        // The id is NUL terminated and the buffer as long as stated.
+        let status = unsafe {
+            match CM_Locate_DevNodeW(&mut node, device.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) {
+                CR_SUCCESS => CM_Query_And_Remove_SubTreeW(
+                    node,
+                    &mut veto,
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                    CM_REMOVE_NO_RESTART,
+                ),
+                status => return Err(format!("the disk was not found: CONFIGRET {status}")),
+            }
+        };
+        if status == CR_SUCCESS {
+            return Ok(());
+        }
+        let name = String::from_utf16_lossy(&name);
+        let name = name.split('\0').next().unwrap_or_default();
+        let kinds = [
+            (PNP_VetoOutstandingOpen, "something is open there"),
+            (PNP_VetoPendingClose, "something is being closed"),
+            (PNP_VetoWindowsApp, "a program is against it"),
+            (PNP_VetoWindowsService, "a service is against it"),
+            (PNP_VetoDevice, "the device is against it"),
+            (PNP_VetoDriver, "its driver is against it"),
+            (PNP_VetoInsufficientRights, "rights are missing"),
+        ];
+        let kind = kinds.iter().find(|k| k.0 == veto);
+        let kind = kind.map_or("see PNP_VETO_TYPE", |k| k.1);
+        Err(format!(
+            "CONFIGRET {status} (23 is a veto), veto {veto}: {kind}, {name:?}"
+        ))
+    }
+
+    // Windows and its virus scanner look at a new disk for a moment, so ask
+    // more than once.
+    fn patiently(mut ask: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+        let mut said = vec![];
+        for _ in 0..20 {
+            match ask() {
+                Ok(()) => return Ok(()),
+                Err(why) => said.push(why),
+            }
+            sleep(Duration::from_millis(500));
+        }
+        said.dedup();
+        Err(said.join("; then "))
+    }
+
+    // Lock the volume, as programs that eject or format one do, and hold it
+    // until the file returned is dropped.
+    fn lock(root: &Path) -> Result<fs::File, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_LOCK_VOLUME};
+        let name = format!(r"\\.\{}:", &root.to_str().unwrap()[..1]);
+        let open = fs::OpenOptions::new().read(true).write(true).open(&name);
+        let volume = open.map_err(|e| format!("{name} was not opened: {e}"))?;
+        let none = std::ptr::null_mut();
+        let mut got = 0;
+        // Takes and gives nothing but the lock.
+        let ok = unsafe {
+            let handle = volume.as_raw_handle().cast();
+            DeviceIoControl(
+                handle,
+                FSCTL_LOCK_VOLUME,
+                none,
+                0,
+                none,
+                0,
+                &mut got,
+                none.cast(),
+            )
+        };
+        match ok {
+            0 => Err(format!("no lock: {}", std::io::Error::last_os_error())),
+            _ => Ok(volume),
+        }
+    }
+
+    // A disk with this filesystem is indexed and followed, and Windows is asked
+    // to remove it.
+    fn ejected(fs: &str) {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((disk, root)) = disk_with(fs) else {
+            return;
+        };
+        grow(&root);
+        may_remove();
+        // An ejected disk stays away until its file is attached again.
+        let back = || {
+            until("the disk to go", || !root.exists());
+            disk.part("detach vdisk");
+            disk.attach(true);
+        };
+        if let Err(why) = patiently(|| eject(&device(&root))) {
+            panic!("{fs}: this disk cannot be removed even before it is indexed: {why}");
+        }
+        back();
+        indexed(&root, |now| {
+            let there = || now().0.find(&root).is_some();
+            until("the scan", || exact(&now().0, &root));
+
+            // Another program has a file open, so the disk stays.
+            let open = fs::File::open(root.join("0/1/file.txt")).unwrap();
+            match eject(&device(&root)) {
+                Ok(()) => panic!("{fs}: the disk was removed though a file on it was open"),
+                Err(why) => println!("{fs}: refused as it should be: {why}"),
+            }
+            until("its return after a refused removal", there);
+            fs::write(root.join("0/1/after.txt"), "12").unwrap();
+            until("a change after a refused removal", || {
+                exact(&now().0, &root)
+            });
+            drop(open);
+
+            // Nobody has, so it goes, and what was on it stays known.
+            let folders = now().0.folders();
+            if let Err(why) = patiently(|| eject(&device(&root))) {
+                panic!("{fs}: the disk cannot be removed while it is indexed: {why}");
+            }
+            until("its going", || now().0.find(&root).is_none());
+            assert_eq!(
+                now().0.dormant(),
+                folders,
+                "{fs}: folders still known of the ejected disk"
+            );
+            back();
+            change(&root, 0);
+            until("its return", there);
+            until("what changed after its return", || exact(&now().0, &root));
+
+            // The other way, which the disk does not leave by.
+            let mut volume = None;
+            let locked = patiently(|| lock(&root).map(|file| volume = Some(file)));
+            if let Err(why) = locked {
+                panic!("{fs}: the volume cannot be locked while it is indexed: {why}");
+            }
+            println!("{fs}: locked");
+            drop(volume);
+            until("its return after a lock", there);
+            change(&root, 1);
+            until("a change after a lock", || exact(&now().0, &root));
+        });
+    }
+
+    #[test]
+    fn a_disk_followed_by_its_journal_can_be_ejected() {
+        ejected("ntfs");
+    }
+
+    // As most USB drives are.
+    #[test]
+    fn a_disk_that_is_watched_can_be_ejected() {
+        ejected("exfat");
     }
 }

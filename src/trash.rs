@@ -53,7 +53,8 @@ pub fn trash(path: &Path) -> Result<Went, String> {
     }
     // Nothing is claimed that did not happen.
     #[cfg(windows)]
-    return system::trash(path).verdict(path.symlink_metadata().is_ok());
+    return (system::trash(path).verdict(path.symlink_metadata().is_ok()))
+        .map_err(|said| name_holder(said, || crate::holders::of(path)));
     #[cfg(not(windows))]
     {
         system::trash(path)?;
@@ -62,6 +63,15 @@ pub fn trash(path: &Path) -> Result<Went, String> {
         }
         Ok(Went::ToTrash)
     }
+}
+
+/// Puts the program that has the item open into what is said of it, if that is
+/// why it stays and `who` knows the program.
+#[cfg(any(windows, test))]
+fn name_holder(said: String, who: impl FnOnce() -> Option<String>) -> String {
+    let named = said.strip_suffix(crate::rename::IN_USE);
+    let named = named.and_then(|before| Some(format!("{before}{}", who()?)));
+    named.unwrap_or(said)
 }
 
 /// What Windows told of one item it was to recycle.
@@ -144,9 +154,7 @@ fn words(code: i32) -> String {
         0x8027_0000 | 0x8027_0001 | 0x8007_04c7 => "You cancelled it.",
         0x8000_4004 => "The move was cancelled.",
         // The file, or one in the folder. Then the system's codes for that.
-        0x8027_0027 | 0x8027_0028 | 0x8007_0020 | 0x8007_0021 => {
-            "It is open in another program. Close it there and try again."
-        }
+        0x8027_0027 | 0x8027_0028 | 0x8007_0020 | 0x8007_0021 => crate::rename::IN_USE,
         0x8027_0002 | 0x8027_0021 | 0x8027_0022 | 0x8027_003f | 0x8007_0005 => {
             "You do not have permission to move it."
         }
@@ -933,21 +941,31 @@ mod tests {
         // Part of a folder went before the rest was found to be in use.
         let mut part = gone(no);
         part.done(0x8027_0027_u32 as i32, false);
-        assert!(says(part).starts_with("Some of what was in it was deleted for good. It is open"));
+        let said = says(part);
+        assert!(said.starts_with("Some of what was in it was deleted for good. It is open"));
+        // By name, where that is known.
+        let word = || Some("It is open in Word.".to_owned());
+        assert_eq!(
+            name_holder(said.clone(), word),
+            "Some of what was in it was deleted for good. It is open in Word."
+        );
+        assert_eq!(name_holder(said.clone(), || None), said);
+        let gone = says(early);
+        assert_eq!(name_holder(gone.clone(), || panic!("not in use")), gone);
     }
 
     /// A file held open by another program stays, and that is said.
     #[cfg(windows)]
     #[test]
     fn a_file_in_use_stays() {
-        use std::os::windows::fs::OpenOptionsExt;
         let dir = folder("use");
         let file = dir.join("open.txt");
         fs::write(&file, "keep me").unwrap();
-        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file);
+        let held = crate::holders::tests::Held::new(&file);
         let said = trash(&file).unwrap_err();
         println!("Recycle Bin: a file in use, {said}");
-        assert!(said.starts_with("It is open in another program."), "{said}");
+        assert!(said.starts_with("It is open in "), "{said}");
+        assert_ne!(said, crate::rename::IN_USE, "the program is not named");
         drop(held);
         assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
         fs::remove_dir_all(&dir).unwrap();

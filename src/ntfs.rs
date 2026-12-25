@@ -359,6 +359,7 @@ mod live {
             let id = stamp(root)?.id;
             // Reading beneath the filesystem is an administrator's right.
             let raw = Raw(
+                root,
                 &self.device,
                 Mutex::new(vec![open(&self.device, GENERIC_READ, 0).ok()?]),
             );
@@ -368,17 +369,21 @@ mod live {
 
     // A volume read from several threads. Windows completes one read at a
     // time on a handle, so each thread borrows a handle of its own.
-    struct Raw<'a>(&'a Path, Mutex<Vec<File>>);
+    // The location comes first, whose drive may be ejected meanwhile.
+    struct Raw<'a>(&'a Path, &'a Path, Mutex<Vec<File>>);
 
     impl mft::Source for Raw<'_> {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-            let spare = self.1.lock().unwrap().pop();
+            if crate::eject::leaving(self.0) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let spare = self.2.lock().unwrap().pop();
             let file = match spare {
                 Some(file) => file,
-                None => open(self.0, GENERIC_READ, 0)?,
+                None => open(self.1, GENERIC_READ, 0)?,
             };
             let read = file.read_at(offset, buf);
-            self.1.lock().unwrap().push(file);
+            self.2.lock().unwrap().push(file);
             read
         }
     }
@@ -450,7 +455,8 @@ pub mod made {
 
     /// Write down that something in `folder` changed.
     pub fn record(folder: &Path) {
-        let id = crate::system::stamp(folder).unwrap().id;
+        let folder = std::fs::symlink_metadata(folder).unwrap();
+        let id = std::os::unix::fs::MetadataExt::ino(&folder);
         let mut journal = JOURNAL.lock().unwrap();
         journal.as_mut().unwrap().records.push(id);
     }

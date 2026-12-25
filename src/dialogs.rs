@@ -1104,6 +1104,10 @@ fn shortcut_about(problem: Option<&str>) -> String {
 fn previewed(path: &Path, online_only: impl Fn(&std::fs::Metadata) -> bool) -> Option<String> {
     use std::io::Read;
     let none = "No text preview available";
+    // Kept until it is read, as an eject of its drive waits for that.
+    let Some(_pass) = biteverything::eject::pass(path) else {
+        return Some(none.into());
+    };
     let meta = path.symlink_metadata();
     if let Ok(m) = &meta
         && online_only(m)

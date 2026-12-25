@@ -5,6 +5,7 @@ use super::{
     words::{self, Key, Words, identity},
 };
 use crate::{
+    eject,
     folders::Vendors,
     index::{Kind, Snapshot, trace},
     ocr::{self, ENDINGS, MOST_BYTES},
@@ -688,7 +689,11 @@ impl Keeper {
                 return;
             }
             drop(desk);
-            let mark = ocr::open(&path).ok().and_then(|file| identity(&file));
+            let pass = eject::pass(&path);
+            let mark = pass
+                .as_ref()
+                .and_then(|_| ocr::open(&path).ok())
+                .and_then(|file| identity(&file));
             let picture = Picture {
                 path,
                 size,

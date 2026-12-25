@@ -7,6 +7,8 @@ mod dialogs;
 mod excludes;
 mod export;
 mod footer;
+#[cfg(any(windows, test))]
+mod holders;
 #[cfg(unix)]
 mod instance;
 mod messages;
