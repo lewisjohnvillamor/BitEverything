@@ -35,6 +35,144 @@ pub const NO_FOLLOW: i32 = if cfg!(target_os = "macos") {
     0o400_000
 };
 
+/// Open a file to read it, not through a link put in its place since it was
+/// looked at, and never waiting on a pipe.
+pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        const NONBLOCK: i32 = if cfg!(target_os = "macos") {
+            0x4
+        } else {
+            0o4000
+        };
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, NO_FOLLOW | NONBLOCK);
+    }
+    open.open(path)
+}
+
+/// The same, and on Windows nobody can write to the file, delete or move it
+/// until it is closed.
+pub fn hold(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    open_plain(path)
+}
+
+/// Which file an open one is, and how it was when last changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub volume: u64,
+    /// Inode or NTFS file reference.
+    pub id: u64,
+    pub size: u64,
+    /// When it was written, by the time programs may set, and when it was
+    /// changed in any way, by the one they may not. Both in nanoseconds.
+    pub modified: i64,
+    pub changed: i64,
+    /// How many names it has.
+    pub links: u64,
+}
+
+#[cfg(unix)]
+pub fn mark(file: &std::fs::File) -> Option<Mark> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    let nanos = |secs: i64, rest: i64| secs.saturating_mul(1_000_000_000).saturating_add(rest);
+    Some(Mark {
+        volume: meta.dev(),
+        id: meta.ino(),
+        size: meta.len(),
+        modified: nanos(meta.mtime(), meta.mtime_nsec()),
+        changed: nanos(meta.ctime(), meta.ctime_nsec()),
+        links: meta.nlink(),
+    })
+}
+
+#[cfg(windows)]
+pub fn mark(file: &std::fs::File) -> Option<Mark> {
+    use std::os::windows::io::AsRawHandle;
+    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    // The handle is open and the structure is writable.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    let times = times(file)?;
+    let both = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    (ok != 0).then(|| Mark {
+        volume: info.dwVolumeSerialNumber.into(),
+        id: both(info.nFileIndexHigh, info.nFileIndexLow),
+        size: both(info.nFileSizeHigh, info.nFileSizeLow),
+        modified: nanos(times.LastWriteTime),
+        changed: nanos(times.ChangeTime),
+        links: info.nNumberOfLinks.into(),
+    })
+}
+
+/// How far the ids of files on a volume tell two files from one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ids {
+    /// A disk of this computer. Files on two of them are two files.
+    Disk,
+    /// Within the volume. Another may show the same files, as a network drive
+    /// does that leads back to this computer.
+    #[cfg_attr(windows, allow(dead_code))]
+    Volume,
+    /// Not at all: they may be made up anew for each path.
+    Unsure,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn ids(path: &Path) -> Ids {
+    let Some(Mount { kind, options, .. }) = mount(path) else {
+        return Ids::Unsure;
+    };
+    match &*kind {
+        "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "zfs" | "f2fs" | "bcachefs" | "jfs"
+        | "ntfs" | "ntfs3" | "fuseblk" | "vfat" | "msdos" | "exfat" | "hfsplus" | "tmpfs"
+        | "udf" | "iso9660" | "squashfs" => Ids::Disk,
+        "nfs" | "nfs4" | "overlay" => Ids::Volume,
+        // Those of the server, where it has any.
+        "cifs" | "smb3" if options.split(',').any(|o| o == "serverino") => Ids::Volume,
+        _ => Ids::Unsure,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn ids(path: &Path) -> Ids {
+    match mounted(path).as_deref() {
+        Some(b"apfs" | b"hfs" | b"exfat" | b"msdos") => Ids::Disk,
+        Some(b"nfs") => Ids::Volume,
+        _ => Ids::Unsure,
+    }
+}
+
+#[cfg(windows)]
+pub fn ids(path: &Path) -> Ids {
+    // A network drive, and one that subst made, have no name of their own.
+    let folder = path.parent().unwrap_or(path);
+    match volume(folder).map(|v| v.1).as_deref() {
+        Some("NTFS" | "ReFS" | "FAT" | "FAT32" | "exFAT") => Ids::Disk,
+        _ => Ids::Unsure,
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
+pub fn ids(_: &Path) -> Ids {
+    Ids::Unsure
+}
+
 /// Let the window and other programs go before this thread when they want a
 /// core it is on. On a Mac the window's thread goes first already.
 pub fn give_way() {
@@ -341,6 +479,7 @@ pub fn identity(path: &Path) -> Option<u64> {
 struct Mount {
     kind: String,
     source: String,
+    options: String,
 }
 
 // Found by the folder's device number, which links cannot mislead, and
@@ -390,6 +529,7 @@ fn mount(path: &Path) -> Option<Mount> {
                 Mount {
                     kind: kind.to_owned(),
                     source,
+                    options: tail.next().unwrap_or_default().to_owned(),
                 },
             ));
         }
@@ -421,6 +561,16 @@ fn emulated(path: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 pub fn dated(path: &Path) -> Option<bool> {
+    match mounted(path).as_deref() {
+        Some(b"apfs" | b"hfs") => Some(true),
+        Some(b"devfs" | b"autofs") => None,
+        _ => Some(false),
+    }
+}
+
+// The kind of filesystem a file or folder is on.
+#[cfg(target_os = "macos")]
+fn mounted(path: &Path) -> Option<Vec<u8>> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     // Matches <sys/mount.h> for the 64-bit inode ABI on both architectures.
     #[repr(C)]
@@ -435,21 +585,14 @@ pub fn dated(path: &Path) -> Option<bool> {
         #[cfg_attr(target_arch = "x86_64", link_name = "statfs$INODE64")]
         fn statfs(path: *const std::ffi::c_char, out: *mut Mounted) -> std::ffi::c_int;
     }
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-        return Some(false);
-    };
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut out = std::mem::MaybeUninit::<Mounted>::zeroed();
     // The path is NUL terminated and the buffer has the size the call fills.
     if unsafe { statfs(path.as_ptr(), out.as_mut_ptr()) } != 0 {
-        return Some(false);
+        return None;
     }
     let kind = unsafe { out.assume_init() }.kind;
-    let kind = &kind[..kind.iter().position(|&b| b == 0).unwrap_or(0)];
-    match kind {
-        b"apfs" | b"hfs" => Some(true),
-        b"devfs" | b"autofs" => None,
-        _ => Some(false),
-    }
+    Some(kind[..kind.iter().position(|&b| b == 0).unwrap_or(0)].to_vec())
 }
 
 #[cfg(windows)]

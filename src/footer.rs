@@ -124,7 +124,11 @@ impl App {
         }
         // Keys drawn as keys, those left out first at the end.
         let copy = format!("{MOD} Shift C");
-        let keys = if self.disk.is_some() {
+        let view = self.disk.as_ref().and_then(|d| d.duplicates.as_ref());
+        let keys = if let Some(view) = view {
+            let leave = if view.from_usage { "Back" } else { "Close" };
+            [("Space", "Select"), (OPEN_KEY, "Open"), ("Esc", leave)]
+        } else if self.disk.is_some() {
             [(OPEN_KEY, "Open"), ("Backspace", "Up"), ("Esc", "Close")]
         } else {
             [

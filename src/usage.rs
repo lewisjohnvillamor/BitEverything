@@ -3,7 +3,10 @@
 //! the biggest files beside them. All of it comes from the index, so it
 //! opens at once and nothing is read from the disk.
 use super::*;
-use crate::actions::{Click, Clicks};
+use crate::{
+    actions::{Click, Clicks, From},
+    duplicates::Duplicates,
+};
 use biteverything::{
     index::Snapshot,
     report::{self, Taken, Usage},
@@ -43,12 +46,17 @@ pub struct Disk {
     clicks: Clicks,
     // The areas as last drawn, for the arrow keys.
     areas: Vec<(Rect, PathBuf, bool)>,
+    // Shown in the place of the map while it is open.
+    pub(super) duplicates: Option<Duplicates>,
 }
 
 impl Disk {
     /// At the end of a frame. See `Clicks::settle`.
     pub(super) fn settle(&mut self, ctx: &Context) {
         self.clicks.settle(ctx);
+        if let Some(view) = &mut self.duplicates {
+            view.settle(ctx);
+        }
     }
 
     fn go(&mut self, to: Option<PathBuf>) {
@@ -321,6 +329,7 @@ fn share(part: u64, whole: u64) -> String {
 enum Wish {
     Into(Option<PathBuf>),
     Act(Action, PathBuf),
+    Duplicates(Option<PathBuf>),
     // Every file of a kind here, biggest first.
     Kind(Kind),
     Settings,
@@ -331,8 +340,11 @@ enum Wish {
 fn menu(resp: &Response, item: &Taken, wish: &mut Option<Wish>) {
     resp.context_menu(|ui| {
         let folders = usize::from(item.kind == Kind::Folder);
-        match actions::menu(ui, 1, folders, true) {
+        match actions::menu(ui, 1, folders, From::Usage) {
             Some(Action::Usage) => *wish = Some(Wish::Into(Some(item.path.clone()))),
+            Some(Action::Duplicates) => {
+                *wish = Some(Wish::Duplicates(Some(item.path.clone())));
+            }
             Some(action) => *wish = Some(Wish::Act(action, item.path.clone())),
             None => {}
         }
@@ -355,6 +367,7 @@ impl App {
             chosen: None,
             clicks: Clicks::default(),
             areas: vec![],
+            duplicates: None,
         });
         self.focus = false;
         self.row_focus = false;
@@ -378,6 +391,9 @@ impl App {
         let Some(disk) = &mut self.disk else {
             return;
         };
+        if disk.duplicates.is_some() {
+            return self.duplicate_keys(ctx);
+        }
         let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if key(Key::Escape) {
             self.close_usage();
@@ -433,7 +449,7 @@ impl App {
     }
 
     // A location goes by the name it has at the side.
-    fn place_name(&self, path: &Path) -> String {
+    pub(super) fn place_name(&self, path: &Path) -> String {
         let known = self.locations.iter().find(|l| l.2 == path);
         known.map_or_else(
             || {
@@ -451,6 +467,13 @@ impl App {
         let Some(mut disk) = self.disk.take() else {
             return;
         };
+        if let Some(mut view) = disk.duplicates.take() {
+            self.duplicates_view(ui, &mut view, w, h);
+            disk.duplicates = Some(view);
+            self.disk = Some(disk);
+            let ctx = ui.ctx().clone();
+            return self.duplicates_wishes(&ctx);
+        }
         if !self.loading {
             disk.refresh(ui.ctx(), &snapshot);
         }
@@ -570,6 +593,10 @@ impl App {
                 disk.go(to);
                 ctx.request_repaint();
             }
+            Some(Wish::Duplicates(at)) => {
+                self.disk = Some(disk);
+                return self.show_duplicates(&ctx, at);
+            }
             Some(Wish::Act(action, path)) => {
                 disk.chosen = Some(path.clone());
                 self.act(&ctx, action, vec![path]);
@@ -605,6 +632,25 @@ impl App {
             *wish = Some(Wish::Close);
         }
         let mut end = right - 44.;
+        if disk.made.as_ref().is_some_and(|m| m.usage.is_some()) {
+            let words = "Find duplicates";
+            let font = FontId::proportional(13.);
+            let wide = p.layout_no_wrap(words.into(), font.clone(), ink()).size().x;
+            let r = rect(end - wide - 20., y - 14., wide + 20., 28.);
+            let resp = ui
+                .interact(r, Id::new("usage duplicates"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if resp.hovered() {
+                p.rect_filled(r, 7, hover());
+            }
+            label(&p, pos2(r.left() + 10., y), words, font, blue());
+            accessible(ui, &resp, words, None);
+            if resp.clicked() {
+                *wish = Some(Wish::Duplicates(disk.at.clone()));
+            }
+            resp.on_hover_text("Find files here that hold the same");
+            end = r.left() - 8.;
+        }
         if let Some(usage) = disk.made.as_ref().and_then(|m| m.usage.as_ref()) {
             let size = p.text(
                 pos2(end, y),
