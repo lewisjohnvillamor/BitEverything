@@ -1,5 +1,5 @@
 mod content;
-mod documents;
+pub mod documents;
 pub mod eject;
 pub mod filters;
 pub mod folders;

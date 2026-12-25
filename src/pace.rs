@@ -32,12 +32,15 @@ pub fn retry(last: Duration, worked: Duration) -> Duration {
     }
 }
 
-// A folder rests this many times what taking in its last change took. Any
-// rest shorter than a burst is waited for is none at all.
+// A folder rests this many times what taking in a change took, the less of
+// the last two times. Any rest shorter than a burst is waited for is none at
+// all. A disk that stalls once makes a small folder look costly, and what
+// changes next is not to wait for that.
 const TIMES: u32 = 20;
-// A disk that stalls once makes a small folder look costly, and its last
-// change is not to wait long for that. A folder that is costly each time is
-// held back by the share all changes have together.
+// How long it is remembered that a folder was costly.
+const LATELY: Duration = Duration::from_secs(60);
+// A folder that is costly each time is held back by the share all changes
+// have together too.
 const LONGEST: Duration = Duration::from_secs(5);
 const BURST: Duration = Duration::from_millis(100);
 // With more names than this waiting, the folder is listed whole instead.
@@ -58,6 +61,8 @@ pub struct Waiting {
 pub struct Changes {
     waiting: HashMap<PathBuf, Waiting>,
     resting: HashMap<PathBuf, Instant>,
+    // What the last change took where that was much, and when.
+    costly: HashMap<PathBuf, (Duration, Instant)>,
     turns: u64,
 }
 
@@ -127,16 +132,31 @@ impl Changes {
 
     /// Taking in what changed in `folder` took `cost`.
     pub fn done(&mut self, folder: &Path, cost: Duration) {
-        let rest = rest(cost, TIMES, Duration::ZERO).min(LONGEST);
-        if rest >= BURST {
-            if rest >= Duration::from_secs(1) {
-                crate::index::trace(|| {
-                    format!("{} took {cost:.1?}, rests {rest:.1?}", folder.display())
-                });
-            }
-            self.resting
-                .insert(folder.to_owned(), Instant::now() + rest);
+        let long = |cost| rest(cost, TIMES, Duration::ZERO).min(LONGEST);
+        if long(cost) < BURST {
+            self.costly.remove(folder);
+            return;
         }
+        let now = Instant::now();
+        self.costly
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < LATELY);
+        let Some((before, _)) = self.costly.insert(folder.to_owned(), (cost, now)) else {
+            return;
+        };
+        let rest = long(cost.min(before));
+        if rest >= Duration::from_secs(1) {
+            crate::index::trace(|| {
+                let folder = folder.display();
+                format!("{folder} took {before:.1?} and {cost:.1?}, rests {rest:.1?}")
+            });
+        }
+        self.resting.insert(folder.to_owned(), now + rest);
+    }
+
+    /// `folder` did not answer. What waits there is looked at in a while.
+    pub fn later(&mut self, folder: &Path) {
+        self.resting
+            .insert(folder.to_owned(), Instant::now() + LONGEST);
     }
 
     /// The journal position nothing that waits here lies before.
@@ -234,6 +254,7 @@ mod tests {
         assert_eq!(changes.due(now), [busy]);
         assert!(changes.take(busy).unwrap().names.is_none());
         changes.done(busy, SECOND / 10);
+        changes.done(busy, SECOND / 10);
         assert!(changes.next(now).is_none());
 
         // Changed again while it rests, it waits. Another folder does not.
@@ -252,13 +273,35 @@ mod tests {
         assert_eq!(changes.due(now + SECOND * 3), [busy]);
     }
 
-    // As when the disk stalls while a small folder is listed.
     #[test]
-    fn a_folder_slow_to_list_once_does_not_hide_its_last_change_for_long() {
+    fn a_folder_slow_to_list_once_does_not_hide_its_next_change() {
         let mut changes = Changes::default();
         let folder = Path::new("small");
-        changes.done(folder, SECOND * 2);
+        let mut left = |took: &[Duration]| {
+            for &cost in took {
+                changes.done(folder, cost);
+            }
+            changes.whole(folder, 0);
+            changes.next(Instant::now()).unwrap()
+        };
+        // As when the disk stalls while a small folder is listed.
+        let quick = Duration::from_micros(50);
+        assert_eq!(left(&[SECOND * 2]), Duration::ZERO);
+        assert_eq!(left(&[quick, SECOND * 2, quick]), Duration::ZERO);
+        // Costly twice in a row it rests, by the less of the two.
+        let once = left(&[SECOND / 10, SECOND * 2]);
+        assert!(once > SECOND && once <= SECOND * 2, "{once:?}");
+        let long = left(&[SECOND * 2]);
+        assert!(long > SECOND * 4 && long <= SECOND * 5, "{long:?}");
+    }
+
+    #[test]
+    fn a_folder_that_does_not_answer_is_asked_later() {
+        let mut changes = Changes::default();
+        let folder = Path::new("away");
         changes.whole(folder, 0);
+        changes.done(folder, Duration::from_micros(50));
+        changes.later(folder);
         let left = changes.next(Instant::now()).unwrap();
         assert!(left > SECOND * 4 && left <= SECOND * 5, "{left:?}");
     }
