@@ -1190,23 +1190,6 @@ mod back {
     // A disk in a file, which only an administrator can attach.
     struct Disk(PathBuf, PathBuf);
     impl Disk {
-        fn part(&self, commands: &str) -> bool {
-            let script = self.0.with_extension("txt");
-            let disk = self.0.display();
-            fs::write(
-                &script,
-                format!("select vdisk file=\"{disk}\"\n{commands}\n"),
-            )
-            .unwrap();
-            let done = Command::new("diskpart").arg("/s").arg(&script).output();
-            let _ = fs::remove_file(&script);
-            match &done {
-                Ok(done) if done.status.success() => return true,
-                Ok(done) => println!("{commands}: {} {}", done.status, told(done)),
-                Err(e) => println!("{commands}: {e}"),
-            }
-            false
-        }
         // Take the disk away as a person does, or put it back. Windows itself
         // may look at a new disk for a moment, so ask more than once.
         fn attach(&self, on: bool) {
@@ -1231,26 +1214,38 @@ mod back {
             }
             panic!("{verb} did not work");
         }
-        // Have Windows look for the disk again after it was ejected, as one
-        // that is plugged in anew. Until then it is not there, though its file
-        // is still in use.
-        fn plug_in(&self) {
-            for _ in 0..20 {
-                let done = Command::new("pnputil").arg("/scan-devices").output();
-                let began = Instant::now();
-                while began.elapsed().as_secs() < 3 {
-                    if self.1.exists() {
-                        return;
-                    }
-                    sleep(Duration::from_millis(20));
+        // Pull it out, also after it was ejected. Windows keeps an ejected disk
+        // as one that is safe to remove and does not start it again until it
+        // was gone. Its other tools no longer find it by then.
+        fn unplug(&self) -> Result<(), String> {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::{Foundation::CloseHandle, Storage::Vhd::*};
+            let path: Vec<u16> = self.0.as_os_str().encode_wide().chain([0]).collect();
+            let kind = VIRTUAL_STORAGE_TYPE {
+                DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHD,
+                VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+            };
+            let mut file = std::ptr::null_mut();
+            // The path is NUL terminated and what was opened is closed again.
+            unsafe {
+                match OpenVirtualDisk(
+                    &kind,
+                    path.as_ptr(),
+                    VIRTUAL_DISK_ACCESS_DETACH,
+                    OPEN_VIRTUAL_DISK_FLAG_NONE,
+                    std::ptr::null(),
+                    &mut file,
+                ) {
+                    0 => {}
+                    e => return Err(format!("the disk was not opened: error {e}")),
                 }
-                println!(
-                    "pnputil: {}",
-                    done.map_or_else(|e| e.to_string(), |o| told(&o))
-                );
-                self.part("rescan");
+                let status = DetachVirtualDisk(file, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+                CloseHandle(file);
+                match status {
+                    0 => Ok(()),
+                    e => Err(format!("the disk was not pulled out: error {e}")),
+                }
             }
-            panic!("the ejected disk did not come back");
         }
     }
     fn told(done: &std::process::Output) -> String {
@@ -1260,11 +1255,8 @@ mod back {
     }
     impl Drop for Disk {
         fn drop(&mut self) {
-            if !self.part("detach vdisk") {
-                // An ejected one has to be there to be detached.
-                let _ = Command::new("pnputil").arg("/scan-devices").output();
-                sleep(Duration::from_secs(1));
-                self.part("detach vdisk");
+            if let Err(why) = self.unplug() {
+                println!("{why}");
             }
             if let Err(e) = fs::remove_file(&self.0) {
                 println!("{} stays: {e}", self.0.display());
@@ -1491,7 +1483,10 @@ mod back {
         may_remove();
         let back = || {
             until("the disk to go", || !root.exists());
-            disk.plug_in();
+            if let Err(why) = disk.unplug() {
+                panic!("{fs}: after it was ejected {why}");
+            }
+            disk.attach(true);
         };
         if let Err(why) = patiently(|| eject(&device(&root))) {
             panic!("{fs}: this disk cannot be removed even before it is indexed: {why}");

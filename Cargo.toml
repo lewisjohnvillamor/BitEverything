@@ -44,9 +44,10 @@ eframe = { optional = true, version = "0.32.3", default-features = false, featur
 raw-window-handle = { optional = true, version = "0.6" }
 windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-# To make a file that is only online, as OneDrive does, and see it left alone.
+# To make a file that is only online, as OneDrive does, and see it left alone,
+# and to pull out a disk that was ejected.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_CloudFilters", "Win32_System_CorrelationVector"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_CloudFilters", "Win32_Storage_Vhd", "Win32_System_CorrelationVector"] }
 
 [profile.release]
 strip = true
