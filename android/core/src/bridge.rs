@@ -55,7 +55,8 @@ impl Sink for Listener {
             (results.hits.len() + seen) as jint,
         );
         let micros = results.elapsed.as_micros() as jlong;
-        let note = results.problem.clone().or(results.suggestion.clone());
+        let corrected = results.corrected.as_ref().map(|c| c.shown.clone());
+        let note = results.problem.clone().or(corrected);
         let wrong = results.problem.is_some();
         let page = Box::into_raw(Box::new(page));
         let taken = self.call(|env, engine| {

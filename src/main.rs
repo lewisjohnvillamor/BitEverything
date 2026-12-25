@@ -913,7 +913,8 @@ impl App {
         }
         if self.waiting {
             self.held_back = Some((action, at));
-        } else {
+        } else if !self.results.loose {
+            // Nobody has seen yet that these are only close matches.
             self.action(ctx, action);
         }
     }
@@ -940,7 +941,7 @@ impl App {
     fn rows_shown(&self, ctx: &Context) -> (f32, f32) {
         let all = ctx.screen_rect().height();
         if self.quick {
-            (ROW, all - 120.)
+            (ROW, all - 120. - self.note_height())
         } else {
             (TABLE_ROW, all - self.table_top() - 42. - self.bar_height())
         }
@@ -965,9 +966,23 @@ impl App {
         (if chips { 130. } else { 96. }) + self.note_height()
     }
 
+    /// What was searched for instead of what was typed, if it was, as there
+    /// is room for it and whole.
+    fn corrected(&self) -> Option<[String; 2]> {
+        let changed = self.results.corrected.as_ref()?;
+        let (typed, shown) = (&changed.typed, &changed.shown);
+        let whole = [typed, shown].map(|text| format!("“{text}”"));
+        let line =
+            |[typed, shown]: [String; 2]| format!("No matches for {typed}. Showing {shown}.");
+        Some([actions::apart(typed, shown), whole].map(line))
+    }
+
     // The room a message takes under the search box, where there is none.
     fn note_height(&self) -> f32 {
-        if self.results.problem.is_some() && !self.prefs.sidebar_expanded {
+        let results = &self.results;
+        let quick = self.quick && results.corrected.is_some();
+        let narrow = !self.quick && !self.prefs.sidebar_expanded;
+        if quick || narrow && (results.problem.is_some() || results.corrected.is_some()) {
             22.
         } else {
             0.
@@ -1085,8 +1100,11 @@ impl App {
         if self.disk.is_some() {
             return;
         }
+        let line = rect(x + 2., 63., w - x - 26., 20.);
         if let Some(problem) = &self.results.problem {
-            note(ui, rect(x + 2., 63., w - x - 26., 20.), problem);
+            note(ui, line, [problem, problem], warning());
+        } else if let Some([short, whole]) = self.corrected() {
+            note(ui, line, [&short, &whole], ink());
         }
         let mut start = x;
         if !compact {
@@ -1283,19 +1301,20 @@ fn hide(ctx: &Context) {
     }
 }
 
-// Why nothing was searched for, on one line, whole when pointed at.
-fn note(ui: &Ui, r: Rect, text: &str) {
+// Why nothing was searched for, or what was instead, on one line, whole when
+// pointed at.
+fn note(ui: &Ui, r: Rect, [text, whole]: [&str; 2], color: Color32) {
     clipped(
         ui.painter(),
         r.left_center(),
         r.width(),
         text,
         FontId::proportional(13.),
-        warning(),
+        color,
     );
     let resp = ui.interact(r, Id::new("search-problem"), Sense::hover());
-    accessible(ui, &resp, text, None);
-    resp.on_hover_text(text);
+    accessible(ui, &resp, whole, None);
+    resp.on_hover_text(whole);
 }
 
 fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
@@ -1520,6 +1539,9 @@ impl eframe::App for App {
                         Some(problem) => problem.clone(),
                         None => quick::counted(self.results.total, kind),
                     };
+                    if let Some([_, whole]) = self.corrected() {
+                        label = format!("{whole} {label}");
+                    }
                     if self.results.found_inside() > 0 {
                         let inside = self.results.found_inside();
                         label.push_str(&format!(", {inside} of them by what is inside"));

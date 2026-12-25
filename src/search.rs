@@ -94,7 +94,7 @@ const NOISY: u8 = 5;
 /// Whether a word of the entry's name starts at byte `at` of it: after
 /// anything but a letter or digit, where letters and digits meet, or at a
 /// capital in the name's own spelling, as in InvoiceTable.
-fn starts_word(names: &[u8], e: &Entry, at: usize) -> bool {
+pub(crate) fn starts_word(names: &[u8], e: &Entry, at: usize) -> bool {
     let start = e.start as usize;
     let name = &names[start..start + e.len()];
     if at == 0 {
@@ -296,6 +296,52 @@ fn all_agree(
         };
         found != t.negate
     })
+}
+
+/// The terms of a query beside its plain words, asked of one entry at a time.
+pub(crate) struct Rest {
+    paths: Vec<Term>,
+    terms: Vec<Term>,
+    // What folders take, if a term asks.
+    totals: Option<Arc<Totals>>,
+}
+
+impl Rest {
+    pub fn new(query: &Query, text: &str, snapshot: &Snapshot) -> Option<Self> {
+        let terms = syntax::parse(text, query.kind == Some(Kind::Folder)).ok()?;
+        let weighs = syntax::any(&terms, &|f| matches!(f, Field::Size(.., true)));
+        let (paths, terms) = terms
+            .into_iter()
+            .partition(|t| matches!(t.field, Field::Path(..)));
+        Some(Self {
+            paths,
+            terms,
+            totals: weighs.then(|| snapshot.sizes.at(snapshot)).flatten(),
+        })
+    }
+
+    /// What `fits` has to know of a folder. None where its path rules it out.
+    pub fn at(&self, block: &Block, folder: usize) -> Option<Under> {
+        let texts = syntax::paths(&self.terms);
+        if self.paths.is_empty() && texts.is_empty() {
+            return Some(0);
+        }
+        let mut path = vec![];
+        block.path_into(folder, &mut path);
+        let folded = above(&path);
+        let holds = |t: &Term| match &t.field {
+            Field::Path(f, _) => f.is_in(&folded) != t.negate,
+            _ => true,
+        };
+        self.paths.iter().all(holds).then(|| under(&texts, &path))
+    }
+
+    /// Whether entry `ei` of the block agrees, in a folder `at` tells of.
+    pub fn fits(&self, at: Option<Under>, block: &Block, ei: usize) -> bool {
+        let takes = || Listed::new(self.totals.as_ref()?, block).of(ei);
+        let e = &block.entries[ei];
+        at.is_some_and(|under| all_agree(&self.terms, block, e, under, &takes, &mut |_| None))
+    }
 }
 
 // A folder's path as terms are compared with it: folded, with the slash
@@ -854,13 +900,21 @@ fn extended(name: &[u8], extensions: &[String]) -> bool {
     })
 }
 
+/// A query with typing mistakes, and what was searched for instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corrected {
+    pub typed: String,
+    pub shown: String,
+}
+
 #[derive(Default)]
 pub struct Results {
     pub snapshot: Arc<Snapshot>,
     pub total: usize,
-    pub suggestion: Option<String>,
     /// No name has what was typed. These are what it may have meant.
     pub loose: bool,
+    /// The words were changed to find these, which are `loose` too.
+    pub corrected: Option<Corrected>,
     /// The page. What was found inside files comes last and once all names are
     /// on it, however many that makes.
     pub hits: Vec<Hit>,
@@ -909,6 +963,7 @@ impl Results {
             spare: self.spare.clone(),
             folders: self.folders.clone(),
             loose: self.loose,
+            corrected: self.corrected.clone(),
             problem: self.problem.clone(),
             totals: self.totals.clone(),
             read: self.read.clone(),
@@ -1416,7 +1471,7 @@ impl Query {
         folders.sort_unstable();
         let spare = self.split(&mut hits);
         Some(Results {
-            suggestion: None,
+            corrected: None,
             partial: false,
             loose: false,
             problem: None,
@@ -1957,7 +2012,7 @@ impl Query {
         hits.sort_unstable_by(|a, b| order.compare(a, b));
         let spare = self.split(&mut hits);
         Some(Results {
-            suggestion: None,
+            corrected: None,
             partial: false,
             loose: false,
             problem: None,

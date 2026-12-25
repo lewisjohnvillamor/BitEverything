@@ -174,12 +174,6 @@ public final class MainActivity extends Activity implements Engine.Listener {
         findViewById(R.id.more).setOnClickListener(this::options);
         findViewById(R.id.allow).setOnClickListener(v -> askForAccess());
         findViewById(R.id.privacy).setOnClickListener(v -> startActivity(new Intent(this, PrivacyActivity.class)));
-        empty.setOnClickListener(v -> {
-            if (page != null && page.note != null && !page.wrong) {
-                query.setText(page.note);
-                query.setSelection(query.length());
-            }
-        });
         RadioGroup chips = findViewById(R.id.kinds);
         chips.check(KINDS[kind]);
         chips.setOnCheckedChangeListener((group, id) -> {
@@ -398,6 +392,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
             status.setText(getString(R.string.indexing, all));
         } else if (page == null || query.length() == 0 && kind == 0) {
             status.setText(getString(R.string.indexed, all));
+        } else if (page.loose && page.note != null) {
+            status.setText(getString(R.string.corrected, page.note, numbers.format(page.total)));
         } else if (page.loose) {
             status.setText(getString(R.string.close, numbers.format(page.total)));
         } else {
@@ -414,9 +410,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }
         empty.setVisibility(none && !scanning && !brief && page != null && !page.partial ? View.VISIBLE : View.GONE);
         if (none && page != null) {
-            empty.setText(page.wrong ? page.note
-                    : page.note != null ? getString(R.string.did_you_mean, page.note)
-                    : getString(R.string.nothing));
+            empty.setText(page.wrong ? page.note : getString(R.string.nothing));
         }
     }
 

@@ -21,6 +21,7 @@ pub mod store;
 mod syntax;
 mod system;
 pub mod twins;
+mod typos;
 mod watch;
 mod wild;
 

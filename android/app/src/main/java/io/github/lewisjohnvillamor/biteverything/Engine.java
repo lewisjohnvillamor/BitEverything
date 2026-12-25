@@ -42,7 +42,7 @@ final class Engine {
         final boolean loose;
         /** Files are still being read. */
         final boolean partial;
-        /** What is wrong with the search, or a spelling to try, or null. */
+        /** What is wrong with the search, or what was searched for without its typing mistakes, or null. */
         final String note;
         final boolean wrong;
         private long at;

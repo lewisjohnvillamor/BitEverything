@@ -113,7 +113,8 @@ impl App {
             self.switch_mode(ui.ctx(), false);
         }
         p.hline(0. ..=w, 67., Stroke::new(1_f32, line()));
-        let area = rect(8., 75., w - 16., h - 120.);
+        let lower = self.note_height();
+        let area = rect(8., 75. + lower, w - 16., h - 120. - lower);
         let mut body = ui.new_child(UiBuilder::new().max_rect(area));
         body.spacing_mut().item_spacing.y = 0.;
         let mut scroll = ScrollArea::vertical().id_salt("quick-list");
@@ -202,45 +203,40 @@ impl App {
             self.action(ui.ctx(), a)
         }
         if let Some(problem) = &self.results.problem {
-            note(ui, rect(57., 78., w - 77., 20.), problem);
+            note(
+                ui,
+                rect(57., 78., w - 77., 20.),
+                [problem, problem],
+                warning(),
+            );
+        } else if let Some([short, whole]) = self.corrected() {
+            let line = rect(55., 74., w - 75., 20.);
+            note(ui, line, [&short, &whole], ink());
         } else if self.results.hits.is_empty() {
-            if let Some(word) = &self.results.suggestion {
-                if ui
-                    .put(
-                        Rect::from_center_size(area.center(), vec2(260., 34.)),
-                        Button::new(format!("Search for “{word}”")),
-                    )
-                    .clicked()
-                {
-                    self.query.text = word.clone();
-                    self.focus = true
-                }
-            } else {
-                let waits = self.loading
-                    || self.results.partial
-                    || self.unread() > 0
-                    || self.pictures_left().is_some();
-                if let Some(places) = self.only_searched().filter(|_| !waits) {
-                    let font = FontId::proportional(13.);
-                    let below = area.center() + vec2(0., 24.);
-                    p.text(below, Align2::CENTER_CENTER, places, font, muted());
-                }
-                p.text(
-                    area.center(),
-                    Align2::CENTER_CENTER,
-                    if self.loading {
-                        "Indexing…"
-                    } else if self.results.partial {
-                        "Reading files…"
-                    } else if self.unread() > 0 || self.pictures_left().is_some() {
-                        "No matches so far"
-                    } else {
-                        "No matches"
-                    },
-                    bold(16.),
-                    muted(),
-                );
+            let waits = self.loading
+                || self.results.partial
+                || self.unread() > 0
+                || self.pictures_left().is_some();
+            if let Some(places) = self.only_searched().filter(|_| !waits) {
+                let font = FontId::proportional(13.);
+                let below = area.center() + vec2(0., 24.);
+                p.text(below, Align2::CENTER_CENTER, places, font, muted());
             }
+            p.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                if self.loading {
+                    "Indexing…"
+                } else if self.results.partial {
+                    "Reading files…"
+                } else if self.unread() > 0 || self.pictures_left().is_some() {
+                    "No matches so far"
+                } else {
+                    "No matches"
+                },
+                bold(16.),
+                muted(),
+            );
         }
         p.hline(0. ..=w, h - 38., Stroke::new(1_f32, line()));
         let status = if self.results.snapshot.scanning {

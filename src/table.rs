@@ -248,21 +248,8 @@ impl App {
                 return;
             }
             y += 34.;
-            if let Some(word) = &self.results.suggestion {
-                if ui
-                    .put(
-                        Rect::from_center_size(pos2(center.x, y), vec2(270., 34.)),
-                        Button::new(format!("Search for “{word}”")),
-                    )
-                    .clicked()
-                {
-                    self.query.text = word.clone();
-                    self.focus = true
-                }
-                y += 42.;
-            }
             let ways = if problem {
-                [self.results.suggestion.is_none().then_some(Way::Tips), None]
+                [Some(Way::Tips), None]
             } else if self.results.snapshot.count == 0 {
                 [Some(Way::Settings), None]
             } else {

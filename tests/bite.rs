@@ -89,6 +89,17 @@ fn close_matches_are_listed_and_said_to_be() {
         assert_eq!((&*out, code), (&*line, Some(0)), "{text}");
         assert!(!err.contains("close"), "{err}");
     }
+    // Nor is a script given what was meant where there is a typing mistake.
+    let (shown, code) = on_terminal(&home, &["raedme ext:md"]);
+    assert!(
+        shown.contains("nothing matched. These match “readme ext:md” instead."),
+        "{shown}"
+    );
+    assert!(shown.contains(line.trim()) && code == Some(1), "{shown}");
+    let (out, err, code) = run(&["raedme"]);
+    assert_eq!((&*out, code), ("", Some(1)));
+    assert!(err.contains("only a terminal shows"), "{err}");
+    assert_eq!(run(&["--json", "raedme"]).0, nothing.0);
     // A count is of matches.
     let (out, err, code) = run(&["-n", "0", "atlas readme"]);
     assert_eq!((&*out, code), ("0\n", Some(1)));

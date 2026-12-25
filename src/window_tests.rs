@@ -693,13 +693,17 @@ fn reading_pictures_is_not_saved_without_a_folder() {
 /// Only Linux takes these folders from the environment.
 #[cfg(target_os = "linux")]
 fn at_home(test: &str) -> Option<PathBuf> {
-    let home = std::env::temp_dir().join(format!("bit-desk-home-{test}"));
-    if std::env::var_os("XDG_CONFIG_HOME").as_deref() == Some(home.join("config").as_os_str()) {
-        return Some(home);
+    const HOME: &str = "BIT_DESK_HOME";
+    if let Some(home) = std::env::var_os(HOME) {
+        return Some(home.into());
     }
+    // Not shared with another run of the tests at the same time.
+    let home = format!("bit-desk-home-{test}-{}", std::process::id());
+    let home = std::env::temp_dir().join(home);
     let _ = std::fs::remove_dir_all(&home);
     let done = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("window_tests::{test}")])
+        .env(HOME, &home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("XDG_DATA_HOME", home.join("data"))
@@ -1110,4 +1114,89 @@ fn all_but_the_oldest_go_to_the_trash_and_it_stays() {
     assert_eq!(trash.count(), 2);
     // The list holds what is still there twice.
     wait_for(&mut desk, "1 group, up to 1.0 MB can be freed");
+}
+
+#[test]
+fn a_typing_mistake_shows_what_was_meant_and_says_so() {
+    let names = ["invoice.sh", "invoice 2.sh", "zebra.sh"];
+    let mut desk = Desk::new("typo", &names);
+    desk.frame(vec![Event::Text("invocie".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 2);
+    let line = "No matches for “invocie”. Showing “invoice”.";
+    // What was typed stays, to be put right or saved.
+    assert_eq!(desk.app.query.text, "invocie");
+    for (quick, sidebar, size) in [
+        (false, true, vec2(1080., 720.)),
+        (false, false, place::SMALLEST),
+        (true, true, vec2(500., 310.)),
+    ] {
+        (desk.app.quick, desk.app.prefs.sidebar_expanded) = (quick, sidebar);
+        desk.size = size;
+        desk.frame(vec![]);
+        let told = desk.told(line).unwrap().bounds().unwrap();
+        assert!(told.x0 >= 0. && told.x1 <= f64::from(size.x));
+        // Above the rows, and over none of them.
+        let first = desk.app.results.path(0);
+        let name = first.file_name().unwrap().to_str().unwrap();
+        let row = desk.told(name).unwrap().bounds().unwrap();
+        assert!(told.y1 <= row.y0, "{told:?} {row:?}");
+        let status = format!("{line} 2 close matches, selected {name}");
+        assert!(desk.told(&status).is_some(), "{status}");
+    }
+    // Nothing of it stays with the next search.
+    let select = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    desk.app.quick = false;
+    desk.app.focus = true;
+    desk.frame(vec![]);
+    desk.frame(vec![select, Event::Text("zebra".into())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    assert!(desk.told(line).is_none() && !desk.app.results.loose);
+}
+
+#[test]
+fn the_line_about_a_mistake_far_into_a_search_shows_it() {
+    let name = "annual report for the whole company and its people report.sh";
+    let mut desk = Desk::new("far", &[name]);
+    let typed = name.replace("report.sh", "reprot");
+    desk.frame(vec![Event::Text(typed.clone())]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    let [line, whole] = desk.app.corrected().unwrap();
+    assert_eq!(line, "No matches for “…reprot”. Showing “…report”.");
+    // Pointing at it and a screen reader give all of it.
+    let right = name.trim_end_matches(".sh");
+    assert_eq!(
+        whole,
+        format!("No matches for “{typed}”. Showing “{right}”.")
+    );
+    desk.frame(vec![]);
+    assert!(desk.told(&whole).is_some());
+    let [typed, shown] = actions::apart("anual reprot of all there is to say", "annual report");
+    assert_eq!(typed, "“anual reprot of all there is…”");
+    assert_eq!(shown, "“annual report”");
+}
+
+#[test]
+fn enter_before_close_matches_are_seen_opens_none() {
+    let mut desk = Desk::new("early", &["invoice.sh", "zebra.sh"]);
+    desk.frame(vec![Event::Text("invocie".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.results.total == 1 && app.held_back.is_none());
+    assert_eq!(desk.app.dialog, None);
+    // They stay on screen until the next are there, which are as new.
+    desk.frame(vec![lift(Key::Enter)]);
+    desk.frame(vec![Event::Text("e".into()), stroke(Key::Enter)]);
+    desk.until(|app| !app.waiting && app.held_back.is_none());
+    assert!(desk.app.results.loose || desk.app.results.total == 0);
+    desk.frame(vec![lift(Key::Enter)]);
+    assert_eq!(desk.app.dialog, None);
+    // Once there, the first of them opens like any other.
+    desk.frame(vec![stroke(Key::Backspace)]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.press(Key::Enter);
+    assert!(desk.asked().unwrap().ends_with("invoice.sh"));
 }
