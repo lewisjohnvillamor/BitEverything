@@ -1658,13 +1658,14 @@ impl Shard<'_> {
     // set what was known of its locations aside as for one that was unplugged.
     fn let_go(&mut self, volume: &mut Option<Volume>) {
         *volume = None;
-        self.tree.watcher = Watcher::new();
-        self.tree.watch_failed =
-            self.tree.watcher.is_none() && !cfg!(any(target_os = "linux", target_os = "android"));
+        self.tree.watcher = None;
         // Whoever ejects it need not wait for the rest.
         if let Some(hold) = &mut self.hold {
             hold.close();
         }
+        self.tree.watcher = Watcher::new();
+        self.tree.watch_failed =
+            self.tree.watcher.is_none() && !cfg!(any(target_os = "linux", target_os = "android"));
         for root in self.roots {
             if self.tree.dirs.contains(root) {
                 self.retire(root);

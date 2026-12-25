@@ -1231,6 +1231,27 @@ mod back {
             }
             panic!("{verb} did not work");
         }
+        // Have Windows look for the disk again after it was ejected, as one
+        // that is plugged in anew. Until then it is not there, though its file
+        // is still in use.
+        fn plug_in(&self) {
+            for _ in 0..20 {
+                let done = Command::new("pnputil").arg("/scan-devices").output();
+                let began = Instant::now();
+                while began.elapsed().as_secs() < 3 {
+                    if self.1.exists() {
+                        return;
+                    }
+                    sleep(Duration::from_millis(20));
+                }
+                println!(
+                    "pnputil: {}",
+                    done.map_or_else(|e| e.to_string(), |o| told(&o))
+                );
+                self.part("rescan");
+            }
+            panic!("the ejected disk did not come back");
+        }
     }
     fn told(done: &std::process::Output) -> String {
         [&done.stdout, &done.stderr]
@@ -1239,8 +1260,15 @@ mod back {
     }
     impl Drop for Disk {
         fn drop(&mut self) {
-            self.part("detach vdisk");
-            let _ = fs::remove_file(&self.0);
+            if !self.part("detach vdisk") {
+                // An ejected one has to be there to be detached.
+                let _ = Command::new("pnputil").arg("/scan-devices").output();
+                sleep(Duration::from_secs(1));
+                self.part("detach vdisk");
+            }
+            if let Err(e) = fs::remove_file(&self.0) {
+                println!("{} stays: {e}", self.0.display());
+            }
         }
     }
 
@@ -1252,7 +1280,11 @@ mod back {
     fn disk_with(fs: &str) -> Option<(Disk, PathBuf)> {
         let mut letters = ('G'..='Z').rev().map(|l| PathBuf::from(format!("{l}:\\")));
         let root = letters.find(|root| !root.exists())?;
-        let file = std::env::temp_dir().join(format!("bit-{fs}-{}.vhd", std::process::id()));
+        // Never one that an earlier test could not delete.
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nth = MADE.fetch_add(1, Ordering::Relaxed);
+        let file = format!("bit-{fs}-{}-{nth}.vhd", std::process::id());
+        let file = std::env::temp_dir().join(file);
         let disk = Disk(file.clone(), root.clone());
         let letter = root.to_str().unwrap()[..1].to_owned();
         let made = fs::write(file.with_extension("make"), {
@@ -1457,11 +1489,9 @@ mod back {
         };
         grow(&root);
         may_remove();
-        // An ejected disk stays away until its file is attached again.
         let back = || {
             until("the disk to go", || !root.exists());
-            disk.part("detach vdisk");
-            disk.attach(true);
+            disk.plug_in();
         };
         if let Err(why) = patiently(|| eject(&device(&root))) {
             panic!("{fs}: this disk cannot be removed even before it is indexed: {why}");
