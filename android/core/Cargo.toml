@@ -21,9 +21,10 @@ biteverything = { path = "../..", default-features = false }
 memchr = "2.7"
 serde_json = "1"
 pdf-extract = "0.12.1"
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
-flate2 = "1"
 time = { version = "0.3", features = ["local-offset"] }
+
+[dev-dependencies]
+flate2 = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }

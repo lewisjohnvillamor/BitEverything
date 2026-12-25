@@ -2026,7 +2026,7 @@ impl Shard<'_> {
             }
             if retry {
                 self.changes.whole(&path, self.journal.map_or(0, |j| j.1));
-                self.changes.done(&path, TICK);
+                self.changes.later(&path);
             }
         }
         changed
