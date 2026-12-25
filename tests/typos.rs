@@ -13,7 +13,9 @@ use std::{
 
 fn data(folders: &[(&str, &[&str])]) -> Arc<Snapshot> {
     let dirs = folders.iter().map(|(path, names)| {
-        let mut dir = Directory::new(Arc::from(Path::new(path)));
+        // As the system writes it, which the index does.
+        let path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let mut dir = Directory::new(Arc::from(Path::new(&path)));
         for name in *names {
             dir.push(name, !name.contains('.'), 10, 1_700_000_000);
         }
