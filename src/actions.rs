@@ -15,7 +15,7 @@ const MOST: usize = 100;
 /// How many rows Ctrl A picks at most. Each one's path is kept.
 const ALL: usize = 100_000;
 /// Height of the bar shown while several rows are picked.
-const BAR: f32 = 46.;
+pub(super) const BAR: f32 = 46.;
 
 /// A file whose name is being typed anew in its row.
 #[derive(Debug, PartialEq)]
@@ -101,7 +101,7 @@ pub(super) fn lines(paths: &[PathBuf]) -> String {
     all.join("\n")
 }
 
-fn name(path: &Path) -> String {
+pub(super) fn name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -136,7 +136,7 @@ fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// What became of moving `paths` to the trash, in a sentence. Only the first
 /// that stays is named, so `why` may take its time to say more of it.
-fn moved(
+pub(super) fn moved(
     paths: &[PathBuf],
     mut each: impl FnMut(&Path) -> Result<Went, String>,
     why: impl FnOnce(&Path, String) -> String,
@@ -279,9 +279,18 @@ fn pick_file() -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Which view an item is in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum From {
+    List,
+    /// It goes into a folder on Enter and has no row to rename.
+    Usage,
+    /// There the space selects a file.
+    Duplicates,
+}
+
 /// What a right click offers for `n` items, `folders` of which are folders.
-/// The disk usage view goes into a folder on Enter and has no row to rename.
-pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option<Action> {
+pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, from: From) -> Option<Action> {
     ui.set_min_width(190.);
     let one = n == 1;
     let folder = one && folders == 1;
@@ -302,7 +311,7 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
     }
     let count = items(n);
     if one {
-        let inside = usage && folder;
+        let inside = from == From::Usage && folder;
         if inside {
             entry(ui, "Look inside", OPEN_KEY, Action::Usage);
         }
@@ -310,10 +319,17 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
         if shell::OPEN_WITH && !folder {
             entry(ui, "Open with…", "", Action::OpenWith);
         }
-        entry(ui, "Preview", "Space", Action::Preview);
+        let key = match from {
+            From::Duplicates => "F3",
+            _ => "Space",
+        };
+        entry(ui, "Preview", key, Action::Preview);
         entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
-        if folder && !usage {
+        if folder && !inside {
             entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
+        }
+        if folder {
+            entry(ui, "Find duplicates", "", Action::Duplicates);
         }
     } else {
         entry(ui, &format!("Open {count}"), OPEN_KEY, Action::Open);
@@ -336,7 +352,7 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, usage: bool) -> Option
     entry(ui, path, &format!("{MOD} Shift C"), Action::Copy);
     entry(ui, name, "", Action::CopyNames);
     ui.separator();
-    if one && !usage {
+    if one && from == From::List {
         entry(ui, "Rename", "F2", Action::Rename);
     }
     let key = if MAC { "Cmd Delete" } else { "Delete" };
@@ -587,11 +603,12 @@ impl App {
 
     /// Room at the foot of the table for the bar of a selection.
     pub(super) fn bar_height(&self) -> f32 {
-        if self.many() && !self.quick && self.disk.is_none() {
-            BAR
-        } else {
-            0.
-        }
+        let view = self.disk.as_ref().map(|d| d.duplicates.as_ref());
+        let shown = match view {
+            Some(view) => view.is_some_and(|v| v.barred()),
+            None => self.many() && !self.quick,
+        };
+        if shown { BAR } else { 0. }
     }
 
     /// How many are picked and how large they are.
@@ -662,7 +679,12 @@ impl App {
 
     /// What a right click offers for what is picked.
     pub(super) fn menu(&self, ui: &mut Ui) -> Option<Action> {
-        menu(ui, self.selection.len(), self.selection.folders(), false)
+        menu(
+            ui,
+            self.selection.len(),
+            self.selection.folders(),
+            From::List,
+        )
     }
 
     pub(super) fn action(&mut self, ctx: &Context, action: Action) {
@@ -689,7 +711,7 @@ impl App {
         }
         let by_name = matches!(
             action,
-            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage
+            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage | Action::Duplicates
         );
         if !by_name && !self.all_reachable(&paths) {
             return;
@@ -768,6 +790,7 @@ impl App {
                 self.show_row(ctx);
             }
             Action::Usage => self.show_usage(ctx, Some(paths[0].clone())),
+            Action::Duplicates => self.show_duplicates(ctx, Some(paths[0].clone())),
             Action::Trash => {
                 // One may come from elsewhere than the list, several never do.
                 let folders = match &paths[..] {
@@ -966,20 +989,23 @@ impl App {
         ui: &mut Ui,
         paths: &[PathBuf],
         folders: bool,
+        twins: Option<&Arc<Vec<duplicates::Going>>>,
     ) -> bool {
         some(ui, &paths.iter().collect::<Vec<_>>(), self.home.as_deref());
         let about = format!(
             "{}{}",
-            if folders {
-                "Folders go with everything in them. "
-            } else {
-                ""
+            match twins {
+                _ if folders => "Folders go with everything in them. ",
+                Some(_) => "Each goes only if a copy of it is still there. ",
+                None => "",
             },
             promise(paths.len() == 1),
         );
         ui.label(RichText::new(about).size(12.).color(muted()));
         let (go, cancel) = self.choice(ui, MOVE_TO_TRASH);
-        if go {
+        if go && let Some(going) = twins {
+            self.move_twins(ctx, going);
+        } else if go {
             let (paths, send, ctx) = (paths.to_vec(), self.news.0.clone(), ctx.clone());
             // A large folder or a slow disk does not hold up the window.
             std::thread::spawn(move || {

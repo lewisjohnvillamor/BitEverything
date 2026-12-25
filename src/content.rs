@@ -237,20 +237,8 @@ impl<'a> Reader<'a> {
         if online_only(&before) {
             return false;
         }
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true);
-        #[cfg(unix)]
-        {
-            // Not through a link swapped in since, and never waiting on a pipe.
-            const NOFOLLOW: i32 = crate::system::NO_FOLLOW;
-            const NONBLOCK: i32 = if cfg!(target_os = "macos") {
-                0x4
-            } else {
-                0o4000
-            };
-            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, NOFOLLOW | NONBLOCK);
-        }
-        let Ok(mut file) = open.open(path) else {
+        // Not through a link swapped in since, and never waiting on a pipe.
+        let Ok(mut file) = crate::system::open_plain(path) else {
             return false;
         };
         // Still the regular file looked at, not something put in its place.

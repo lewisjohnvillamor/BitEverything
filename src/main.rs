@@ -4,6 +4,7 @@ mod actions;
 mod album;
 mod design;
 mod dialogs;
+mod duplicates;
 mod excludes;
 mod export;
 mod footer;
@@ -113,6 +114,8 @@ enum Dialog {
     Open(Vec<PathBuf>),
     // And whether there are folders among them.
     Trash(Vec<PathBuf>, bool),
+    // Duplicates, each of which goes only while a copy stays.
+    Thin(Vec<PathBuf>, Arc<Vec<duplicates::Going>>),
 }
 
 #[derive(Copy, Clone)]
@@ -129,6 +132,7 @@ enum Action {
     Trash,
     Properties,
     Usage,
+    Duplicates,
 }
 
 fn still_unread(now: usize, was: Option<(usize, Instant)>) -> usize {

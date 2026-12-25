@@ -45,7 +45,7 @@ pub(crate) enum News {
 }
 
 /// A drive with a location on it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Drive {
     // The folder it is mounted at, such as `E:\`.
     top: PathBuf,
@@ -66,7 +66,7 @@ static DRIVES: RwLock<Vec<Arc<Drive>>> = RwLock::new(vec![]);
 static KNOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// Kept while something on a drive is open, which an eject waits for.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Pass(Option<Arc<Drive>>);
 
 impl Pass {

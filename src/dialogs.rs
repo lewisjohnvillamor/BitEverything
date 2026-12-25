@@ -68,7 +68,9 @@ enum Keys {
 fn keys_after(dialog: &Dialog, picked: bool, usage: bool) -> Keys {
     match dialog {
         _ if usage => Keys::Usage,
-        Dialog::Preview(..) | Dialog::Open(_) | Dialog::Trash(..) if picked => Keys::Rows,
+        Dialog::Preview(..) | Dialog::Open(_) | Dialog::Trash(..) | Dialog::Thin(..) if picked => {
+            Keys::Rows
+        }
         _ => Keys::Search,
     }
 }
@@ -261,7 +263,7 @@ impl App {
                     Dialog::Settings => "Settings".into(),
                     Dialog::Help => "Search tips".into(),
                     Dialog::Open(paths) => actions::question("Open", paths, ""),
-                    Dialog::Trash(paths, _) => {
+                    Dialog::Trash(paths, _) | Dialog::Thin(paths, _) => {
                         actions::question("Move", paths, &format!(" to the {}", trash::TRASH))
                     }
                 };
@@ -291,7 +293,10 @@ impl App {
                     }
                     Dialog::Open(paths) => close |= self.open_dialog(ctx, ui, paths),
                     Dialog::Trash(paths, folders) => {
-                        close |= self.trash_dialog(ctx, ui, paths, *folders)
+                        close |= self.trash_dialog(ctx, ui, paths, *folders, None)
+                    }
+                    Dialog::Thin(paths, going) => {
+                        close |= self.trash_dialog(ctx, ui, paths, false, Some(going))
                     }
                     Dialog::Help => {
                         let height = ctx.screen_rect().height() - 135.;
@@ -383,7 +388,7 @@ impl App {
             (format!("{MOD} J"), "Toggle quick search"),
             (
                 format!("{MOD} U"),
-                "Disk usage, of a selected folder or of all",
+                "Disk usage and duplicates, of a selected folder or of all",
             ),
             (format!("{MOD} D"), "Save or remove a query"),
             ("Space or F3".into(), "Preview after selecting a row"),

@@ -4,9 +4,11 @@ Effective 22 December 2026. Lewis Software Solutions publishes BitEverything. Th
 
 ## What the app reads
 
-BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, when a search includes a `content:` term, or when you turn on **Inside files** or **Read words in pictures**, which are both off at first. This all happens on this computer.
+BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, when a search includes a `content:` term, when you look for duplicates, or when you turn on **Inside files** or **Read words in pictures**, which are both off at first. This all happens on this computer.
 
 With a `content:` term it reads regular files under 64 MiB that match the rest of that search, documents such as PDF and Word files and saved mail among them, and keeps nothing it read.
+
+While **Find duplicates** is open it reads files that have the same size as another in the place you chose, to compare them, and keeps nothing it read. Files kept only in the cloud are not downloaded for it.
 
 While **Inside files** at the foot of the window is on, every search for plain words also reads documents, text and code under 32 MiB in the locations you chose, apart from hidden folders and those where programs keep their files. It keeps nothing it read. The app remembers only that the switch is on.
 

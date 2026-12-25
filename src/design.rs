@@ -1107,6 +1107,32 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A box to tick, in the middle of `r`, all of which takes the click.
+pub fn tick_box(ui: &Ui, r: Rect, id: Id, on: &mut bool, name: &str) -> Response {
+    let mut resp = ui
+        .interact(r, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, resp.enabled(), *on, name));
+    let shape = Rect::from_center_size(r.center(), vec2(18., 18.));
+    let p = ui.painter();
+    if *on {
+        p.rect_filled(shape, 4, blue());
+        let at = |x: f32, y: f32| shape.min + vec2(x, y);
+        let mark = vec![at(4.5, 9.3), at(7.8, 12.5), at(13.5, 6.)];
+        p.add(Shape::line(mark, Stroke::new(1.8_f32, on_accent())));
+    } else {
+        let fill = if resp.hovered() { hover() } else { surface() };
+        let edge = Stroke::new(1_f32, muted());
+        p.rect(shape, 4, fill, edge, StrokeKind::Inside);
+    }
+    focus_ring(ui, &resp, shape, 4.);
+    resp
+}
+
 /// Room a switch takes beside a setting.
 pub fn toggle_width() -> f32 {
     if fluent() { 80. } else { 40. }
