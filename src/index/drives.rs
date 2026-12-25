@@ -311,7 +311,7 @@ fn a_drive_that_never_stays_long_is_compared_in_the_end() {
 #[test]
 fn every_location_on_a_drive_that_never_stays_long_has_its_turn() {
     const FOLDERS: usize = 100;
-    let tmp = Temp::new("bit-slow-bit-undated-turns-");
+    let tmp = Temp::new("bit-slow-bit-bare-bit-undated-turns-");
     let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
     let roots = ["a", "b"].map(|name| drive.join(name));
     roots.iter().for_each(|root| grow(root, FOLDERS));
