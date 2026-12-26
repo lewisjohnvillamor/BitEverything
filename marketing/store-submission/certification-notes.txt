@@ -1,13 +1,13 @@
-BitEverything is a free desktop file search app (Win32, full trust). No account, sign-in or online service is needed, and the app makes no internet connections. It listens only on loopback (127.0.0.1), where the bite command line asks the running app's index, guarded by a per-user secret. There are no purchases inside the app. BitEverything Pro, a separate product sold outside the Store, is not included, linked or unlocked in this package.
+BitEverything is a free desktop file search app (Win32, full trust). It needs no account and makes no internet connections. It listens only on loopback (127.0.0.1), where the bite command line asks the running app's index, guarded by a per-user secret. There are no purchases inside the app. BitEverything Pro, a separate product, is not included, linked or unlocked.
 
 To test:
-1. Start BitEverything from Start. It begins indexing the user's home folder, the default location; the counter in the status bar shows progress. Running without administrator rights, it walks the folders, so a full drive can take a while the first time.
-2. Type part of any file name. Results update with every keystroke. Enter opens a result, Shift + Enter shows it in its folder, Space previews it.
-3. Try filters: ext:pdf, size:>1mb, date:7d, regex:^img_\d{4}\.jpe?g$, or content:invoice ext:txt (this reads matching text files on this PC only, on request). Press F1 for search help.
-4. Settings (bottom left) adds folders or whole drives, switches light or dark theme, turns on low-memory mode and changes the global shortcut.
-5. Ctrl + Shift + Space opens a quick search window from any app. The shortcut can be changed or cleared in Settings.
-6. Closing the window keeps the app in the notification area; right-click its icon and choose Quit BitEverything to exit.
-7. Launch at sign-in is off by default. It is turned on only by the user in Windows Settings > Apps > Startup (StartupTask, disabled by default). SignIn.exe in the package is what that task runs: it starts BitEverything in the notification area and ends.
-8. The package also contains bite, a command-line search. In a terminal run: bite --help, or bite invoice.
+1. Start BitEverything from Start. It indexes the user's home folder; the status bar shows progress.
+2. Type part of any file name. Enter opens a result, Shift + Enter shows it in its folder, Space previews it. F2 renames it. Delete moves it to the Recycle Bin, after asking.
+3. Try filters: ext:pdf, size:>1mb, date:7d, regex:^img_\d{4}\.jpe?g$, or content:invoice ext:txt (reads matching text files, on request). F1 shows search help.
+4. Find duplicates: copy any file in Documents. Open Disk usage at the side, choose Find duplicates, then Any size. The app reads files of equal size to compare them, on this PC only, and keeps nothing it read. Tick one copy and choose Move to Recycle Bin. It asks first, and one copy always stays.
+5. Settings (bottom left) adds folders or drives. Read words in pictures, off by default, reads the pictures in folders the user picks, on this PC only.
+6. Ctrl + Shift + Space opens quick search from any app. Closing the window keeps the app in the notification area; right-click its icon and choose Quit BitEverything to exit.
+7. Launch at sign-in is off by default. Only the user turns it on, in Windows Settings > Apps > Startup. That task runs SignIn.exe, which starts BitEverything in the notification area and ends.
+8. bite is a command-line search. In a terminal run: bite invoice.
 
-The restricted capability runFullTrust is explained in the Restricted capabilities section. Privacy policy: https://biteverything.pages.dev/privacy/
+Privacy policy: https://biteverything.pages.dev/privacy/

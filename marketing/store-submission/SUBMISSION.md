@@ -2,14 +2,14 @@
 
 A checklist for the first Partner Center submission of BitEverything as an MSIX app. It follows the order of the submission pages: Pricing and availability, Properties, Age ratings, Packages, Store listings, Submission options. Every value to type is in a file in this folder. Where this list says what Partner Center requires, the source is Microsoft Learn, *Publish your MSIX app* pages, read on 18 December 2026 (links at the end).
 
-## Sending 1.1.1
+## Sending 1.2.0
 
-1.1.0 is live, so this is an update. In Partner Center open BitEverything and choose **Start update**. The rest of this page describes the first submission and still holds for the fields not named here.
+This is an update with new texts, so send it by hand and not with the *Store update* workflow, which changes only the package and What's new. First publish the website, so that the privacy policy there is the new one ([docs/releasing.md](../../docs/releasing.md)). Then open BitEverything in Partner Center and choose **Start update**. The rest of this page describes the first submission and still holds for the fields not named here.
 
-1. **Packages:** remove 1.1.0.0 and upload `BitEverything-1.1.1.0-x64.msixupload` from the *Store certification check* run on the release commit. Leave "Make this update mandatory" and gradual rollout unticked.
-2. **Store listing:** paste `whats-new.txt` and `features.txt`. The features on the live page are still those of 1.0.1. Replace the screenshots with `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`.
-3. **Additional testing information:** paste `certification-notes.txt`. It now says what `SignIn.exe` in the package does.
-4. The description, the privacy policy and the reason for full trust stay as they are.
+1. **Packages:** remove the old package and upload `BitEverything-1.2.0.0-x64.msixupload` from the *Store certification check* run on the release commit. Leave "Make this update mandatory" and gradual rollout unticked.
+2. **Store listing:** paste `description.txt`, `whats-new.txt` and `features.txt`. The screenshots are `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`. Upload them if the live page has others.
+3. **Additional testing information:** paste `certification-notes.txt`. It now says how to try Find duplicates and what moves files to the Recycle Bin.
+4. The privacy policy address, the age rating and the reason for full trust stay as they are.
 5. Press **Submit for certification**.
 
 ## Product identity (Partner Center, Product management, Product identity)
@@ -54,7 +54,7 @@ Manifest values are case-sensitive and must match exactly.
 | Category | **Utilities + tools** |
 | Subcategory | **File managers** |
 | Secondary category | Leave empty (optional). |
-| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses and, only if the user turns that on, the words in pictures, keeps them on the PC and sends nothing (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
+| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses and, only if the user turns that on, the words in pictures, keeps them on the PC and sends nothing. Files it reads to find duplicates are only compared (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
 | Privacy policy URL | `privacy-policy-url.txt`: `https://biteverything.pages.dev/privacy/` (see Open item 1). |
 | Website | `https://biteverything.pages.dev` |
 | Support contact info | `https://github.com/lewisjohnvillamor/BitEverything/issues` |
@@ -128,9 +128,9 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Field | File | Count | Limit |
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
-| Description | `listing/en-us/description.txt` | 1,994 | 10,000, plain text, no URLs |
-| What's new in this version | `listing/en-us/whats-new.txt` | 863 | 1,500 |
-| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 17 features, longest 74 | 20 features, 200 each |
+| Description | `listing/en-us/description.txt` | 2,404 | 10,000, plain text, no URLs |
+| What's new in this version | `listing/en-us/whats-new.txt` | 570 | 1,500 |
+| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 20 features, longest 74 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
 | Copyright and trademark info | `listing/en-us/copyright.txt` | 31 | 200 |
@@ -138,7 +138,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Developed by | `listing/en-us/developed-by.txt` | 24 | 255 |
 | Short title, Sort title, Voice title, Additional system requirements | Leave empty | | 50 / 255 / 255 / 11 items |
 
-Feature lengths: 58, 31, 74, 42, 51, 25, 69, 59, 51, 61, 14, 38, 45, 38, 48, 49, 42.
+Feature lengths: 58, 31, 74, 42, 51, 25, 69, 59, 46, 41, 55, 51, 61, 14, 38, 45, 38, 48, 49, 42. All 20 are taken: a new one has to replace one of these.
 
 The listing text does not claim the fast first index from reading the NTFS file table: that needs administrator rights, which the Store copy never has. It also does not mention BitEverything Pro.
 
@@ -181,7 +181,7 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | Field | Enter |
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
-| Notes for certification | `certification-notes.txt` (1,828 characters), on the Additional Testing Information page. |
+| Notes for certification | `certification-notes.txt` (1,761 characters; keep it under 2,000, the limit Microsoft gives for this field of MSI and EXE apps), on the Additional Testing Information page. |
 | Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (489 characters; the box holds 500). |
 | Submission notification audience | Optional. |
 
