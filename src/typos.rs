@@ -547,7 +547,8 @@ impl Query {
         let mut texts = syntax::typed(&self.text, self.kind == Some(Kind::Folder))?;
         let (mut words, mut terms) = words_typed(&typed, &texts);
         let paths = terms.iter().filter(|t| t.place != Place::Name);
-        if words.len() > WORDS || paths.map(|t| t.parts.len()).sum::<usize>() > PARTS {
+        let many = terms.len() > TEXTS && terms.iter().any(|t| t.place != Place::Name);
+        if many || words.len() > WORDS || paths.map(|t| t.parts.len()).sum::<usize>() > PARTS {
             // Those of names alone may be few enough.
             texts.retain(|t| t.place == Place::Name);
             (words, terms) = words_typed(&typed, &texts);

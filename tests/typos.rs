@@ -506,6 +506,22 @@ fn many_words_leave_a_path_as_typed() {
     assert_eq!(shown(&format!("path:atals {words}")), None);
     let long = "/a".repeat(1000);
     assert_eq!(shown(&format!("{long}/atals")), None);
+    // Also short ones, as numbers are, each of which a path may have. Names
+    // alone are quick to compare with many.
+    let numbers = |n: usize| (0..n).map(|i| format!("{} ", i % 10)).collect::<String>();
+    let name = format!("{} report.txt", numbers(10));
+    let data = crate::data(&[("/home/atlas", &[&name])]);
+    let shown = |text: &str| Some(found(&q(text), &data)?.corrected.unwrap().shown);
+    let (few, many) = (numbers(60), numbers(2000));
+    assert_eq!(
+        shown(&format!("{few}path:atals")),
+        Some(format!("{few}path:atlas"))
+    );
+    assert_eq!(shown(&format!("{many}path:atals")), None);
+    assert_eq!(
+        shown(&format!("{many}path:atlas reprot")),
+        Some(format!("{many}path:atlas report"))
+    );
 }
 
 // What is told instead finds something, whatever is typed, and is the same
