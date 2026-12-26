@@ -122,6 +122,8 @@ Ctrl-click (Cmd on a Mac) adds a result to the selection or takes it out. Shift-
 - **Open with** and **Properties** (Alt Enter) use the system's own windows on Windows, and the desktop portal and the file manager on Linux. The Mac version has neither.
 - **Export** (Ctrl E, or the button beside the sort order) writes all matches, not only those on screen, as a spreadsheet (CSV) or a plain list of paths. The CSV gives folders the size of all they hold, where it is known. In it, a name that a spreadsheet could read as a formula gets an apostrophe in front.
 
+**List what you open first** in Settings is off at first. Turned on, the files and folders you open from the app come near the top of later searches. The app offers it once, in a bar below the list, after you have opened files or folders five times. Until then it keeps only the number, [not which they were](privacy.md#what-it-keeps). Turn it on there, or say no, and the bar does not come back. If you leave it alone it stays until the app quits, comes once more at the next start, and then no longer. Changing the setting yourself also ends it. Quick search never shows it, nor does a search that finds nothing.
+
 Browse… asks the desktop's folder portal on Linux from a background thread. When no portal dialog appears it tries `zenity` and then `kdialog`, and if neither is installed it asks for the path to be typed.
 
 The Windows installer uses Inno Setup 6. macOS produces an app ZIP and a drag-to-Applications disk image. See [verification and distribution](verification.md) for signing, platform limitations and hardware testing.

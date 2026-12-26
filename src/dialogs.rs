@@ -999,6 +999,12 @@ impl App {
     fn store_options(&mut self) -> Result<(), String> {
         let shortcut = self.options.hotkey != self.prefs.hotkey;
         let startup = self.options.startup != self.prefs.startup;
+        // Files can be opened while Settings is. Who chose here is not asked.
+        self.options.openings = self.prefs.openings;
+        self.options.offers = self.prefs.offers;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            self.options.settle_offer();
+        }
         if shortcut {
             self.shortcut.set(&self.options.hotkey)?;
             self.hotkey_live = !self.options.hotkey.is_empty();
@@ -1040,6 +1046,10 @@ impl App {
         let rebuild = self.config != self.draft
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            // Also where it is being asked just now.
+            self.offer = offer::Offer::Over;
+        }
         self.prefs = self.options.clone();
         // The app that had the keys may be gone by now. If not, all else is
         // saved all the same.

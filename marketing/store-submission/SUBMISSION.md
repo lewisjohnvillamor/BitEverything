@@ -129,7 +129,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
 | Description | `listing/en-us/description.txt` | 2,404 | 10,000, plain text, no URLs |
-| What's new in this version | `listing/en-us/whats-new.txt` | 662 | 1,500 |
+| What's new in this version | `listing/en-us/whats-new.txt` | 777 | 1,500 |
 | Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 20 features, longest 74 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |

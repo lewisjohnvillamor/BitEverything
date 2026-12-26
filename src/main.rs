@@ -13,6 +13,7 @@ mod holders;
 #[cfg(unix)]
 mod instance;
 mod messages;
+mod offer;
 mod paste;
 mod place;
 mod platform;
@@ -229,6 +230,8 @@ struct App {
     // writer once there was something to write.
     opened: Arc<Opened>,
     keeper: Option<Keeper>,
+    // Whether the question to remember that is asked.
+    offer: offer::Offer,
     results: Results,
     // When letters were last added to a search that had found something
     // inside files, and what has come of it so far.
@@ -453,6 +456,7 @@ impl App {
             query,
             opened: Arc::new(opened.unwrap_or_default()),
             keeper: None,
+            offer: Default::default(),
             results: Results::default(),
             longer: None,
             held: None,
@@ -695,6 +699,7 @@ impl App {
         }
         if !reveal {
             self.remember(&path);
+            self.count_opening();
         }
     }
 
@@ -1538,6 +1543,7 @@ impl eframe::App for App {
         let first = std::mem::take(&mut self.initial);
         let away = out_of_sight(ctx);
         self.worker.show(!away);
+        self.begin_offer(ctx, !away && !first);
         // Moving in the text typed gives the keys back to the search box.
         let typing = [
             Key::Tab,
@@ -1567,6 +1573,7 @@ impl eframe::App for App {
                     } else {
                         self.table(ui, w, h);
                         self.selection_bar(ui, w, h);
+                        self.offer_bar(ui, w, h);
                     }
                     self.footer(ui, w, h);
                 }

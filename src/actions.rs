@@ -629,12 +629,13 @@ impl App {
         self.selection.len() > 1
     }
 
-    /// Room at the foot of the table for the bar of a selection.
+    /// Room at the foot of the table for the bar of a selection, or for the
+    /// question that is there without one.
     pub(super) fn bar_height(&self) -> f32 {
         let view = self.disk.as_ref().map(|d| d.duplicates.as_ref());
         let shown = match view {
             Some(view) => view.is_some_and(|v| v.barred()),
-            None => self.many() && !self.quick,
+            None => self.many() && !self.quick || self.offering(),
         };
         if shown { BAR } else { 0. }
     }

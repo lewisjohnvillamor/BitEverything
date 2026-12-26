@@ -5,3 +5,4 @@ New in 1.2
 • Search in one folder from its menu. Saved searches keep their kind, place and sort order.
 • A USB drive that BitEverything searches can be ejected while the app runs. Its files stay in the index for when it is back.
 • When a file cannot be renamed or moved because it is open, the app names the program that has it open, if Windows knows.
+• After you have opened a few files, the app offers to list what you open first. That list stays on your computer.

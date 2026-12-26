@@ -24,6 +24,10 @@ pub struct Preferences {
     /// Remember what is opened from the app and list it first. Off unless
     /// asked for: while it is off nothing is written.
     pub remember_opened: bool,
+    /// How many files were opened before the question whether to turn that on,
+    /// and in how many runs it was asked. See `offer`.
+    pub openings: u8,
+    pub offers: u8,
     /// The switches in the footer: whether plain words are looked for inside
     /// files too, and in the words read in pictures.
     pub search_inside: bool,
@@ -56,6 +60,8 @@ impl Default for Preferences {
             keep_running: true,
             theme: "System".into(),
             remember_opened: false,
+            openings: 0,
+            offers: 0,
             search_inside: false,
             search_pictures: false,
             read_pictures: None,
@@ -170,6 +176,11 @@ impl Preferences {
 
 /// Whether the preferences are there but could not be opened.
 static UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// The same, for what is not to be written unasked while that is so.
+pub fn unread() -> bool {
+    UNREAD.load(Ordering::Relaxed)
+}
 
 /// Where a file is that was kept at `old` until 1.1 and is to be at `new`.
 fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
@@ -430,6 +441,7 @@ mod tests {
         assert_eq!(words(&prefs), ["ext:pdf", "tax 2025"]);
         assert!(!prefs.keep_running && prefs.remember_opened);
         assert!(!prefs.search_inside && !prefs.search_pictures);
+        assert_eq!((prefs.openings, prefs.offers), (0, 0));
         assert!(prefs.read_pictures.is_none() && prefs.reading().is_none());
         // Nothing of what was there changes when it is written again.
         let old: serde_json::Value = serde_json::from_str(file).unwrap();
