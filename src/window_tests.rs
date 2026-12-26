@@ -1474,9 +1474,16 @@ fn a_search_is_limited_to_the_folder_chosen_in_its_menu() {
     desk.until(|app| !app.waiting && app.asked.scope.is_some());
     assert!(desk.app.disk.is_none());
     assert_eq!(desk.app.query.scope.as_ref(), Some(&reports));
-    // The quick window would not show where it searches.
+    // The quick window keeps the place, and says so.
+    type_in(&mut desk, "tax");
     let ctx = desk.ctx.clone();
     desk.app.switch_mode(&ctx, true);
+    let status = "1 result  ·  only in “Reports”";
+    assert!(desk.painted(status).is_some());
+    desk.app.query.scope = None;
+    desk.until(|app| !app.waiting && app.results.total == 2);
+    assert!(desk.painted("2 results").is_some());
+    // The menu there opens the full window.
     desk.app.act(&ctx, Action::Within, vec![reports]);
     assert!(!desk.app.quick);
 }
@@ -1561,6 +1568,53 @@ fn both_filters_can_be_removed_in_the_smallest_window() {
     }
 }
 
+#[test]
+fn saved_searches_that_look_the_same_show_where_they_differ() {
+    let mut desk = Desk::new("twins", &["a.sh"]);
+    let saved = |place: &str, kind| saved::Saved {
+        text: "tax".into(),
+        place: Some(place.split('/').collect()),
+        kind,
+        ..Default::default()
+    };
+    desk.app.prefs.saved = vec![
+        saved("a/Work/Reports", None),
+        saved("a/Documents/Reports", None),
+        // Told apart by its icon already.
+        saved("a/Old/Reports", Some(Kind::Image)),
+        saved("ClientA/2026/Taxes", None),
+        saved("ClientB/2026/Taxes", None),
+        saved("a/Plans", None),
+    ];
+    let shown = desk.app.prefs.saved.iter().map(|s| {
+        let place = desk.app.saved_place(s);
+        place.replace(std::path::MAIN_SEPARATOR, "/")
+    });
+    let shown: Vec<_> = shown.collect();
+    let right = [
+        "Work/Reports",
+        "Documents/Reports",
+        "Reports",
+        "ClientA/…/Taxes",
+        "ClientB/…/Taxes",
+        "Plans",
+    ];
+    assert_eq!(shown, right);
+}
+
+#[test]
+fn a_mount_point_without_its_drive_is_not_called_deleted() {
+    let mut desk = Desk::new("mount", &["a.sh"]);
+    let drive = desk.folder.join("drive");
+    desk.app.config.roots.push(drive.clone());
+    desk.app.query.scope = Some(drive.join("Reports"));
+    shelves(&mut desk, &[("drive", &[])]);
+    assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Away));
+    // With other things on it the folder itself is what is missing.
+    shelves(&mut desk, &[("drive", &["tax.sh"])]);
+    assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Missing));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn saved_searches_come_back_with_their_kind_place_and_order() {
@@ -1640,17 +1694,49 @@ fn saved_searches_come_back_with_their_kind_place_and_order() {
     desk.click(place.unwrap().center());
     assert!(desk.app.query == by_size);
 
+    // Saved in both files or in neither.
+    desk.app.prefs.save().unwrap();
+    let more = file.with_file_name("searches.json");
+    let (words, kept) = (std::fs::read(&file).unwrap(), desk.app.prefs.saved.clone());
+    let rest = std::fs::read(&more).unwrap();
+    std::fs::remove_file(&more).unwrap();
+    std::fs::create_dir_all(more.join("in the way")).unwrap();
+    desk.app.query = find(Some(&old), Some(Kind::Image));
+    desk.app.bookmark();
+    assert!(warned(&desk, "Could not save searches."));
+    assert_eq!(std::fs::read(&file).unwrap(), words);
+    assert_eq!(desk.app.prefs.saved, kept);
+    std::fs::remove_dir_all(&more).unwrap();
+    std::fs::write(&more, rest).unwrap();
+
     // A new name given here goes for its saved searches as well.
     let new = desk.folder.join("Papers");
     std::fs::create_dir(&reports).unwrap();
-    std::fs::rename(&reports, &new).unwrap();
-    desk.app.follow_name(&reports, &new);
-    assert_eq!(desk.app.query.scope.as_ref(), Some(&new));
+    desk.app.query = Query {
+        text: "rep".into(),
+        kind: Some(Kind::Folder),
+        ..Query::default()
+    };
+    desk.frame(vec![]);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.click(desk.row(0));
+    desk.press(Key::F2);
+    desk.call_it("Papers");
+    desk.until(|app| app.renamed.is_some());
+    assert!(new.is_dir() && !reports.exists());
     assert_eq!(desk.app.prefs.saved[1].place.as_ref(), Some(&new));
     assert_eq!(
         preferences::Preferences::load().0.saved,
         desk.app.prefs.saved
     );
+    // And for the place searched, also one further down.
+    desk.app.query = Query {
+        scope: Some(reports.join("2026")),
+        ..by_size.clone()
+    };
+    desk.app.follow_name(&reports, &new);
+    assert_eq!(desk.app.query.scope, Some(new.join("2026")));
+    desk.app.query.scope = Some(new.clone());
 
     // Refresh keeps the place, and so does saving Settings.
     desk.until(|app| !app.waiting);
@@ -1668,6 +1754,11 @@ fn saved_searches_come_back_with_their_kind_place_and_order() {
     let away = desk.folder.with_extension("away");
     std::fs::rename(&desk.folder, &away).unwrap();
     desk.until(|app| app.scope_gone() == Some(scope::Gone::Away) && app.results.total == 0);
+    // Read afresh without it, nothing of it is set aside.
+    desk.app.restart(true);
+    desk.until(|app| !app.loading && !app.results.snapshot.scanning);
+    assert!(!desk.app.results.snapshot.set_aside(&new));
+    assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Away));
     std::fs::rename(&away, &desk.folder).unwrap();
     desk.until(|app| app.scope_gone().is_none() && app.results.total == 1);
     // A location taken off takes the place with it.

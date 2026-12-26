@@ -247,11 +247,15 @@ impl App {
         } else {
             "results"
         };
-        let text = if self.selection.len() > 1 {
+        let mut text = if self.selection.len() > 1 {
             self.picked_text()
         } else {
             counted(self.results.total, status)
         };
+        // There is no label for it here, and files elsewhere would be missed.
+        if let Some(name) = self.scope_name() {
+            text += &format!("  ·  only in {name}");
+        }
         let font = || FontId::proportional(12.);
         let whole = p.layout_no_wrap(text.clone(), font(), muted()).size().x;
         clipped(&p, pos2(20., h - 19.), w - 40., &text, font(), muted());

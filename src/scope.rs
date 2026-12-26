@@ -59,7 +59,7 @@ fn after(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 impl App {
     /// Look for something else, in this folder and all beneath it only.
     pub(super) fn search_in(&mut self, ctx: &Context, folder: PathBuf) {
-        // The quick window does not show where it searches.
+        // The quick window has no label to take the place off with.
         if self.quick {
             self.switch_mode(ctx, false);
         }
@@ -76,9 +76,11 @@ impl App {
     pub(super) fn scope_gone(&self) -> Option<Gone> {
         let path = self.query.scope.as_ref()?;
         let snapshot = &self.results.snapshot;
-        if !self.config.roots.iter().any(|r| path.starts_with(r)) {
+        let roots = self.config.roots.iter().filter(|r| path.starts_with(r));
+        // The nearest, as a drive can be a location inside another.
+        let Some(root) = roots.max_by_key(|r| r.components().count()) else {
             return Some(Gone::Outside);
-        }
+        };
         // The disk is not asked: one that is gone can take long to answer.
         if snapshot.find(path).is_some() {
             return None;
@@ -89,7 +91,8 @@ impl App {
             Some(Gone::Excluded)
         } else if self.loading || snapshot.scanning {
             None
-        } else if self.config.roots.contains(path) {
+        } else if snapshot.find(root).is_none_or(|f| f.entries().is_empty()) {
+            // A mount point is an empty folder without its drive.
             Some(Gone::Away)
         } else if snapshot.lists(path) {
             Some(Gone::Shut)

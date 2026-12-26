@@ -7,7 +7,7 @@
 //! leave as it is. That file is only there once a search has more than words.
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::{fs, io};
+use std::{fs, io, path::Component};
 
 /// What a kind is called in the file.
 const KINDS: [(&str, Kind); 7] = [
@@ -203,6 +203,34 @@ impl Saved {
     }
 }
 
+/// The folders above `place` to show before its name, so that it is told from
+/// each of `twins`: for each the nearest where the two differ.
+fn apart(place: &Path, twins: &[&Path]) -> String {
+    // From the nearest up. A drive of Windows counts as one.
+    let above = |path: &Path| -> Vec<String> {
+        let parts = path.components().rev().skip(1);
+        let named = parts.filter(|c| *c != Component::RootDir);
+        named
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    };
+    let own = above(place);
+    let differs = |twin: &&Path| {
+        let twin = above(twin);
+        (0..own.len()).find(|&i| twin.get(i) != Some(&own[i]))
+    };
+    let mut shown: Vec<_> = twins.iter().filter_map(differs).collect();
+    shown.sort_unstable();
+    shown.dedup();
+    let (mut out, mut next) = (String::new(), 0);
+    for i in shown {
+        let gap = if i > next { "…/" } else { "" };
+        out.insert_str(0, &format!("{}/{gap}", own[i]));
+        next = i + 1;
+    }
+    out.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 /// What the button at the side does with the search on screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Keep {
@@ -222,8 +250,9 @@ impl App {
         }
     }
 
-    /// The place of a saved search in short, where it has one. With the folder
-    /// above where two that are alike otherwise have places of one name.
+    /// The place of a saved search in short, where it has one. Where others that
+    /// are alike otherwise have places of the same name, with the folders above
+    /// that tell them apart.
     pub fn saved_place(&self, saved: &Saved) -> String {
         let Some(place) = &saved.place else {
             return String::new();
@@ -233,16 +262,9 @@ impl App {
             let same = s.text == saved.text && s.kind == saved.kind && s.place != saved.place;
             same && s.place.as_ref().is_some_and(|p| self.place_name(p) == name)
         };
-        match place.parent().and_then(Path::file_name) {
-            Some(above) if self.prefs.saved.iter().any(|s| twin(&s)) => {
-                format!(
-                    "{}{}{name}",
-                    above.to_string_lossy(),
-                    std::path::MAIN_SEPARATOR
-                )
-            }
-            _ => name,
-        }
+        let twins = self.prefs.saved.iter().filter(twin);
+        let twins: Vec<_> = twins.filter_map(|s| s.place.as_deref()).collect();
+        apart(place, &twins) + &name
     }
 
     pub fn bookmark(&mut self) {
@@ -389,6 +411,36 @@ mod tests {
             assert_eq!(all[0].kind.is_some(), right > 0, "{text}");
         }
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn places_of_one_name_are_told_apart_where_they_differ() {
+        let shown = |place: &str, twins: &[&str]| {
+            let twins: Vec<_> = twins.iter().map(Path::new).collect();
+            apart(Path::new(place), &twins).replace(std::path::MAIN_SEPARATOR, "/")
+        };
+        assert_eq!(shown("/a/Work/Reports", &[]), "");
+        assert_eq!(shown("/a/Work/Reports", &["/a/Old/Reports"]), "Work/");
+        // The folder right above has the same name too.
+        let (a, b) = ("/c/ClientA/2026/Reports", "/c/ClientB/2026/Reports");
+        assert_eq!(shown(a, &[b]), "ClientA/…/");
+        assert_eq!(shown(b, &[a]), "ClientB/…/");
+        // One from another client, one from another year.
+        let c = "/c/ClientA/2025/Reports";
+        assert_eq!(shown(a, &[b, c]), "ClientA/2026/");
+        assert_eq!(shown(b, &[a, c]), "ClientB/2026/");
+        assert_eq!(shown("/2026/Reports", &[a]), "");
+        assert_eq!(shown(a, &["/2026/Reports"]), "ClientA/…/");
+        #[cfg(windows)]
+        assert_eq!(shown(r"C:\Reports", &[r"D:\Reports"]), "C:/");
+    }
+
+    #[test]
+    fn the_icon_is_that_of_the_kind() {
+        let all = some();
+        assert!(matches!(all[0].icon(), Icon::Search));
+        assert!(matches!(all[1].icon(), Icon::Image));
+        assert!(matches!(all[2].icon(), Icon::Search));
     }
 
     #[test]
