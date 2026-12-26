@@ -627,6 +627,11 @@ impl<'a> Folder<'a> {
         self.block.path(self.index)
     }
 
+    /// The system's number for it, or 0.
+    pub fn id(&self) -> u64 {
+        self.block.id(self.index)
+    }
+
     pub fn entries(&self) -> &'a [Entry] {
         self.block.entries(self.index)
     }
@@ -1703,7 +1708,8 @@ impl Folders {
     /// of those with the newest file, and of those whose list changed last.
     /// Never more than one folder in thirty, so that a drive that does not stay
     /// long gets on with the rest. Times after `now`, in seconds, are no
-    /// guide. Call it after `stale`.
+    /// guide, and lists without a time get no more than half of the places
+    /// where others have one. Call it after `stale`.
     pub fn foremost(&self, root: &Path, most: usize, now: i64) -> Vec<PathBuf> {
         let Some(top) = self.get(root) else {
             return vec![];
@@ -1718,6 +1724,7 @@ impl Folders {
         near.sort_unstable();
         near.truncate(most);
         let (mut files, mut lists) = (BinaryHeap::new(), BinaryHeap::new());
+        let mut undated = BinaryHeap::new();
         let keep = |heap: &mut BinaryHeap<_>, at| {
             heap.push(Reverse(at));
             if heap.len() > most {
@@ -1729,11 +1736,22 @@ impl Folders {
                 let (b, i) = run.locate(o);
                 let all = run.blocks[b].entries(i).iter();
                 let newest = all.filter(|e| e.kind() != Kind::Folder).map(time).max();
-                keep(&mut files, (newest.unwrap_or(0), r, o));
-                // One without a time changed just as it was read.
-                let list = Some(run.blocks[b].stamp(i)).filter(|&t| t != 0);
-                keep(&mut lists, (list.unwrap_or(i64::MAX), r, o));
+                let newest = newest.unwrap_or(0);
+                keep(&mut files, (newest, r, o));
+                // One without a time changed just as it was read, or by a
+                // clock that is ahead, as all on a drive may have.
+                match run.blocks[b].stamp(i) {
+                    0 => keep(&mut undated, (newest, r, o)),
+                    time => keep(&mut lists, (time, r, o)),
+                }
             }
+        }
+        let some = undated.len().min((most / 2).max(most - lists.len()));
+        while undated.len() > some {
+            undated.pop();
+        }
+        while lists.len() > most - some {
+            lists.pop();
         }
         let path = |Reverse((_, r, o)): Reverse<(i64, usize, usize)>| {
             let run: &Run = &self.runs[r];
@@ -1742,7 +1760,7 @@ impl Folders {
         };
         let mut all = vec![root.to_owned()];
         all.extend(near.into_iter().map(|n| n.1));
-        all.extend(files.into_iter().chain(lists).map(path));
+        all.extend(files.into_iter().chain(undated).chain(lists).map(path));
         let mut seen = HashSet::new();
         all.retain(|path| seen.insert(path.clone()));
         all
@@ -2855,6 +2873,32 @@ mod frozen_marks {
         let wanted = ["/d", "/d/000", "/d/001", "/d/040", "/d/298", "/d/299"];
         assert_eq!(first, wanted.map(PathBuf::from));
         assert!(dirs.foremost(Path::new("/e"), 2, 2000).is_empty());
+        let mut top = Directory::new(Arc::from(Path::new("/d")));
+        for i in 0..300 {
+            top.push(&format!("{i:03}"), true, 0, 0);
+        }
+        dirs.insert(Arc::new(top));
+        // Lists dated in the future have no time here, and leave room for
+        // those that have one.
+        for i in 100..200_i64 {
+            let mut dir = Directory::new(Arc::from(Path::new(&format!("/d/{i:03}"))));
+            dir.push("a", false, 1, i);
+            dir.id = i as u64;
+            dirs.insert(Arc::new(dir));
+        }
+        dirs.stale(&["/d".into()]);
+        let first = dirs.foremost(Path::new("/d"), 2, 2000);
+        assert!(first.contains(&"/d/299".into()), "{first:?}");
+        // The one with the newest file goes first among them.
+        assert!(first.contains(&"/d/199".into()), "{first:?}");
+        for i in 0..300_i64 {
+            let mut dir = Directory::new(Arc::from(Path::new(&format!("/d/{i:03}"))));
+            dir.push("a", false, 1, i);
+            dirs.insert(Arc::new(dir));
+        }
+        dirs.stale(&["/d".into()]);
+        let first = dirs.foremost(Path::new("/d"), 2, 2000);
+        assert!(first.contains(&"/d/298".into()), "{first:?}");
     }
 
     #[test]

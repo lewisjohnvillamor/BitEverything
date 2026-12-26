@@ -6,6 +6,7 @@ pub mod folders;
 pub mod index;
 pub mod map;
 pub mod mft;
+pub mod moves;
 pub mod ntfs;
 pub mod ocr;
 pub mod opened;
@@ -32,4 +33,4 @@ pub use content::online_only;
 pub use system::NO_FOLLOW;
 #[cfg(target_os = "linux")]
 pub use system::mounted_in;
-pub use system::{hand_back, patient, usage};
+pub use system::{drive, hand_back, patient, usage};

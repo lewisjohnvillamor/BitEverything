@@ -7,6 +7,7 @@ mod dialogs;
 mod duplicates;
 mod excludes;
 mod export;
+mod follow;
 mod footer;
 #[cfg(any(windows, test))]
 mod holders;
@@ -20,6 +21,7 @@ mod platform;
 mod preferences;
 mod preview;
 mod quick;
+mod recent;
 mod rename;
 mod saved;
 mod scope;
@@ -30,6 +32,7 @@ mod table;
 mod trash;
 #[cfg(windows)]
 mod tray;
+mod turns;
 mod usage;
 #[cfg(test)]
 mod window_tests;
@@ -225,6 +228,8 @@ struct App {
     album: Arc<Album>,
     reading: album::Reading,
     query: Query,
+    // Which folders the places searched are, to know them by another name.
+    follow: follow::Follow,
     // The query last handed to the worker.
     asked: Query,
     // What was opened from here, while that is remembered, and its file's
@@ -233,6 +238,8 @@ struct App {
     keeper: Option<Keeper>,
     // Whether the question to remember that is asked.
     offer: offer::Offer,
+    // The last few searches, and the list of them.
+    recent: recent::Recent,
     results: Results,
     // When letters were last added to a search that had found something
     // inside files, and what has come of it so far.
@@ -269,6 +276,10 @@ struct App {
     previewing: Option<mpsc::Receiver<Option<preview::Seen>>>,
     // Held only here while someone waits for that, and let go to stop it.
     preview_wanted: Arc<()>,
+    // Who may read for a preview. One given up still waits for its drive.
+    preview_turns: turns::Turns,
+    // The file being previewed, until there is a turn for it.
+    preview_next: Option<PathBuf>,
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
     usage: (Instant, Duration, String, Duration),
@@ -457,9 +468,11 @@ impl App {
             reading: Default::default(),
             asked: query.clone(),
             query,
+            follow: Default::default(),
             opened: Arc::new(opened.unwrap_or_default()),
             keeper: None,
             offer: Default::default(),
+            recent: Default::default(),
             results: Results::default(),
             longer: None,
             held: None,
@@ -481,6 +494,8 @@ impl App {
             news: mpsc::channel(),
             previewing: None,
             preview_wanted: Arc::default(),
+            preview_turns: turns::Turns::new(2),
+            preview_next: None,
             usage: (
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
@@ -492,6 +507,7 @@ impl App {
         if let Some(message) = message {
             app.warn(message);
         }
+        app.load_recent();
         if let Err(e) = app.read_pictures(true) {
             app.warn(e);
         }
@@ -607,6 +623,7 @@ impl App {
         if self.query == self.asked {
             return;
         }
+        self.turn_recent();
         self.disk = None;
         self.row_focus = false;
         self.unpick();
@@ -775,6 +792,7 @@ impl App {
         }
         let editor = Id::new(if self.quick { "quick" } else { "search" });
         let early = self.typed_before(ctx, editor);
+        self.recent_keys(ctx, editor, early);
         let cmd = Modifiers::COMMAND;
         if key(cmd, Key::B) && !self.quick {
             self.set_sidebar(!self.prefs.sidebar_expanded);
@@ -806,6 +824,7 @@ impl App {
         }
         if key(cmd, Key::K) || key(cmd, Key::F) {
             self.focus = true;
+            self.open_recent();
         }
         if key(cmd, Key::R) {
             self.restart(true)
@@ -833,6 +852,7 @@ impl App {
                 if MAC {
                     HIDDEN.store(true, Ordering::Release);
                 }
+                self.leave_recent();
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 return;
             }
@@ -976,7 +996,7 @@ impl App {
     fn rows_shown(&self, ctx: &Context) -> (f32, f32) {
         let all = ctx.screen_rect().height();
         if self.quick {
-            (ROW, all - 120. - self.note_height())
+            (ROW, all - 120. - self.quick_top())
         } else {
             (TABLE_ROW, all - self.table_top() - 42. - self.bar_height())
         }
@@ -1080,7 +1100,7 @@ impl App {
             .accesskit_node_builder(resp.id, |n| n.set_label("Search files and folders"));
         self.ask();
         if self.focus {
-            resp.request_focus();
+            recent::keys_to(ui.ctx(), id);
             if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
                 let cursor = eframe::egui::text::CCursorRange::two(
                     eframe::egui::text::CCursor::new(0),
@@ -1112,7 +1132,9 @@ impl App {
         {
             self.query.text.clear();
             self.focus = true;
+            self.open_recent();
         }
+        self.recent_list(ui, &resp, bar);
         if icon_button(
             ui,
             rect(w - 91., 23., 32., 32.),
@@ -1467,6 +1489,8 @@ fn the_end_waits_for_what_is_saved_but_not_for_a_dead_share() {
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.keeper = None;
+        self.finish_recent();
+        self.follow.finish();
         self.worker.finish();
         drop(self.album.set(None));
     }
@@ -1486,8 +1510,9 @@ impl eframe::App for App {
         });
         // A new name is known before the results that have it come in.
         self.hear();
-        self.hear_preview();
+        self.hear_preview(ctx);
         self.poll();
+        self.follow_moves();
         palette(ctx.theme() == Theme::Dark);
         let called = self
             .called
@@ -1547,6 +1572,9 @@ impl eframe::App for App {
         let first = std::mem::take(&mut self.initial);
         let away = out_of_sight(ctx);
         self.worker.show(!away);
+        if away {
+            self.leave_recent();
+        }
         self.begin_offer(ctx, !away && !first);
         // Moving in the text typed gives the keys back to the search box.
         let typing = [
@@ -1626,6 +1654,9 @@ impl eframe::App for App {
                 // A filter chosen below the search box.
                 self.ask();
                 self.catch_up(ctx);
+                if !away {
+                    self.hold_recent(ctx);
+                }
 
                 // The window cannot be seen when the app starts at sign-in.
                 self.messages(ui, w, h, !away && !first);

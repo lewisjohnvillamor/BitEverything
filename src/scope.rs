@@ -59,7 +59,7 @@ fn after(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 impl App {
     /// Look for something else, in this folder and all beneath it only.
     pub(super) fn search_in(&mut self, ctx: &Context, folder: PathBuf) {
-        // The quick window has no label to take the place off with.
+        // The full window has the room to look through a folder.
         if self.quick {
             self.switch_mode(ctx, false);
         }
@@ -74,7 +74,11 @@ impl App {
 
     /// Why the folder searched cannot be, if there is one and it cannot.
     pub(super) fn scope_gone(&self) -> Option<Gone> {
-        let path = self.query.scope.as_ref()?;
+        self.place_gone(self.query.scope.as_ref()?)
+    }
+
+    /// The same of any place.
+    pub(super) fn place_gone(&self, path: &Path) -> Option<Gone> {
         let snapshot = &self.results.snapshot;
         let roots = self.config.roots.iter().filter(|r| path.starts_with(r));
         // The nearest, as a drive can be a location inside another.
@@ -128,21 +132,57 @@ impl App {
     /// A folder has another name now, given in this app: searches limited to
     /// it, or to one in it, go with it.
     pub(super) fn follow_name(&mut self, from: &Path, to: &Path) {
-        if let Some(new) = self.query.scope.as_ref().and_then(|p| after(p, from, to)) {
-            self.query.scope = Some(new);
+        self.move_places(|p| after(p, from, to));
+    }
+
+    /// Have the search on screen go where its folder is by now, unless Disk
+    /// usage is in front of it.
+    pub(super) fn follow_scope(&mut self) {
+        if self.disk.is_none()
+            && let Some((from, to)) = self.follow.later.take()
+            && self.query.scope.as_ref() == Some(&from)
+        {
+            self.carry_recent(&from, &to);
+            self.query.scope = Some(to);
+        }
+    }
+
+    /// Have each place where `now` says it is. Returns whether that could be
+    /// saved.
+    pub(super) fn move_places(&mut self, now: impl Fn(&Path) -> Option<PathBuf>) -> bool {
+        if let Some(from) = self.query.scope.clone() {
+            // Another place would close Disk usage, so there it waits.
+            let later = self.follow.later.take().filter(|l| l.0 == from);
+            let to = now(later.as_ref().map_or(&from, |l| &l.1));
+            self.follow.later = to.map(|to| (from, to)).or(later);
+            self.follow_scope();
+        }
+        let follow = |all: &mut [saved::Saved]| {
+            let mut any = false;
+            for place in all.iter_mut().filter_map(|s| s.place.as_mut()) {
+                if let Some(new) = now(place) {
+                    (*place, any) = (new, true);
+                }
+            }
+            any
+        };
+        if let Some(rested) = &mut self.recent.rested {
+            follow(std::slice::from_mut(rested));
+        }
+        let mut recent = self.recent.all.clone();
+        if follow(&mut recent) {
+            self.set_recent(recent);
         }
         let mut saved = self.prefs.saved.clone();
-        let mut any = false;
-        for place in saved.iter_mut().filter_map(|s| s.place.as_mut()) {
-            if let Some(new) = after(place, from, to) {
-                (*place, any) = (new, true);
-            }
-        }
-        if any && let Err(e) = self.save_searches(saved) {
+        if follow(&mut saved)
+            && let Err(e) = self.save_searches(saved)
+        {
             self.warn(format!(
                 "Saved searches still have the old name of this folder. {e}"
             ));
+            return false;
         }
+        true
     }
 }
 

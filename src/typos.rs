@@ -38,6 +38,8 @@ const WORDS: usize = 12;
 /// How many folders the texts of paths may name to be compared with those of
 /// every path.
 const PARTS: usize = 32;
+/// How many texts are looked for in every path at most.
+const TEXTS: usize = 64;
 /// How many queries are tried, best first. The first finds what it was made
 /// from, unless a name is read another way there.
 const TRIES: usize = 4;
@@ -57,11 +59,18 @@ fn bit(c: char) -> u32 {
 }
 
 // The same for all of a name, or every bit where it has others than ASCII.
-fn bits(name: &str) -> u32 {
-    let (bits, any) = name
-        .bytes()
-        .fold((0, 0), |(bits, any), b| (bits | 1 << (b & 31), any | b));
+fn letters(name: &[u8]) -> u32 {
+    let (bits, any) = (name.iter()).fold((0, 0), |(bits, any), b| (bits | 1 << (b & 31), any | b));
     if any.is_ascii() { bits } else { !0 }
+}
+
+// Whether no more than `most` bits are set. Quicker than to count them, as
+// processors are not asked for a way of their own.
+fn few(mut bits: u32, most: usize) -> bool {
+    for _ in 0..most {
+        bits &= bits.wrapping_sub(1);
+    }
+    bits == 0
 }
 
 struct Word {
@@ -92,7 +101,7 @@ impl Word {
     // Whether something with these bits can have a word near enough. Letters it
     // has and the other has not are mistakes.
     fn may_be_in(&self, bits: u32) -> bool {
-        (self.bits & !bits).count_ones() as usize <= self.most
+        few(self.bits & !bits, self.most)
     }
 
     // What a word of a name is to this one, if that takes few enough mistakes:
@@ -100,7 +109,9 @@ impl Word {
     // of a longer word, one in four words of five letters that are in no name
     // was changed to one, and mostly to no word at all.
     fn near<'a>(&self, run: &Run<'a>) -> Option<Near<'a>> {
+        // The s of a plural is one letter more that the other may have.
         if !self.may_be_in(run.bits)
+            || !few(run.bits & !self.bits, self.most + 1)
             || run.len + self.most < self.letters.len()
             || run.len > self.letters.len() + self.most + 1
         {
@@ -164,22 +175,30 @@ struct Run<'a> {
 }
 
 // The runs of a name, and the words in one that has capitals, as InvoiceList
-// does. `starts` tells whether one starts there.
-fn runs<'a>(name: &'a str, starts: impl Fn(usize) -> bool, mut each: impl FnMut(Run<'a>)) {
+// does. `may` tells whether something with these letters is of any use, and
+// `starts` whether a word starts there.
+fn runs<'a>(
+    name: &'a str,
+    may: impl Fn(u32) -> bool,
+    starts: impl Fn(usize) -> bool,
+    mut each: impl FnMut(Run<'a>),
+) {
     let bytes = name.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
-        let (from, mut bits, mut plain) = (at, 0, true);
-        while let Some(b) = bytes.get(at)
-            && (b.is_ascii_lowercase() || !b.is_ascii())
-        {
+        let (from, mut bits, mut any) = (at, 0, 0);
+        for b in &bytes[from..] {
+            if b.wrapping_sub(b'a') >= 26 && b.is_ascii() {
+                break;
+            }
             bits |= 1_u32 << (b & 31);
-            plain &= b.is_ascii();
+            any |= b;
             at += 1;
         }
-        let end = at;
+        let (end, plain) = (at, any.is_ascii());
         at += 1;
-        if end - from < SHORTEST {
+        // A word in it has no letters that all of it has not.
+        if end - from < SHORTEST || plain && !may(bits) {
             continue;
         }
         let mut some = |text: &'a str| {
@@ -259,7 +278,7 @@ struct Part {
     pieces: Vec<Piece>,
     // All of it, as the index folds it.
     text: Finder<'static>,
-    // Of its bytes, as `bits` has them of a name.
+    // Of its bytes, as `letters` has them of a name.
     bits: u32,
     // Whether a name has to begin and to end with it, as it does where a slash
     // stands before it or after.
@@ -276,10 +295,83 @@ struct Term {
     closed: bool,
 }
 
+// What a name is to have for each term at least, for a quick look at its
+// letters. Of a text with slashes that is the last part.
+struct Asks {
+    // A bit for each letter, and how many of them may be missing.
+    terms: Vec<(u32, usize)>,
+    // The first terms, a bit each: all of them, those that a name can have,
+    // plain words, and those that are looked for in the path.
+    all: u64,
+    own: u64,
+    plain: u64,
+    above: u64,
+}
+
+impl Asks {
+    fn new(words: &[Word], wrong: &[usize], terms: &[Term], loose: bool) -> Self {
+        let term = |term: &Term| {
+            let (mut bits, mut missing) = (0, 0);
+            for piece in term.parts.last().iter().flat_map(|p| &p.pieces) {
+                bits |= match piece {
+                    Piece::Text(text) => text.chars().fold(0, |bits, c| bits | bit(c)),
+                    Piece::Word(i) => words[*i].bits,
+                };
+                // Only those are changed, by one letter for each mistake.
+                missing += match piece {
+                    Piece::Word(i) if wrong.contains(i) => words[*i].most,
+                    _ => 0,
+                };
+            }
+            (bits, missing)
+        };
+        let those = |fit: &dyn Fn(&Term) -> bool| {
+            let first = terms.iter().take(TEXTS).enumerate();
+            first.map(|(t, term)| u64::from(fit(term)) << t).sum()
+        };
+        Self {
+            terms: terms.iter().take(TEXTS).map(term).collect(),
+            all: those(&|_| true),
+            own: those(&|t| t.place != Place::Path),
+            plain: those(&|t| t.place == Place::Name),
+            above: those(&|t| loose || t.place != Place::Name),
+        }
+    }
+
+    // Whether something with these letters may have term `t`.
+    fn one(&self, t: usize, has: u32) -> bool {
+        let (bits, missing) = self.terms[t];
+        few(bits & !has, missing)
+    }
+
+    // The terms that something with these letters may have.
+    fn may(&self, has: u32) -> u64 {
+        let one = |t| u64::from(self.one(t, has)) << t;
+        (0..self.terms.len()).map(one).sum()
+    }
+
+    // Whether a name with these letters may have all the terms that its path
+    // has not, all of them among `own`, and one of its own if any is plain.
+    fn fits(&self, has: u32, above: u64, own: u64) -> bool {
+        let mut left = self.all & !above;
+        if left & !own != 0 {
+            return false;
+        }
+        let some = left & self.plain != 0 || self.plain == 0;
+        while left != 0 {
+            if !self.one(left.trailing_zeros() as usize, has) {
+                return false;
+            }
+            left &= left - 1;
+        }
+        some || self.may(has) & own != 0
+    }
+}
+
 impl Part {
     // What it takes for a name with these near words to have it. One it has
     // as typed stays, inside another word as well, as `voice` is in invoice.
-    // `has` are the bits of the name.
+    // `has` are the letters of the name.
     fn fit(&self, name: &str, has: u32, words: &[Word], best: &[Option<Near>]) -> Option<Fit> {
         if self.bits & !has == 0 && self.holds(name, &self.text) {
             return Some(Fit::default());
@@ -455,7 +547,8 @@ impl Query {
         let mut texts = syntax::typed(&self.text, self.kind == Some(Kind::Folder))?;
         let (mut words, mut terms) = words_typed(&typed, &texts);
         let paths = terms.iter().filter(|t| t.place != Place::Name);
-        if words.len() > WORDS || paths.map(|t| t.parts.len()).sum::<usize>() > PARTS {
+        let many = terms.len() > TEXTS && terms.iter().any(|t| t.place != Place::Name);
+        if many || words.len() > WORDS || paths.map(|t| t.parts.len()).sum::<usize>() > PARTS {
             // Those of names alone may be few enough.
             texts.retain(|t| t.place == Place::Name);
             (words, terms) = words_typed(&typed, &texts);
@@ -674,6 +767,7 @@ fn known(words: &[Word], data: &Snapshot, cancel: &(dyn Fn() -> bool + Sync)) ->
                 let name = &block.names[start..start + e.len()];
                 runs(
                     name,
+                    |has: u32| word.bits & !has == 0,
                     |at| capital(block, e, at),
                     |run| {
                         let mut live = || {
@@ -716,19 +810,20 @@ fn near(
     // Paths take time, and mostly no term is looked for there.
     let loose = query.reads_paths();
     let deep = loose || terms.iter().any(|t| t.place != Place::Name);
+    let asks = Asks::new(words, &wrong, terms, loose);
     let look = |shelf: usize| {
         let mut seen = Seen {
             known: vec![false; words.len()],
             ways: Ways::new(),
         };
         let block = &*data.shelves[shelf].block;
-        let mut trail = deep.then(|| Trail::new(block, words, &wrong, terms, loose));
+        let mut trail = deep.then(|| Trail::new(block, words, &wrong, terms, &asks, loose));
         for i in data.live(shelf, query.scope.as_deref()) {
             if let Some(trail) = &mut trail {
                 trail.go_to(i);
                 trail.tell(&mut seen.known);
             }
-            let changed = trail.as_ref().is_some_and(Trail::changes);
+            let above = trail.as_ref().map_or(0, Trail::may);
             let f = Folder { block, index: i };
             let first = block.range(i).start;
             let mut here = None;
@@ -744,11 +839,26 @@ fn near(
                     continue;
                 }
                 let name = f.folded(e);
+                let has = letters(name.as_bytes());
+                // First by what the path may have, then by what it has.
+                if !asks.fits(has, above, asks.own) {
+                    continue;
+                }
+                let mut changed = false;
+                if let Some(trail) = &mut trail {
+                    let (above, own) = trail.compare();
+                    if !asks.fits(has, above, own) {
+                        continue;
+                    }
+                    changed = trail.changes();
+                }
                 let mut best: Vec<Option<Near>> = vec![];
-                let has = bits(name);
-                if wrong.iter().any(|i| words[*i].may_be_in(has)) {
+                let may = |has: u32| wrong.iter().any(|i| words[*i].may_be_in(has));
+                if may(has) {
                     let starts = |at| capital(block, e, at);
-                    runs(name, starts, |run| nearest(&mut best, words, &wrong, &run));
+                    runs(name, may, starts, |run| {
+                        nearest(&mut best, words, &wrong, &run)
+                    });
                 }
                 if best.is_empty() && !changed {
                     continue;
@@ -804,7 +914,7 @@ fn has_all(
     trail: Option<&Trail>,
 ) -> Option<(Vec<Option<String>>, Way)> {
     let mut all = Fit::default();
-    let has = bits(name);
+    let has = letters(name.as_bytes());
     let (mut above, mut own) = (false, false);
     for (t, term) in terms.iter().enumerate() {
         let part = term.parts.last()?;

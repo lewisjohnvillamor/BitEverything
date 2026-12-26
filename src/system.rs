@@ -581,6 +581,67 @@ fn mount_point(written: &[u8]) -> std::path::PathBuf {
     std::ffi::OsString::from_vec(point).into()
 }
 
+/// A name for the drive that `path`, a real path, is on, by the path alone:
+/// the drive is not asked, as it may not answer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn drive(path: &Path) -> std::path::PathBuf {
+    let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    let points = mounts
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.split(|b| *b == b' ').nth(4))
+        .map(mount_point);
+    let over = points.filter(|p| path.starts_with(p));
+    let nearest = over.max_by_key(|p| p.as_os_str().len());
+    nearest.unwrap_or_else(|| "/".into())
+}
+
+/// The same by its letter or its place in the network. A drive that is mounted
+/// in a folder of another counts as that one.
+#[cfg(windows)]
+pub fn drive(path: &Path) -> std::path::PathBuf {
+    use std::path::{Component, Prefix::*};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Default::default();
+    };
+    match prefix.kind() {
+        Disk(letter) | VerbatimDisk(letter) => {
+            format!("{}:", char::from(letter.to_ascii_uppercase())).into()
+        }
+        UNC(server, share) | VerbatimUNC(server, share) => {
+            let (server, share) = (server.to_string_lossy(), share.to_string_lossy());
+            format!(r"\\{server}\{share}").to_lowercase().into()
+        }
+        _ => prefix.as_os_str().into(),
+    }
+}
+
+/// The same by its folder in /Volumes, where a Mac has all but its own.
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+pub fn drive(path: &Path) -> std::path::PathBuf {
+    match path.strip_prefix("/Volumes") {
+        Ok(rest) => Path::new("/Volumes").join(rest.iter().next().unwrap_or_default()),
+        Err(_) => "/".into(),
+    }
+}
+
+#[test]
+fn a_drive_is_known_by_the_path_alone() {
+    let same = |a: &str, b: &str| drive(Path::new(a)) == drive(Path::new(b));
+    #[cfg(windows)]
+    {
+        assert!(same(r"C:\a", r"\\?\c:\b\c") && !same(r"C:\a", r"D:\a"));
+        assert!(same(r"\\NAS\Work\a", r"\\?\UNC\nas\work\b"));
+        assert!(!same(r"\\nas\work\a", r"\\nas\home\a"));
+    }
+    #[cfg(target_os = "linux")]
+    assert!(same("/proc/none/a", "/proc/b") && !same("/proc/a", "/a"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(same("/Volumes/One/a", "/Volumes/One/b/c") && same("/a", "/Users/ana"));
+        assert!(!same("/Volumes/One/a", "/Volumes/Two/a"));
+    }
+}
+
 /// Where in the folder at `path`, a real path, something is mounted, if
 /// anything is.
 #[cfg(target_os = "linux")]

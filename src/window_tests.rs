@@ -40,6 +40,7 @@ impl Desk {
                 hotkey: String::new(),
                 // Nothing opened is counted, as that is written down.
                 offers: offer::RUNS,
+                recent_searches: false,
                 ..Default::default()
             },
             unread: None,
@@ -100,6 +101,15 @@ impl Desk {
 
     // What a screen reader is told of what has this text.
     fn told(&mut self, text: &str) -> Option<accesskit::Node> {
+        self.node(|n| n.label().or(n.value()) == Some(text))
+    }
+
+    // The same by what is told of it beside its name.
+    fn described(&mut self, about: &str) -> Option<accesskit::Node> {
+        self.node(|n| n.description() == Some(about))
+    }
+
+    fn node(&mut self, is: impl Fn(&accesskit::Node) -> bool) -> Option<accesskit::Node> {
         self.ctx.enable_accesskit();
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -111,7 +121,7 @@ impl Desk {
         });
         let tree = shown.platform_output.accesskit_update.unwrap();
         let mut nodes = tree.nodes.into_iter().map(|n| n.1);
-        nodes.find(|n| n.label().or(n.value()) == Some(text))
+        nodes.find(is)
     }
 
     // Where a button or a message with this text is, if it is on screen.
@@ -1867,10 +1877,12 @@ fn a_search_is_limited_to_the_folder_chosen_in_its_menu() {
     type_in(&mut desk, "tax");
     let ctx = desk.ctx.clone();
     desk.app.switch_mode(&ctx, true);
-    let status = "1 result  ·  only in “Reports”";
-    assert!(desk.painted(status).is_some());
-    desk.app.query.scope = None;
+    assert!(desk.painted("Only").is_some() && desk.painted("Reports").is_some());
+    assert!(desk.painted("1 result").is_some());
+    let chip = desk.find("Remove Reports filter").unwrap();
+    desk.click(chip);
     desk.until(|app| !app.waiting && app.results.total == 2);
+    assert!(desk.painted("Only").is_none());
     assert!(desk.painted("2 results").is_some());
     // The menu there opens the full window.
     desk.app.act(&ctx, Action::Within, vec![reports]);
@@ -1976,7 +1988,7 @@ fn saved_searches_that_look_the_same_show_where_they_differ() {
         saved("a/Plans", None),
     ];
     let shown = desk.app.prefs.saved.iter().map(|s| {
-        let place = desk.app.saved_place(s);
+        let place = desk.app.saved_place(s, &desk.app.prefs.saved);
         place.replace(std::path::MAIN_SEPARATOR, "/")
     });
     let shown: Vec<_> = shown.collect();
@@ -1992,6 +2004,47 @@ fn saved_searches_that_look_the_same_show_where_they_differ() {
 }
 
 #[test]
+fn a_search_without_words_is_saved_by_its_kind_or_folder() {
+    let mut desk = Desk::new("bare", &["a.sh"]);
+    desk.app.prefs.sidebar_expanded = true;
+    // Nothing chosen and only spaces typed is nothing to save.
+    desk.app.query.text = "  ".into();
+    desk.app.query.sort = Sort::Size;
+    let button = desk.find("Save search").unwrap();
+    desk.click(button);
+    assert!(warned(
+        &desk,
+        "Type a search or choose a kind or folder to save it"
+    ));
+    assert!(desk.app.prefs.saved.is_empty());
+    // In the list each has a name.
+    let folder = desk.folder.join("Trips");
+    let saved = |kind, place| saved::Saved {
+        kind,
+        place,
+        ..Default::default()
+    };
+    desk.app.prefs.saved = vec![
+        saved(Some(Kind::Video), Some(folder.clone())),
+        saved(None, Some(folder.clone())),
+    ];
+    for expanded in [true, false] {
+        desk.app.prefs.sidebar_expanded = expanded;
+        for (name, kind) in [("Videos", Some(Kind::Video)), ("All files", None)] {
+            let about = format!("{name}, In {}", folder.display());
+            let node = desk.described(&about).expect(name);
+            assert_eq!(node.label(), Some(name));
+            let r = node.bounds().unwrap();
+            desk.app.query = Query::default();
+            desk.click(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.));
+            assert!(desk.app.query == saved(kind, Some(folder.clone())).query());
+            let keep = desk.told("Unsave search");
+            assert!(keep.is_some(), "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_mount_point_without_its_drive_is_not_called_deleted() {
     let mut desk = Desk::new("mount", &["a.sh"]);
     let drive = desk.folder.join("drive");
@@ -2002,6 +2055,138 @@ fn a_mount_point_without_its_drive_is_not_called_deleted() {
     // With other things on it the folder itself is what is missing.
     shelves(&mut desk, &[("drive", &["tax.sh"])]);
     assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Missing));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_renamed_or_moved_outside_the_app_is_followed() {
+    let name = "a_folder_renamed_or_moved_outside_the_app_is_followed";
+    let Some(home) = at_home(name) else { return };
+    let mut desk = Desk::new("follow", &[]);
+    let [old, new, deep] = ["Reports", "Papers", "Old/2025"].map(|n| desk.folder.join(n));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(old.join("May")).unwrap();
+    std::fs::write(old.join("May/tax.sh"), "1").unwrap();
+    if biteverything::moves::mark(&old).is_none() {
+        println!("follow: folders cannot be told apart here");
+        return;
+    }
+    let file = preferences::local("places.json").unwrap();
+    assert!(file.starts_with(&home));
+    let ready = |app: &App| !app.waiting && !app.loading && !app.results.snapshot.scanning;
+    desk.app.restart(true);
+    desk.until(ready);
+    // Without words, one for the folder and one for another in it.
+    let within = |place: PathBuf| Query {
+        scope: Some(place),
+        ..Query::default()
+    };
+    desk.app.query = within(old.join("May"));
+    desk.app.bookmark();
+    desk.app.query = within(old.clone());
+    desk.app.bookmark();
+    desk.until(|app| app.results.total == 2);
+    let kept = |file: &Path, path: &Path| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.contains(&format!("{:?}", path.display().to_string()))
+    };
+    desk.until(|_| kept(&file, &old) && kept(&file, &old.join("May")));
+
+    // Another name, and the search on screen and the saved ones go with it.
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&new) && app.results.total == 2);
+    let places = |desk: &Desk| -> Vec<_> {
+        let saved = desk.app.prefs.saved.iter();
+        saved.map(|s| s.place.clone().unwrap()).collect()
+    };
+    assert_eq!(places(&desk), [new.join("May"), new.clone()]);
+    assert_eq!(
+        preferences::Preferences::load().0.saved,
+        desk.app.prefs.saved
+    );
+    let said = desk.app.messages.all();
+    assert!(said.iter().any(|m| m.0.contains("follow.")), "{said:?}");
+    desk.until(|_| kept(&file, &new) && !kept(&file, &old));
+
+    // Moved and renamed at once while the app does not run.
+    desk.app.worker.finish();
+    let there = deep.join("Archive");
+    std::fs::rename(&new, &there).unwrap();
+    // A folder of the old name is another one, and so is none of its own.
+    std::fs::create_dir_all(new.join("May")).unwrap();
+    std::fs::remove_dir(new.join("May")).unwrap();
+    std::fs::remove_dir(&new).unwrap();
+    desk.app.follow = Default::default();
+    desk.app.query = Query::default();
+    desk.app.restart(false);
+    desk.until(|app| app.prefs.saved[1].place.as_ref() == Some(&there));
+    assert_eq!(places(&desk), [there.join("May"), there.clone()]);
+
+    // With its drive away it stays where it is.
+    desk.app.query = desk.app.prefs.saved[1].query();
+    desk.until(|app| app.results.total == 2);
+    let away = desk.folder.with_extension("away");
+    std::fs::rename(&desk.folder, &away).unwrap();
+    desk.until(|app| app.scope_gone() == Some(scope::Gone::Away));
+    assert_eq!(places(&desk)[1], there);
+    std::fs::rename(&away, &desk.folder).unwrap();
+    desk.until(|app| app.scope_gone().is_none() && app.results.total == 2);
+
+    // In the trash it is gone, and said to be.
+    let bin = desk.folder.join(".Trash-1000/files");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::rename(&there, bin.join("Archive")).unwrap();
+    let begun = Instant::now();
+    desk.until(|app| {
+        app.scope_gone() == Some(scope::Gone::Missing) && begun.elapsed() > Duration::from_secs(3)
+    });
+    assert_eq!(places(&desk)[1], there);
+    assert!(texts(&mut desk).contains("This folder is not there"));
+    // Taken out again it is found, under any name.
+    std::fs::rename(bin.join("Archive"), &old).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&old) && app.results.total == 2);
+
+    // The system may give the drive another number at the next start. A new
+    // name given from then on is followed all the same.
+    desk.until(|_| kept(&file, &old) && kept(&file, &old.join("May")));
+    desk.app.worker.finish();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let other = text.replace("\"volume\": ", "\"volume\": 7");
+    assert_ne!(text, other);
+    std::fs::write(&file, other).unwrap();
+    desk.app.follow = Default::default();
+    desk.app.restart(false);
+    desk.until(ready);
+    let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    desk.until(|_| whole(&std::fs::read_to_string(&file).unwrap()) == whole(&text));
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&new) && app.results.total == 2);
+    desk.until(|_| kept(&file, &new) && kept(&file, &new.join("May")));
+    assert_eq!(places(&desk), [new.join("May"), new.clone()]);
+
+    // Preferences that could not be opened say nothing of the places.
+    let prefs = file.with_file_name("preferences.json");
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let saved = std::mem::take(&mut desk.app.prefs.saved);
+    assert!(preferences::Preferences::load().1.is_some() && preferences::unread());
+    desk.app.query = Query::default();
+    desk.app.follow = Default::default();
+    desk.frame(vec![]);
+    desk.until(ready);
+    desk.frame(vec![]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(kept(&file, &new));
+    desk.app.prefs.saved = saved;
+    desk.app.follow = Default::default();
+
+    // With no saved search of a folder there is no file either.
+    for _ in 0..2 {
+        desk.app.query = desk.app.prefs.saved[0].query();
+        desk.app.bookmark();
+    }
+    desk.until(|_| !file.exists());
+    desk.app.worker.finish();
 }
 
 #[cfg(target_os = "linux")]
@@ -2133,11 +2318,14 @@ fn saved_searches_come_back_with_their_kind_place_and_order() {
     desk.app.restart(true);
     assert_eq!(desk.app.query.scope.as_ref(), Some(&new));
     desk.until(|app| !app.waiting && !app.results.snapshot.scanning && app.results.total == 1);
-    // Renamed elsewhere, while it is searched.
-    std::fs::rename(&new, desk.folder.join("Else")).unwrap();
+    // Moved to another drive, which a copy stands for, while it is searched.
+    let copy = desk.folder.join("Else");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join("tax.sh"), "1").unwrap();
+    std::fs::remove_dir_all(&new).unwrap();
     desk.until(|app| app.scope_gone() == Some(scope::Gone::Missing) && app.results.total == 0);
     // Back again, it is searched again.
-    std::fs::rename(desk.folder.join("Else"), &new).unwrap();
+    std::fs::rename(&copy, &new).unwrap();
     desk.until(|app| app.scope_gone().is_none() && app.results.total == 1);
     // As a drive that goes, and comes back.
     let away = desk.folder.with_extension("away");
@@ -2163,4 +2351,659 @@ fn saved_searches_come_back_with_their_kind_place_and_order() {
         assert_eq!(desk.app.prefs.saved.len(), i);
     }
     assert!(!file.with_file_name("searches.json").exists());
+}
+
+#[cfg(target_os = "linux")]
+fn recent(desk: &Desk) -> Vec<&str> {
+    let all = desk.app.recent.all.iter();
+    all.map(|s| &*s.text).collect()
+}
+
+// Type these words in place of what is there, and leave them for a while.
+#[cfg(target_os = "linux")]
+fn rest_on(desk: &mut Desk, text: &str) {
+    desk.app.query.text = text.into();
+    desk.frame(vec![]);
+    desk.until(|app| !app.waiting);
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(60));
+    desk.app.recent.since = long_ago;
+}
+
+// The recent searches as the next start finds them.
+#[cfg(target_os = "linux")]
+fn next_start(desk: &mut Desk) {
+    desk.app.finish_recent();
+    desk.app.recent = Default::default();
+    desk.app.query = Query::default();
+    desk.app.asked = Query::default();
+    desk.app.load_recent();
+    desk.app.focus = true;
+    desk.until(|app| !app.waiting);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn searches_that_were_used_are_kept_and_no_part_of_one() {
+    let name = "searches_that_were_used_are_kept_and_no_part_of_one";
+    let Some(home) = at_home(name) else { return };
+    let mut desk = Desk::new("recent", &["invoice.sh", "tax 2025.sh", "tax 2026.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let file = preferences::local("recent.json").unwrap();
+    assert!(file.starts_with(&home));
+    // Letters on the way to a word, and one that is gone at once.
+    for letter in ["i", "n", "v"] {
+        type_in(&mut desk, letter);
+    }
+    desk.press(Key::Escape);
+    assert_eq!(recent(&desk), [""; 0]);
+    // A pause before more is typed, and words nothing has.
+    rest_on(&mut desk, "tax");
+    rest_on(&mut desk, "tax 2025");
+    assert_eq!(recent(&desk), [""; 0]);
+    // Taken away letter by letter they stay to be told of, until others come.
+    for text in ["tax 202", "tax 20", "tax 2"] {
+        desk.app.query.text = text.into();
+        desk.frame(vec![]);
+        assert_eq!(recent(&desk), [""; 0]);
+    }
+    rest_on(&mut desk, "tax 2026");
+    assert_eq!(recent(&desk), ["tax 2025"]);
+    desk.press(Key::Escape);
+    assert_eq!(recent(&desk), ["tax 2026", "tax 2025"]);
+    rest_on(&mut desk, "zebra");
+    desk.press(Key::Escape);
+    assert_eq!(recent(&desk), ["tax 2026", "tax 2025"]);
+    // Something is done with a result, so there is nothing to wait for.
+    type_in(&mut desk, "invoice");
+    desk.until(|app| app.results.total == 1);
+    desk.press(Key::F3);
+    desk.app.dialog = None;
+    assert_eq!(recent(&desk), ["invoice", "tax 2026", "tax 2025"]);
+    // What is still on screen when the app ends is not lost.
+    rest_on(&mut desk, "tax");
+    next_start(&mut desk);
+    let kept = ["tax", "invoice", "tax 2026", "tax 2025"];
+    assert_eq!(recent(&desk), kept);
+    // Not with the disk usage view, whose files nobody searched for.
+    let ctx = desk.ctx.clone();
+    desk.app.query.text = "2025".into();
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.app.show_usage(&ctx, None);
+    let path = desk.folder.join("tax 2025.sh");
+    desk.app.act(&ctx, Action::Copy, vec![path]);
+    assert_eq!(recent(&desk), kept);
+    desk.app.disk = None;
+
+    // What cannot be written is told, and written with the next.
+    desk.app.recent = Default::default();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    desk.app.searched();
+    let why = "Could not save recent searches.";
+    desk.until(|app| app.messages.all().iter().any(|m| m.0.starts_with(why)));
+    std::fs::remove_dir_all(&file).unwrap();
+    // The other files stay as they are when it is turned off, and it goes.
+    desk.app.query.text = "tax".into();
+    desk.until(|app| !app.waiting);
+    desk.app.searched();
+    next_start(&mut desk);
+    assert_eq!(recent(&desk), ["tax", "2025"]);
+    assert!(file.exists());
+    desk.app.settings(&ctx);
+    desk.app.options.recent_searches = false;
+    desk.app.save_options(&ctx).unwrap();
+    desk.app.dialog = None;
+    rest_on(&mut desk, "invoice");
+    desk.app.searched();
+    assert_eq!(recent(&desk), [""; 0]);
+    desk.app.finish_recent();
+    assert!(!file.exists() && file.with_file_name("preferences.json").exists());
+}
+
+// Until the results are there and the search box has the keys.
+#[cfg(target_os = "linux")]
+fn settled(desk: &mut Desk) {
+    desk.frame(vec![]);
+    // The frame that giving it the keys asks for.
+    desk.frame(vec![]);
+    desk.until(|app| !app.waiting);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_recent_search_is_had_back_by_keys_and_by_pointer() {
+    if at_home("a_recent_search_is_had_back_by_keys_and_by_pointer").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("back", &["a.sh", "b.sh"]);
+    shelves(&mut desk, &[("Reports", &["tax.sh"]), ("Old", &["tax.sh"])]);
+    desk.app.prefs.recent_searches = true;
+    let tax = saved::Saved {
+        text: "tax".into(),
+        kind: Some(Kind::Code),
+        place: Some(desk.folder.join("Reports")),
+        sort: Sort::Size,
+        descending: true,
+    };
+    let all = vec![saved::Saved::from("old".to_owned()), tax.clone()];
+    let ctx = desk.ctx.clone();
+    let title = "Recent searches";
+    for (quick, size) in [
+        (false, vec2(1080., 720.)),
+        (false, place::SMALLEST),
+        (true, vec2(500., 310.)),
+    ] {
+        desk.size = size;
+        desk.app.switch_mode(&ctx, quick);
+        desk.app.query = Query::default();
+        desk.app.set_recent(all.clone());
+        settled(&mut desk);
+        // It does not stand in front of the files on its own.
+        assert!(desk.painted(title).is_none());
+        desk.press(Key::ArrowDown);
+        assert!(desk.painted(title).is_some());
+        let row = desk.told("tax").unwrap();
+        assert_eq!(row.role(), accesskit::Role::Button);
+        let about = row.description().unwrap();
+        assert!(about.contains("Code") && about.contains("Largest first"));
+        assert!(row.bounds().unwrap().y1 <= f64::from(size.y));
+        assert!(
+            desk.painted("Code  ·  in Reports  ·  Largest first")
+                .is_some()
+        );
+        desk.press(Key::ArrowDown);
+        desk.press(Key::Enter);
+        assert!(desk.app.query == tax.query() && desk.app.dialog.is_none());
+        assert!(desk.painted(title).is_none());
+        settled(&mut desk);
+        // Escape puts the list away and nothing else, and Down is for the
+        // files then.
+        desk.app.query = Query::default();
+        settled(&mut desk);
+        desk.press(Key::ArrowDown);
+        desk.press(Key::Escape);
+        assert!(desk.painted(title).is_none() && !desk.app.row_focus);
+        assert!(desk.asked.is_empty());
+        desk.press(Key::ArrowDown);
+        assert!(desk.painted(title).is_none() && desk.app.row_focus);
+        // A click in the box brings it, and typing takes it away.
+        desk.click(pos2(if quick { 200. } else { 400. }, 34.));
+        assert!(desk.painted(title).is_some());
+        desk.press(Key::ArrowDown);
+        type_in(&mut desk, "o");
+        assert_eq!(desk.app.query.text, "o");
+        assert!(desk.painted(title).is_none());
+        desk.press(Key::Backspace);
+        assert!(desk.painted(title).is_some());
+        let row = desk.find("tax").unwrap();
+        desk.click(row);
+        assert!(desk.app.query == tax.query());
+    }
+    // Past the last row the files come, from the first of them.
+    desk.size = vec2(1080., 720.);
+    desk.app.switch_mode(&ctx, false);
+    desk.app.query = Query::default();
+    settled(&mut desk);
+    for _ in 0..3 {
+        desk.press(Key::ArrowDown);
+    }
+    assert!(desk.painted(title).is_none());
+    assert!(desk.app.row_focus && desk.app.selected == 0);
+    // Where a kind is chosen, they are what is looked at.
+    desk.app.query.kind = Some(Kind::Folder);
+    desk.app.focus = true;
+    settled(&mut desk);
+    desk.press(Key::ArrowDown);
+    assert!(desk.painted(title).is_none() && desk.app.row_focus);
+
+    // Off one by one, and all at once.
+    desk.app.query = Query::default();
+    desk.app.focus = true;
+    settled(&mut desk);
+    desk.press(Key::ArrowDown);
+    desk.press(Key::Delete);
+    assert_eq!(recent(&desk), ["tax"]);
+    desk.press(Key::Delete);
+    assert!(recent(&desk).is_empty() && desk.painted(title).is_none());
+    desk.app.set_recent(all.clone());
+    desk.press(Key::ArrowDown);
+    let cross = desk.told("Remove from recent searches").unwrap();
+    let (off, r) = (cross.description().unwrap(), cross.bounds().unwrap());
+    desk.click(pos2(r.x0 as f32 + 9., r.y0 as f32 + 9.));
+    let left = if off == "tax" { "old" } else { "tax" };
+    assert_eq!(recent(&desk), [left]);
+    assert_eq!(desk.app.query.text, "");
+    let clear = desk.find("Clear all recent searches").unwrap();
+    desk.click(clear);
+    assert!(recent(&desk).is_empty() && desk.painted(title).is_none());
+    // The keys are the search box's again.
+    type_in(&mut desk, "tax");
+    assert_eq!(desk.app.query.text, "tax");
+}
+
+#[test]
+fn quick_search_names_the_kind_it_is_limited_to() {
+    let mut desk = Desk::new("kind", &[]);
+    shelves(&mut desk, &[("Reports", &["tax.sh", "tax.png"])]);
+    let ctx = desk.ctx.clone();
+    desk.app.query.kind = Some(Kind::Image);
+    desk.app.query.scope = Some(desk.folder.join("Reports"));
+    type_in(&mut desk, "tax");
+    for size in [vec2(660., 422.), vec2(500., 310.)] {
+        desk.app.query.kind = Some(Kind::Image);
+        desk.size = size;
+        desk.app.switch_mode(&ctx, true);
+        desk.until(|app| !app.waiting && app.results.total == 1);
+        assert!(desk.painted("Only").is_some());
+        assert!(desk.painted("Images").is_some() && desk.painted("Reports").is_some());
+        let (one, two) = (
+            desk.told("Remove Images filter").unwrap(),
+            desk.told("Remove Reports filter").unwrap(),
+        );
+        let (one, two) = (one.bounds().unwrap(), two.bounds().unwrap());
+        assert!(one.x1 <= two.x0 && two.x1 <= f64::from(size.x));
+        // The list begins below them.
+        let first = desk.painted("tax.png").unwrap();
+        assert!(f64::from(first.top()) >= one.y1);
+        // By the keyboard, from the search box on.
+        desk.app.focus = true;
+        desk.frame(vec![]);
+        for _ in 0..2 {
+            desk.press(Key::Tab);
+        }
+        desk.press(Key::Enter);
+        assert_eq!(desk.app.query.kind, None);
+        desk.until(|app| !app.waiting && app.results.total == 2);
+        assert_eq!(desk.app.dialog, None);
+        type_in(&mut desk, "tax");
+        assert_eq!(desk.app.query.text, "tax");
+    }
+    // Called from another app it looks for everything.
+    desk.app.query = Query::default();
+    desk.until(|app| !app.waiting);
+    assert!(desk.painted("Only").is_none());
+}
+
+// A slow frame can have the words and the key after them at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn keys_after_words_in_one_frame_are_for_the_files_and_not_the_list() {
+    if at_home("keys_after_words_in_one_frame_are_for_the_files_and_not_the_list").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("hasty", &["tax 1.sh", "tax 2.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let ctx = desk.ctx.clone();
+    for quick in [false, true] {
+        for open in [true, false] {
+            desk.app.switch_mode(&ctx, quick);
+            desk.app.query = Query::default();
+            desk.app.set_recent(vec!["old".to_owned().into()]);
+            settled(&mut desk);
+            if open {
+                desk.app.open_recent();
+                desk.frame(vec![]);
+                assert!(desk.painted("Recent searches").is_some());
+            }
+            desk.frame(vec![Event::Text("tax".into()), stroke(Key::ArrowDown)]);
+            desk.frame(vec![lift(Key::ArrowDown)]);
+            settled(&mut desk);
+            assert!(desk.painted("Recent searches").is_none());
+            assert_eq!(desk.app.query.text, "tax", "{quick} {open}");
+            desk.app.query = Query::default();
+            desk.app.focus = true;
+            settled(&mut desk);
+            if open {
+                desk.app.open_recent();
+                desk.frame(vec![]);
+                assert!(desk.painted("Recent searches").is_some());
+            }
+            desk.frame(vec![Event::Text("tax".into()), stroke(Key::Enter)]);
+            desk.until(|app| !app.waiting && app.held_back.is_none());
+            assert!(desk.asked().is_some(), "{quick} {open}");
+            desk.app.dialog = None;
+            desk.frame(vec![lift(Key::Enter)]);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_left_on_screen_is_there_after_a_crash() {
+    let name = "a_search_left_on_screen_is_there_after_a_crash";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("crash", &["tax 2025.sh", "invoice.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let file = preferences::local("recent.json").unwrap();
+    let kept = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    rest_on(&mut desk, "tax");
+    desk.until(|_| kept(&file).contains("\"tax\""));
+    // The list has it only once it is known to be whole.
+    assert_eq!(recent(&desk), [""; 0]);
+    // Words that were only a part of others leave the file again.
+    desk.app.query.text = "tax 2025".into();
+    desk.until(|_| !file.exists());
+    rest_on(&mut desk, "tax 2025");
+    desk.until(|_| kept(&file).contains("\"tax 2025\""));
+    // Some taken away again, it is still the one looked for.
+    desk.app.query.text = "tax 20".into();
+    desk.frame(vec![]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(kept(&file).contains("\"tax 2025\""));
+    // Off, nothing is written.
+    desk.app.prefs.recent_searches = false;
+    desk.app.settle_recent(false);
+    desk.until(|_| !file.exists());
+    rest_on(&mut desk, "invoice");
+    desk.frame(vec![]);
+    desk.app.finish_recent();
+    assert!(!file.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_is_kept_as_the_window_is_put_away_and_not_for_the_time_it_is() {
+    let name = "a_search_is_kept_as_the_window_is_put_away_and_not_for_the_time_it_is";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("away", &["tax.sh", "invoice.sh"]);
+    desk.app.prefs.recent_searches = true;
+    rest_on(&mut desk, "tax");
+    desk.minimized = true;
+    desk.frame(vec![]);
+    assert_eq!(recent(&desk), ["tax"]);
+    desk.minimized = false;
+    // Looked at for no time at all, and then put away for long.
+    desk.app.query.text = "inv".into();
+    settled(&mut desk);
+    desk.minimized = true;
+    desk.frame(vec![]);
+    desk.frame(vec![]);
+    assert!(desk.app.recent.since.is_none());
+    desk.minimized = false;
+    desk.press(Key::Escape);
+    assert_eq!(recent(&desk), ["tax"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recent_searches_follow_their_folders_and_leave_no_mark_behind() {
+    let name = "recent_searches_follow_their_folders_and_leave_no_mark_behind";
+    let Some(home) = at_home(name) else { return };
+    let mut desk = Desk::new("trail", &[]);
+    let [old, new, last] = ["Reports", "Papers", "Archive"].map(|n| desk.folder.join(n));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("tax.sh"), "1").unwrap();
+    if biteverything::moves::mark(&old).is_none() {
+        println!("trail: folders cannot be told apart here");
+        return;
+    }
+    let ctx = desk.ctx.clone();
+    let file = preferences::local("places.json").unwrap();
+    assert!(file.starts_with(&home));
+    let kept = |path: &Path| {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        text.contains(&format!("{:?}", path.display().to_string()))
+    };
+    let ready = |app: &App| !app.waiting && !app.loading && !app.results.snapshot.scanning;
+    let tax = |place: &Path| Query {
+        text: "tax".into(),
+        scope: Some(place.to_owned()),
+        ..Query::default()
+    };
+    let place = |app: &App| app.recent.all.first().and_then(|s| s.place.clone());
+    desk.app.prefs.recent_searches = true;
+    desk.app.restart(true);
+    desk.until(ready);
+    // One that was of use, and nothing on screen any more.
+    desk.app.query = tax(&old);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.app.searched();
+    desk.app.query = Query::default();
+    desk.until(|_| kept(&old));
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| place(app).as_ref() == Some(&new));
+    desk.until(|_| kept(&new) && !kept(&old));
+    // Another name while the app does not run.
+    desk.app.finish_recent();
+    desk.app.follow.finish();
+    desk.app.worker.finish();
+    std::fs::rename(&new, &last).unwrap();
+    desk.app.follow = Default::default();
+    next_start(&mut desk);
+    assert_eq!(place(&desk.app).as_ref(), Some(&new));
+    desk.app.restart(false);
+    desk.until(|app| place(app).as_ref() == Some(&last));
+
+    // The one on screen is one search still, and only in the new place.
+    desk.app.query = tax(&last);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.app.recent.since = Instant::now().checked_sub(Duration::from_secs(60));
+    desk.frame(vec![]);
+    std::fs::rename(&last, &old).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&old) && app.results.total == 1);
+    desk.app.query = Query::default();
+    desk.frame(vec![]);
+    let all: Vec<_> = desk
+        .app
+        .recent
+        .all
+        .iter()
+        .map(|s| s.place.clone())
+        .collect();
+    assert_eq!(all, [Some(old.clone())]);
+    desk.until(|_| kept(&old) && !kept(&last));
+    // Also when the name is given in the app, before the index has it.
+    desk.app.query = tax(&old);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.app.recent.since = Instant::now().checked_sub(Duration::from_secs(60));
+    std::fs::rename(&old, &new).unwrap();
+    desk.app.follow_name(&old, &new);
+    desk.frame(vec![]);
+    desk.app.query = Query::default();
+    desk.frame(vec![]);
+    let all: Vec<_> = desk
+        .app
+        .recent
+        .all
+        .iter()
+        .map(|s| s.place.clone())
+        .collect();
+    assert_eq!(all, [Some(new.clone())]);
+    std::fs::rename(&new, &old).unwrap();
+    desk.app.follow_name(&new, &old);
+    desk.until(|_| kept(&old) && !kept(&new));
+
+    // Cleared, nothing is left of the folder, also behind Disk usage, where
+    // no folder is looked for.
+    desk.app.show_usage(&ctx, None);
+    desk.app.set_recent(vec![]);
+    desk.until(|_| !file.exists());
+    desk.app.disk = None;
+    desk.app.query = tax(&old);
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    desk.app.searched();
+    desk.until(|_| kept(&old));
+    // Nor once they are turned off, as the app ends right after.
+    desk.app.settings(&ctx);
+    desk.app.options.recent_searches = false;
+    desk.app.save_options(&ctx).unwrap();
+    desk.app.finish_recent();
+    desk.app.follow.finish();
+    assert!(!file.exists() && !file.with_file_name("recent.json").exists());
+    desk.app.worker.finish();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_found_elsewhere_does_not_close_disk_usage() {
+    if at_home("a_folder_found_elsewhere_does_not_close_disk_usage").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("behind", &[]);
+    shelves(
+        &mut desk,
+        &[("Reports", &["tax.sh"]), ("Papers", &["tax.sh"])],
+    );
+    let [from, to, on] = ["Reports", "Papers", "Third"].map(|n| desk.folder.join(n));
+    let Some(mark) = biteverything::moves::mark(&to) else {
+        println!("behind: folders cannot be told apart here");
+        return;
+    };
+    let ctx = desk.ctx.clone();
+    desk.app.query.scope = Some(from.clone());
+    desk.app.bookmark();
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    // What a look from before finds comes in now.
+    desk.app.show_usage(&ctx, None);
+    desk.app.followed(follow::Found {
+        moved: vec![(from.clone(), to.clone(), mark)],
+        ..Default::default()
+    });
+    desk.frame(vec![]);
+    desk.frame(vec![]);
+    assert!(desk.app.disk.is_some());
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&from));
+    assert_eq!(desk.app.prefs.saved[0].place.as_ref(), Some(&to));
+    // One more name, and the search has the last once it is seen again.
+    desk.app.follow_name(&to, &on);
+    desk.frame(vec![]);
+    assert!(desk.app.disk.is_some());
+    desk.app.follow_name(&on, &to);
+    desk.app.disk = None;
+    desk.until(|app| !app.waiting && app.query.scope.as_ref() == Some(&to));
+    // Another folder chosen meanwhile stays.
+    desk.app.show_usage(&ctx, None);
+    desk.app.follow_name(&to, &on);
+    desk.app.search_in(&ctx, from.clone());
+    desk.frame(vec![]);
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&from));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drive_that_does_not_answer_holds_up_only_its_own_folders() {
+    if at_home("a_drive_that_does_not_answer_holds_up_only_its_own_folders").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("stuck", &[]);
+    let other = PathBuf::from(format!("/dev/shm/bit-stuck-{}", std::process::id()));
+    let (here, there) = (desk.folder.join("Reports"), other.join("Reports"));
+    let _ = std::fs::remove_dir_all(&other);
+    let made = std::fs::create_dir_all(&there).and(std::fs::create_dir_all(&here));
+    let marked = |path: &Path| biteverything::moves::mark(path).is_some();
+    if made.is_err()
+        || biteverything::drive(&here) == biteverything::drive(&there)
+        || !marked(&here)
+        || !marked(&there)
+    {
+        let _ = std::fs::remove_dir_all(&other);
+        println!("stuck: there is no second drive here");
+        return;
+    }
+    for path in [&here, &there] {
+        std::fs::write(path.join("tax.sh"), "1").unwrap();
+    }
+    desk.app.config.roots.push(other.clone());
+    let place = |path: &Path| saved::Saved {
+        place: Some(path.to_owned()),
+        ..Default::default()
+    };
+    desk.app.prefs.saved = vec![place(&here), place(&there)];
+    let file = preferences::local("places.json").unwrap();
+    let kept = |path: &Path| {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        text.contains(&format!("{:?}", path.display().to_string()))
+    };
+    desk.app.restart(true);
+    desk.until(|_| kept(&here) && kept(&there));
+    let moved =
+        |desk: &Desk, i: usize, to: &Path| desk.app.prefs.saved[i].place.as_deref() == Some(to);
+    // As a look that waits for the first drive has it.
+    let turn = desk.app.follow.turns.take(&here).unwrap();
+    let (new, far) = (here.with_file_name("New"), there.with_file_name("New"));
+    std::fs::rename(&here, &new).unwrap();
+    std::fs::rename(&there, &far).unwrap();
+    desk.until(|app| app.prefs.saved[1].place.as_ref() == Some(&far));
+    std::thread::sleep(Duration::from_millis(300));
+    desk.frame(vec![]);
+    assert!(moved(&desk, 0, &here));
+    // It answers after all.
+    drop(turn);
+    desk.app.learn(News::Followed(Default::default()));
+    desk.until(|app| app.prefs.saved[0].place.as_ref() == Some(&new));
+    desk.app.worker.finish();
+    std::fs::remove_dir_all(&other).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_drive_that_does_not_answer_gathers_no_previews() {
+    let mut desk = Desk::new("queue", &["a.sh", "b.sh", "c.sh"]);
+    let ctx = desk.ctx.clone();
+    let shown = |desk: &Desk| match &desk.app.dialog {
+        Some(Dialog::Preview(path, seen)) => (path.clone(), seen.clone()),
+        other => panic!("{other:?}"),
+    };
+    // Two of before still wait for it.
+    let turns: Vec<_> = (0..2)
+        .map(|_| desk.app.preview_turns.take(&desk.folder).unwrap())
+        .collect();
+    desk.app.action(&ctx, Action::Preview);
+    for row in 1..3 {
+        desk.press(Key::ArrowRight);
+        assert_eq!(desk.app.selected, row);
+        // Nothing was begun, and what is shown says that it is not read yet.
+        assert!(desk.app.previewing.is_none());
+        assert_ne!(shown(&desk).1, "1".into());
+    }
+    let last = desk.app.results.path(2);
+    assert_eq!(desk.app.preview_next.as_ref(), Some(&last));
+    // The one shown by then is read once there is a turn.
+    drop(turns);
+    desk.until(|app| app.preview_next.is_none() && app.previewing.is_none());
+    assert_eq!(shown(&desk), (last, "1".into()));
+    // Closed before that, none is.
+    let turns: Vec<_> = (0..2)
+        .map(|_| desk.app.preview_turns.take(&desk.folder).unwrap())
+        .collect();
+    desk.press(Key::ArrowLeft);
+    desk.press(Key::Escape);
+    drop(turns);
+    desk.frame(vec![]);
+    assert!(desk.app.preview_next.is_none() && desk.app.dialog.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_preview_counts_as_using_a_search_and_once_for_all_its_files() {
+    if at_home("a_preview_counts_as_using_a_search_and_once_for_all_its_files").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("glance", &["tax 1.sh", "tax 2.sh", "tax 3.sh"]);
+    desk.app.prefs.recent_searches = true;
+    for (quick, text) in [(false, "tax"), (true, "sh")] {
+        let ctx = desk.ctx.clone();
+        desk.app.switch_mode(&ctx, quick);
+        settled(&mut desk);
+        type_in(&mut desk, text);
+        desk.until(|app| !app.waiting && app.results.total == 3);
+        desk.press(Key::F3);
+        assert!(matches!(desk.app.dialog, Some(Dialog::Preview(..))));
+        assert_eq!(recent(&desk)[0], text);
+        let before = recent(&desk).len();
+        for _ in 0..2 {
+            desk.press(Key::ArrowRight);
+        }
+        assert_eq!(desk.app.selected, 2);
+        assert_eq!((recent(&desk)[0], recent(&desk).len()), (text, before));
+        desk.press(Key::Escape);
+        desk.app.query = Query::default();
+        desk.app.focus = true;
+        settled(&mut desk);
+    }
+    assert_eq!(recent(&desk), ["sh", "tax"]);
 }
