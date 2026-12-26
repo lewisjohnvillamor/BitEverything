@@ -469,6 +469,7 @@ dependencies = [
  "drag",
  "eframe",
  "global-hotkey",
+ "image",
  "memchr",
  "notify",
  "objc2 0.6.5",
@@ -1912,6 +1913,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

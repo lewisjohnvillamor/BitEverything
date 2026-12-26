@@ -14,7 +14,7 @@ use std::{
 };
 use windows_sys::core::{GUID, HRESULT};
 
-type This = *mut c_void;
+pub(crate) type This = *mut c_void;
 
 #[link(name = "combase.dll", kind = "raw-dylib", modifiers = "+verbatim")]
 unsafe extern "system" {
@@ -119,21 +119,27 @@ fn ok(result: HRESULT) -> Result<(), HRESULT> {
 }
 
 /// An object of the system, let go when dropped.
-struct Object(NonNull<c_void>);
+pub(crate) struct Object(NonNull<c_void>);
 
 impl Object {
     /// Takes over what `make` put in the place it was given.
-    fn made(make: impl FnOnce(*mut This) -> HRESULT) -> Result<Self, HRESULT> {
+    pub(crate) fn made(make: impl FnOnce(*mut This) -> HRESULT) -> Result<Self, HRESULT> {
         let mut out = null_mut();
         ok(make(&mut out))?;
         NonNull::new(out).map(Self).ok_or(FAILED)
+    }
+
+    /// The object itself, to hand to the system.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub(crate) fn raw(&self) -> This {
+        self.0.as_ptr()
     }
 
     /// The function at `n` of the object's table.
     ///
     /// # Safety
     /// `F` has to be the type of that function.
-    unsafe fn slot<F: Copy>(&self, n: usize) -> F {
+    pub(crate) unsafe fn slot<F: Copy>(&self, n: usize) -> F {
         // SAFETY: a live object starts with a pointer to its table, and the
         // caller says what is at `n`.
         unsafe {
@@ -151,7 +157,7 @@ impl Object {
     ///
     /// # Safety
     /// There has to be such a function at `n`.
-    unsafe fn object(&self, n: usize) -> Result<Self, HRESULT> {
+    pub(crate) unsafe fn object(&self, n: usize) -> Result<Self, HRESULT> {
         type Get = unsafe extern "system" fn(This, *mut This) -> HRESULT;
         Self::made(|out| unsafe { self.slot::<Get>(n)(self.0.as_ptr(), out) })
     }
@@ -567,18 +573,22 @@ impl Reader {
     }
 }
 
-/// A stream WinRT reads from, over a copy of the bytes.
+/// A stream over a copy of the bytes, no more than 4 GB.
+pub(crate) fn memory(bytes: &[u8]) -> Result<Object, HRESULT> {
+    let length = u32::try_from(bytes.len()).map_err(|_| NO_MEMORY)?;
+    // SAFETY: the bytes are copied.
+    NonNull::new(unsafe { SHCreateMemStream(bytes.as_ptr(), length) })
+        .map(Object)
+        .ok_or(NO_MEMORY)
+}
+
+/// The same as WinRT reads from it.
 fn stream(bytes: Vec<u8>) -> Result<Object, HRESULT> {
-    // SAFETY: the bytes are copied, and no more than 40 MB. The stream made
-    // over the copy holds on to it.
-    unsafe {
-        let copy = NonNull::new(SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32))
-            .map(Object)
-            .ok_or(NO_MEMORY)?;
-        Object::made(|out| {
-            CreateRandomAccessStreamOverStream(copy.0.as_ptr(), 0, &RANDOM_ACCESS_STREAM, out)
-        })
-    }
+    let copy = memory(&bytes)?;
+    // SAFETY: the stream made over the copy holds on to it.
+    Object::made(|out| unsafe {
+        CreateRandomAccessStreamOverStream(copy.0.as_ptr(), 0, &RANDOM_ACCESS_STREAM, out)
+    })
 }
 
 /// How the pixels are to be scaled, which comes before any turning, so the

@@ -18,6 +18,7 @@ mod paste;
 mod place;
 mod platform;
 mod preferences;
+mod preview;
 mod quick;
 mod rename;
 mod saved;
@@ -122,7 +123,7 @@ const REVEAL_KEY: &str = if MAC { "Cmd Return" } else { "Shift Enter" };
 
 #[derive(Debug, PartialEq)]
 enum Dialog {
-    Preview(PathBuf, String),
+    Preview(PathBuf, preview::Seen),
     Help,
     Settings,
     Open(Vec<PathBuf>),
@@ -262,10 +263,12 @@ struct App {
     // What came of something done away from the window, such as why an item
     // could not be opened.
     news: (mpsc::Sender<News>, mpsc::Receiver<News>),
-    // The text of the file being previewed, until it is read. None where the
-    // system shows the file itself. With each file it is another channel, so
-    // what comes late for one before goes nowhere.
-    previewing: Option<mpsc::Receiver<Option<String>>>,
+    // What there is to see of the file being previewed, until it is read. None
+    // where the system shows the file itself. With each file it is another
+    // channel, so what comes late for one before goes nowhere.
+    previewing: Option<mpsc::Receiver<Option<preview::Seen>>>,
+    // Held only here while someone waits for that, and let go to stop it.
+    preview_wanted: Arc<()>,
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
     usage: (Instant, Duration, String, Duration),
@@ -477,6 +480,7 @@ impl App {
             messages: Default::default(),
             news: mpsc::channel(),
             previewing: None,
+            preview_wanted: Arc::default(),
             usage: (
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
@@ -1678,6 +1682,13 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     // Started by the app itself, as the program that reads pictures for it.
     // Before everything else, as that one has no window, settings or index.
+    #[cfg(any(windows, target_os = "linux"))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == biteverything::photo::ASK)
+    {
+        biteverything::photo::serve(std::env::args_os().skip(2));
+    }
     #[cfg(any(windows, target_os = "macos"))]
     if std::env::args_os()
         .nth(1)

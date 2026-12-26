@@ -10,6 +10,8 @@ pub mod ntfs;
 pub mod ocr;
 pub mod opened;
 mod pace;
+#[cfg(all(feature = "desktop", any(windows, target_os = "linux")))]
+pub mod photo;
 pub mod pictures;
 pub mod regex;
 pub mod report;
@@ -30,4 +32,4 @@ pub use content::online_only;
 pub use system::NO_FOLLOW;
 #[cfg(target_os = "linux")]
 pub use system::mounted_in;
-pub use system::{patient, usage};
+pub use system::{hand_back, patient, usage};
