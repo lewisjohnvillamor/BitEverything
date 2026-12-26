@@ -127,7 +127,7 @@ pub enum Beginning {
     Text(String, bool),
     /// It was read and there is none, as in one that was scanned.
     Empty,
-    /// Damaged, locked with a password, or too much work.
+    /// Damaged, locked with a password, too much work, or given up.
     Unreadable,
 }
 
@@ -176,13 +176,13 @@ pub fn beginning(
     // A document can be anything. Should one ever trip up the reader, it is a
     // file that could not be read.
     let end = catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Stop::Unreadable));
-    let more = held.out.len() > most;
+    let more = held.out.len() > most || end.is_err();
     held.out.truncate(most);
     let text = String::from_utf8_lossy(whole(&held.out));
     let text = text.trim_end();
     Some(match end {
         _ if !text.is_empty() => Beginning::Text(text.to_owned(), more),
-        Ok(()) | Err(Stop::Enough) => Beginning::Empty,
+        Ok(()) => Beginning::Empty,
         Err(_) => Beginning::Unreadable,
     })
 }
@@ -382,6 +382,11 @@ mod tests {
         assert_eq!(begins("rtf", "{\\rtf1 }", 9), Some(Beginning::Empty));
         let broken = begins("docx", "PK\u{3}\u{4} and nothing else", 9);
         assert_eq!(broken, Some(Beginning::Unreadable));
+        // Given up, as when its drive is ejected, which says nothing of the
+        // text in it.
+        std::fs::write(&path, rtf).unwrap();
+        let given_up = beginning("rtf", &File::open(&path).unwrap(), 9, &|| true);
+        assert_eq!(given_up, Some(Beginning::Unreadable));
         // What is no document is shown as the text it is.
         assert_eq!(begins("html", "<p>a", 9), None);
         assert_eq!(begins("key", "-----BEGIN", 9), None);

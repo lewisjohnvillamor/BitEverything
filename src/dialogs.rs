@@ -287,7 +287,7 @@ impl App {
                 match &dialog {
                     Dialog::Preview(path, seen) => {
                         if steps {
-                            step = step.or(preview::step_keys(ui, seen));
+                            step = step.or(preview::step_keys(ui, path));
                         }
                         preview::show(ui, path, seen);
                     }

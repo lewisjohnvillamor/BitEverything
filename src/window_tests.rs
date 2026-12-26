@@ -1078,6 +1078,20 @@ fn the_keys_go_from_one_preview_to_the_next() {
     assert!(desk.app.dialog.is_none() && desk.app.row_focus && desk.app.selected == 2);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn up_and_down_go_past_a_picture_that_cannot_be_shown() {
+    let mut desk = Desk::new("past", &["a.png", "b.png", "c.png"]);
+    let ctx = desk.ctx.clone();
+    desk.app.action(&ctx, Action::Preview);
+    // Also while the first is still being read.
+    for (key, row) in [(Key::ArrowDown, 1), (Key::ArrowDown, 2), (Key::ArrowUp, 1)] {
+        desk.press(key);
+        assert_eq!(desk.app.selected, row);
+        desk.until(|app| app.previewing.is_none());
+    }
+}
+
 #[test]
 fn reading_pictures_is_not_saved_without_a_folder() {
     let mut desk = Desk::new("pictures", &["a.sh"]);

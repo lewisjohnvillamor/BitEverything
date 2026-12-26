@@ -107,11 +107,22 @@ fn extension(path: &Path) -> String {
     extension.unwrap_or_default().to_ascii_lowercase()
 }
 
+/// Whether it is shown as a picture, or would be if that could be read.
+fn pictured(path: &Path) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    return photo::known(&extension(path));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// The room a picture has in the dialog, and any other file its text.
 fn room(screen: Vec2, path: &Path) -> Vec2 {
     let high = (screen.y - AROUND).max(80.);
     #[cfg(any(windows, target_os = "linux"))]
-    if photo::known(&extension(path)) {
+    if pictured(path) {
         let high = (high - CAPTION).max(60.);
         // Three to two, as most cameras have it.
         return vec2((high * 1.5).max(WIDE).min(screen.x - 80.), high);
@@ -190,7 +201,7 @@ fn previewed(
         Some(Beginning::Text(text, cut)) => return Some(Found::Prose(more(text, cut))),
         Some(Beginning::Empty) => return say(sized(&m, "There is no text in this document")),
         Some(Beginning::Unreadable) => {
-            let why = "This document is damaged or locked with a password";
+            let why = "Could not read this document. It may be damaged or locked.";
             return say(sized(&m, why));
         }
         None => {}
@@ -309,10 +320,10 @@ pub(super) fn step_buttons(ui: &mut Ui) -> Option<bool> {
 }
 
 /// The same for the keys. Up and down scroll where there is text to read.
-pub(super) fn step_keys(ui: &Ui, seen: &Seen) -> Option<bool> {
+pub(super) fn step_keys(ui: &Ui, path: &Path) -> Option<bool> {
     let key = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
     let (next, before) = (key(Key::ArrowRight), key(Key::ArrowLeft));
-    let photo = seen.photo.is_some();
+    let photo = pictured(path);
     let next = next || photo && key(Key::ArrowDown);
     let before = before || photo && key(Key::ArrowUp);
     (next != before).then_some(next)
