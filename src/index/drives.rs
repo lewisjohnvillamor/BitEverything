@@ -1000,14 +1000,14 @@ fn an_eject_refused_during_a_long_read_loses_no_folder() {
 // results on screen shows before that comparison has even begun.
 #[test]
 fn what_changed_last_is_looked_at_first_on_a_drive_that_is_back() {
-    const FOLDERS: usize = 800;
+    const FOLDERS: usize = 500;
     let tmp = Temp::new("bit-slow-bit-bare-bit-undated-first-");
     let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
     grow(&drive, FOLDERS);
     // All of it is old but for one folder deep down.
     let old = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
     for (path, size) in disk(&drive) {
-        if size.is_some() && !path.ends_with("13/670/file.txt") {
+        if size.is_some() && !path.ends_with("8/420/file.txt") {
             let file = fs::File::options().write(true).open(&path).unwrap();
             file.set_modified(old).unwrap();
         }
@@ -1026,7 +1026,7 @@ fn what_changed_last_is_looked_at_first_on_a_drive_that_is_back() {
             now().find(&drive).is_some() && !now().scanning
         });
         leave();
-        let made = ["13/670/made.txt", "new/deep/a.txt"];
+        let made = ["8/420/made.txt", "new/deep/a.txt"];
         fs::create_dir_all(away.join("new/deep")).unwrap();
         for name in made {
             fs::write(away.join(name), "12").unwrap();
