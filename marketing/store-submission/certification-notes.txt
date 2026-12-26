@@ -2,7 +2,7 @@ BitEverything is a free desktop file search app (Win32, full trust). It needs no
 
 To test:
 1. Start BitEverything from Start. It indexes the user's home folder; the status bar shows progress.
-2. Type part of any file name. Enter opens a result, Shift + Enter shows it in its folder, Space previews it. F2 renames it. Delete moves it to the Recycle Bin, after asking.
+2. Type part of any file name and click a result. Enter opens it, Shift + Enter shows it in its folder, Space previews it, F2 renames it, Delete moves it to the Recycle Bin, after asking.
 3. Try filters: ext:pdf, size:>1mb, date:7d, regex:^img_\d{4}\.jpe?g$, or content:invoice ext:txt (reads matching text files, on request). F1 shows search help.
 4. Find duplicates: copy any file in Documents. Open Disk usage at the side, choose Find duplicates, then Any size. The app reads files of equal size to compare them, on this PC only, and keeps nothing it read. Tick one copy and choose Move to Recycle Bin. It asks first, and one copy always stays.
 5. Settings (bottom left) adds folders or drives. Read words in pictures, off by default, reads the pictures in folders the user picks, on this PC only.
