@@ -439,8 +439,8 @@ impl Query {
     }
 
     /// Search with the words changed that no name has to the nearest that
-    /// some name has, or some folder in the path. All else in the query holds as it is. None where that
-    /// finds nothing either.
+    /// some name has, or some folder in the path. All else in the query holds
+    /// as it is. None where that finds nothing either.
     pub fn corrected(
         &self,
         snapshot: Arc<Snapshot>,
@@ -794,8 +794,7 @@ fn near(
 }
 
 // What to change for a name to have all the terms, some in the path of its
-// folder. Nothing where it has them as
-// typed or some not at all.
+// folder. Nothing where it has them as typed or some not at all.
 fn has_all(
     name: &str,
     folder: bool,
