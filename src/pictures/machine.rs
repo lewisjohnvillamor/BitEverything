@@ -344,6 +344,15 @@ pub fn last_in_line() {
     }
 }
 
+/// Have a program start in no folder of the person, as a drive with the folder
+/// a program is in cannot be ejected.
+#[cfg(windows)]
+pub fn step_off(command: &mut std::process::Command) {
+    if let Some(away) = std::env::var_os("SystemRoot") {
+        command.current_dir(away);
+    }
+}
+
 /// Bounds the memory of a process, and ends it when what is given back is let
 /// go. The system does that for an app that dies.
 #[cfg(windows)]

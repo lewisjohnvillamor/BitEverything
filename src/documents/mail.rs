@@ -13,6 +13,8 @@ use memchr::{memchr, memmem};
 const HEADER: usize = 1 << 14;
 const MARKS: usize = 64;
 const LINE: usize = 1 << 10;
+// The headers that a person looks at.
+const SHOWN: [&str; 5] = ["From", "To", "Cc", "Subject", "Date"];
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Coding {
@@ -40,7 +42,9 @@ enum Place {
     Passed,
 }
 
-pub fn text(source: &Source, out: Out) -> Result<(), Stop> {
+/// What a mail says. Where it is `shown` to someone, that is of the headers
+/// only those that matter, with their names. A search looks at all of them.
+pub fn text(source: &Source, shown: bool, out: Out) -> Result<(), Stop> {
     let read = |at, into: &mut [u8]| source.read(at, into);
     let mut window = Window::new(1 << 14, &read);
     let mut marks: Vec<Vec<u8>> = vec![];
@@ -83,7 +87,7 @@ pub fn text(source: &Source, out: Out) -> Result<(), Stop> {
                     header.extend_from_slice(&line[..room]);
                     continue;
                 }
-                read_header(&header, &mut part, &mut marks, out)?;
+                read_header(&header, &mut part, &mut marks, shown, out)?;
                 header.clear();
                 if !line.trim_ascii().is_empty() {
                     header.extend_from_slice(line);
@@ -107,7 +111,7 @@ pub fn text(source: &Source, out: Out) -> Result<(), Stop> {
     }
     match place {
         Place::Text(body) => body.end(out),
-        Place::Headers => read_header(&header, &mut part, &mut marks, out),
+        Place::Headers => read_header(&header, &mut part, &mut marks, shown, out),
         Place::Passed => Ok(()),
     }
 }
@@ -116,6 +120,7 @@ fn read_header(
     header: &[u8],
     part: &mut Part,
     marks: &mut Vec<Vec<u8>>,
+    shown: bool,
     out: Out,
 ) -> Result<(), Stop> {
     let Some(colon) = memchr(b':', header) else {
@@ -123,7 +128,7 @@ fn read_header(
     };
     let value = header[colon + 1..].trim_ascii();
     let mut line = vec![];
-    let shown = match &header[..colon].to_ascii_lowercase()[..] {
+    let says = match &header[..colon].to_ascii_lowercase()[..] {
         b"content-type" => {
             let kind = value.split(|&b| b == b';').next().unwrap_or_default();
             part.kind = kind.trim_ascii().to_ascii_lowercase();
@@ -160,10 +165,19 @@ fn read_header(
             }
             setting(value, b"filename").unwrap_or_default()
         }
+        name if shown => {
+            let of = |n: &&&str| n.as_bytes().eq_ignore_ascii_case(name);
+            let Some(name) = SHOWN.iter().find(of) else {
+                return Ok(());
+            };
+            line.extend_from_slice(name.as_bytes());
+            line.extend_from_slice(b": ");
+            value
+        }
         // Of the others, what they say.
         _ => value,
     };
-    words(shown, &mut line);
+    words(says, &mut line);
     line.push(b'\n');
     out(&line)
 }

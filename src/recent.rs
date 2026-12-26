@@ -74,7 +74,7 @@ fn worth(saved: &Saved) -> bool {
 
 /// Whether both are one search. Capitals make no difference to what is found,
 /// but for a pattern: \D is not \d.
-fn same(a: &Saved, b: &Saved) -> bool {
+pub(super) fn same(a: &Saved, b: &Saved) -> bool {
     let text = |s: &Saved| s.text.to_lowercase();
     (a.kind, &a.place) == (b.kind, &b.place)
         && (a.text == b.text || text(a) == text(b) && !text(a).contains("regex:"))
@@ -162,6 +162,8 @@ fn load(path: &Path) -> (Vec<Saved>, Option<String>) {
 
 /// Write `all` to the file at `path`. Without any there is no file.
 fn store(all: &[Saved], path: &Path) -> io::Result<()> {
+    // What a write cut short left has searches in it too.
+    biteverything::store::clear(path, false);
     if all.is_empty() {
         for path in [path, &path.with_extension("json.bad")] {
             if let Err(e) = fs::remove_file(path)
@@ -293,6 +295,17 @@ impl App {
         }
     }
 
+    /// Delete the file, before it is written down that none are kept: cut short
+    /// in between, nothing would delete it any more.
+    pub(super) fn delete_recent(&mut self) -> io::Result<()> {
+        // Waits for a write under way.
+        self.recent.writer = None;
+        store(&[], &file()?)?;
+        // Should they be kept after all, they are written anew.
+        self.recent.written = vec![];
+        Ok(())
+    }
+
     /// Forget them, once that is turned off in Settings. `back` is whether it
     /// was turned on.
     pub(super) fn settle_recent(&mut self, back: bool) {
@@ -376,6 +389,8 @@ impl App {
     pub(super) fn leave_recent(&mut self) {
         let last = self.at_rest().or_else(|| self.recent.rested.take());
         (self.recent.since, self.recent.rested) = (None, None);
+        // Down in the empty box brings the list again the next time.
+        self.recent.passed = false;
         if let Some(last) = last {
             self.take_down(last);
         }
@@ -751,8 +766,11 @@ mod tests {
         // Not read to its end.
         fs::write(&file, vec![b' '; 3 << 20]).unwrap();
         assert!(load(&file).1.is_some());
+        // One of these is what a write that was cut short leaves.
+        let left = file.with_file_name("recent.1.tmp");
+        fs::write(&left, "tax").unwrap();
         store(&[], &file).unwrap();
-        assert!(!file.exists());
+        assert!(!file.exists() && !left.exists());
         store(&[], &file).unwrap();
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }

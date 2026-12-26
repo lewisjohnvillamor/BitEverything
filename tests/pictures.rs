@@ -48,6 +48,8 @@ fn main() {
         ),
         ("a_helper_that_cannot_begin", a_helper_that_cannot_begin),
         ("a_helper_stops_at_once", a_helper_stops_at_once),
+        #[cfg(windows)]
+        ("a_helper_holds_no_folder", a_helper_holds_no_folder),
         ("a_helper_ends_with_the_app", a_helper_ends_with_the_app),
         ("each_picture_is_read_once", each_picture_is_read_once),
         (
@@ -294,6 +296,20 @@ fn a_helper_stops_at_once() {
     assert_eq!(helper.process(), None);
     println!("stopped after {} ms", after.as_millis());
     assert!(after < Duration::from_secs(2), "{after:?}");
+}
+
+// Else a drive could not be ejected while the app was started from it.
+#[cfg(windows)]
+fn a_helper_holds_no_folder() {
+    let before = std::env::current_dir().unwrap();
+    let folder = std::env::temp_dir().join(format!("bit-helper-in-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::env::set_current_dir(&folder).unwrap();
+    let mut helper = helper("stand-in");
+    helper.ready().unwrap();
+    std::env::set_current_dir(before).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+    assert!(helper.process().is_some());
 }
 
 fn alive(process: u32) -> bool {

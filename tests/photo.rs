@@ -104,3 +104,59 @@ fn a_picture_nobody_waits_for_is_given_up() {
     );
     assert_eq!(gone, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_picture_is_not_done_with_while_its_disk_does_not_answer() {
+    // Nothing comes out of the pipe, as from a disk that hangs.
+    let (stuck, held) = std::io::pipe().unwrap();
+    let file = File::from(std::os::fd::OwnedFd::from(stuck));
+    let begun = Instant::now();
+    let looking = std::thread::spawn(move || {
+        let stop = || begun.elapsed() > Duration::from_millis(50);
+        look(Path::new(APP), file, [50, 50], Pass::default(), &stop)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    // Or those who count the files waited for would be told one too few.
+    assert!(!looking.is_finished());
+    drop(held);
+    assert_eq!(looking.join().unwrap(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_icon_is_shown_in_its_largest_size() {
+    let photo = with(include_bytes!("../assets/icon.ico"), [800, 600]).unwrap();
+    assert_eq!((photo.size, photo.of), ([256, 256], [256, 256]));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_helper_is_not_in_the_folder_the_app_was_in() {
+    use std::cell::RefCell;
+    // On a drive, that would keep it from being ejected.
+    let before = std::env::current_dir().unwrap();
+    let folder = std::env::temp_dir().join(format!("bit-photo-in-{}", std::process::id()));
+    let away = folder.with_extension("moved");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::env::set_current_dir(&folder).unwrap();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/words.png");
+    let moved = RefCell::new(None);
+    let asked = std::cell::Cell::new(0);
+    // Asked once before the helper is begun, and next right after.
+    let stop = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 2 {
+            std::env::set_current_dir(&before).unwrap();
+            *moved.borrow_mut() = Some(std::fs::rename(&folder, &away));
+        }
+        false
+    };
+    let file = File::open(path).unwrap();
+    let photo = look(Path::new(APP), file, [50, 50], Pass::default(), &stop);
+    std::env::set_current_dir(&before).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&away);
+    moved.into_inner().unwrap().unwrap();
+    assert!(photo.is_some());
+}

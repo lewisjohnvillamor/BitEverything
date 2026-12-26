@@ -824,6 +824,7 @@ impl App {
         }
         if key(cmd, Key::K) || key(cmd, Key::F) {
             self.focus = true;
+            self.row_focus = false;
             self.open_recent();
         }
         if key(cmd, Key::R) {
@@ -866,6 +867,7 @@ impl App {
             }
             self.query.text.clear();
             self.focus = true;
+            self.row_focus = false;
         }
         if actions::path_key(ctx) {
             self.key_action(ctx, Action::Copy, early)

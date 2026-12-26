@@ -27,6 +27,7 @@ mod at {
     pub const FORMAT_CONVERTER: usize = 10;
     pub const BITMAP_SCALER: usize = 11;
     // IWICBitmapDecoder
+    pub const FRAMES: usize = 12;
     pub const FRAME: usize = 13;
     // IWICBitmapSource
     pub const SIZE: usize = 3;
@@ -46,6 +47,7 @@ fn ok(result: HRESULT) -> Option<()> {
 
 pub fn read(bytes: Vec<u8>, room: [u32; 2]) -> Option<Photo> {
     type FromStream = unsafe extern "system" fn(This, This, *const GUID, i32, *mut This) -> HRESULT;
+    type Frames = unsafe extern "system" fn(This, *mut u32) -> HRESULT;
     type Frame = unsafe extern "system" fn(This, u32, *mut This) -> HRESULT;
     type Size = unsafe extern "system" fn(This, *mut u32, *mut u32) -> HRESULT;
     type Copy = unsafe extern "system" fn(This, This, u32, u32, *mut u8) -> HRESULT;
@@ -67,6 +69,7 @@ pub fn read(bytes: Vec<u8>, room: [u32; 2]) -> Option<Photo> {
         // Copied into the stream.
         let stream = memory(&bytes).ok()?;
         let noted = ocr::way(&bytes);
+        let icon = bytes.starts_with(&[0, 0, 1, 0]);
         drop(bytes);
         let decoder = Object::made(|out| {
             factory.slot::<FromStream>(at::DECODER_FROM_STREAM)(
@@ -78,11 +81,24 @@ pub fn read(bytes: Vec<u8>, room: [u32; 2]) -> Option<Photo> {
             )
         })
         .ok()?;
-        let frame =
-            Object::made(|out| decoder.slot::<Frame>(at::FRAME)(decoder.raw(), 0, out)).ok()?;
-        let mut of = [0; 2];
-        let [width, height] = &mut of;
-        ok(frame.slot::<Size>(at::SIZE)(frame.raw(), width, height))?;
+        let nth = |n: u32| {
+            let frame = Object::made(|out| decoder.slot::<Frame>(at::FRAME)(decoder.raw(), n, out));
+            let (frame, mut of) = (frame.ok()?, [0_u32; 2]);
+            let [width, height] = &mut of;
+            ok(frame.slot::<Size>(at::SIZE)(frame.raw(), width, height))?;
+            Some((frame, of))
+        };
+        // An icon holds the same picture in many sizes, often the smallest
+        // first. In all else the first is the one to show.
+        let mut count = 1;
+        if icon {
+            ok(decoder.slot::<Frames>(at::FRAMES)(
+                decoder.raw(),
+                &mut count,
+            ))?;
+        }
+        let all = (0..count).filter_map(nth);
+        let (frame, of) = all.max_by_key(|(_, of)| u64::from(of[0]) * u64::from(of[1]))?;
         let way = noted.map_or_else(|| way(&frame), |way| way.try_into().ok());
         let way = way.unwrap_or(1);
         let size = aim(of, way, room)?;

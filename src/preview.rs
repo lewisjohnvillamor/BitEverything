@@ -124,20 +124,22 @@ fn pictured(path: &Path) -> bool {
 }
 
 /// The room a picture has in the dialog, and any other file its text.
-fn room(screen: Vec2, path: &Path) -> Vec2 {
+fn room(screen: Vec2, picture: bool) -> Vec2 {
     let high = (screen.y - AROUND).max(80.);
     #[cfg(any(windows, target_os = "linux"))]
-    if pictured(path) {
+    if picture {
         let high = (high - CAPTION).max(60.);
         // Three to two, as most cameras have it.
         return vec2((high * 1.5).max(WIDE).min(screen.x - 80.), high);
     }
-    let _ = path;
+    let _ = picture;
     vec2(WIDE, high)
 }
 
-pub(super) fn wide(screen: Vec2, path: &Path) -> f32 {
-    room(screen, path).x
+/// How wide the dialog is. With `steps` to other files it is so for all of
+/// them, so that the buttons stay below the pointer.
+pub(super) fn wide(screen: Vec2, path: &Path, steps: bool) -> f32 {
+    room(screen, steps || pictured(path)).x
 }
 
 /// How the file at `path` looks or begins, or why that is not shown. None
@@ -230,7 +232,7 @@ impl App {
     /// sleeps or has gone can take long to answer.
     pub fn preview(&mut self, ctx: &Context, path: PathBuf) {
         self.preview_next = None;
-        let room = room(ctx.screen_rect().size(), &path) * ctx.pixels_per_point();
+        let room = room(ctx.screen_rect().size(), pictured(&path)) * ctx.pixels_per_point();
         let room = [room.x, room.y].map(|side| side.max(1.) as u32);
         // Whatever is still being read for one before is given up.
         self.preview_wanted = Arc::default();
@@ -295,20 +297,41 @@ impl App {
     /// Whether this is a preview of the row the arrow keys are at, with others
     /// to go on to.
     pub(super) fn has_steps(&self, dialog: &Dialog) -> bool {
-        matches!(dialog, Dialog::Preview(path, _)
-            if self.disk.is_none()
-                && self.results.hits.len() > 1
-                && self.selected < self.results.hits.len()
-                && self.results.path(self.selected) == *path)
+        let Dialog::Preview(path, _) = dialog else {
+            return false;
+        };
+        let rows = self.results.hits.len();
+        if self.disk.is_some() || self.selected >= rows {
+            return false;
+        }
+        if self.results.path(self.selected) == *path {
+            return rows > 1;
+        }
+        // The list changed behind it: the file has gone, or it was the first
+        // without being picked and is so no more.
+        !self.selection.chosen()
+            || self.selection.is_empty() && self.results.position(path).is_none()
     }
 
     /// Preview the row below or above.
     pub(super) fn preview_next(&mut self, ctx: &Context, down: bool) {
-        let from = self.selected;
-        self.step(if down { 1 } else { -1 }, false);
-        if self.selected != from {
+        let Some(Dialog::Preview(shown, _)) = &self.dialog else {
+            return;
+        };
+        let shown = shown.clone();
+        let mut delta = if down { 1 } else { -1 };
+        if !self.selection.chosen() {
+            match self.results.position(&shown) {
+                Some(row) => self.selected = row,
+                None => delta = 0,
+            }
+        }
+        self.step(delta, false);
+        // By its path, as the row of one that has gone is that of the next.
+        let next = self.results.path(self.selected);
+        if next != shown {
             self.show_row(ctx);
-            self.preview(ctx, self.results.path(self.selected));
+            self.preview(ctx, next);
         }
     }
 }
@@ -356,7 +379,7 @@ pub(super) fn show(ui: &mut Ui, path: &Path, seen: &Seen) {
     let screen = ui.ctx().screen_rect().size();
     if let Some(photo) = &seen.photo {
         // One no larger than the place for it is shown as it is.
-        let room = vec2(ui.available_width(), room(screen, path).y);
+        let room = vec2(ui.available_width(), room(screen, true).y);
         let of = photo.size_vec2();
         let size = of * (room / of).min_elem().min(1.);
         let (place, resp) = ui.allocate_exact_size(room, Sense::hover());
@@ -379,7 +402,10 @@ pub(super) fn show(ui: &mut Ui, path: &Path, seen: &Seen) {
             ui.set_width(ui.available_width() - 18.);
             let text = RichText::new(&seen.text);
             let text = if seen.prose { text } else { text.monospace() };
-            ui.add(Label::new(text).wrap());
+            ui.scope(|ui| {
+                ui.set_max_width(WIDE);
+                ui.add(Label::new(text).wrap());
+            });
         });
 }
 

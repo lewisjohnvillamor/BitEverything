@@ -251,9 +251,12 @@ impl App {
         let modal = Modal::new(Id::new("dialog").with(kind))
             .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
+                let steps = self.has_steps(&dialog);
                 let wide: f32 = match &dialog {
                     Dialog::Settings => 600.,
-                    Dialog::Preview(path, _) => preview::wide(ctx.screen_rect().size(), path),
+                    Dialog::Preview(path, _) => {
+                        preview::wide(ctx.screen_rect().size(), path, steps)
+                    }
                     _ => 450.,
                 };
                 // With large text the narrowest window is narrower than that.
@@ -268,7 +271,6 @@ impl App {
                         actions::question("Move", paths, &format!(" to the {}", trash::TRASH))
                     }
                 };
-                let steps = self.has_steps(&dialog);
                 ui.horizontal(|ui| {
                     // A long name goes on a second line and not under Close.
                     ui.scope(|ui| {
@@ -1006,8 +1008,13 @@ impl App {
         }
         if stored.is_ok() {
             self.settle_pictures();
-            stored = (self.options.save())
-                .map_err(|e| failure("Could not save preferences.", &e))
+            let forget = self.prefs.recent_searches && !self.options.recent_searches;
+            let forgot = if forget { self.delete_recent() } else { Ok(()) };
+            stored = forgot
+                .map_err(|e| failure("Could not delete recent searches.", &e))
+                .and_then(|()| {
+                    (self.options.save()).map_err(|e| failure("Could not save preferences.", &e))
+                })
                 .and_then(|()| {
                     platform::save(&self.draft).map_err(|e| {
                         let _ = self.prefs.save();
