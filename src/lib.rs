@@ -28,4 +28,6 @@ mod wild;
 pub use content::online_only;
 #[cfg(unix)]
 pub use system::NO_FOLLOW;
+#[cfg(target_os = "linux")]
+pub use system::mounted_in;
 pub use system::{patient, usage};
