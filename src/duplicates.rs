@@ -11,7 +11,7 @@ use biteverything::{
     index::Snapshot,
     twins::{self, Ask, Group, Left, Progress, Twin},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const NOTE: &str = "Left out: system, program, temporary and hidden folders, online-only files and other names of the same file.";
 const ROW: f32 = 44.;
@@ -248,6 +248,30 @@ impl Duplicates {
         self.weigh();
     }
 
+    /// Take out files that the index no longer has, or has with another size.
+    fn catch_up(&mut self, snapshot: &Snapshot) {
+        let mut folders = HashMap::new();
+        let mut gone = HashSet::new();
+        for (group, file) in self
+            .groups
+            .iter()
+            .flat_map(|g| g.files.iter().map(move |f| (g, f)))
+        {
+            let Some((folder, name)) = file.path.parent().zip(file.path.file_name()) else {
+                continue;
+            };
+            let sizes = folders.entry(folder).or_insert_with(|| {
+                let known = snapshot.find(folder);
+                let sizes = known.map(|f| f.entries().iter().map(move |e| (f.name(e), e.size())));
+                sizes.into_iter().flatten().collect::<HashMap<_, _>>()
+            });
+            if sizes.get(&name.to_string_lossy()) != Some(&group.size) {
+                gone.insert(file.path.clone());
+            }
+        }
+        self.gone(&gone);
+    }
+
     // The group a row is of, and which of its files. The first row has none.
     fn row(&self, row: usize) -> Option<(usize, Option<usize>)> {
         let at = self.starts.partition_point(|&s| s <= row).checked_sub(1)?;
@@ -297,6 +321,24 @@ impl Duplicates {
         let newer = self.groups.iter().flat_map(|g| &g.files[1..]);
         self.ticked = newer.map(|f| f.path.clone()).collect();
         self.weigh();
+    }
+
+    // How many files are asked about when this one is to go: all that are
+    // ticked if it is one of them, else it alone.
+    fn with(&self, path: &Path) -> usize {
+        match self.ticked.contains(path) {
+            true => self.ticked.len(),
+            false => 1,
+        }
+    }
+
+    /// What Esc does.
+    pub(super) fn escape(&self) -> &'static str {
+        match (self.ticked.is_empty(), self.from_usage) {
+            (false, _) => "Clear",
+            (true, true) => "Back",
+            (true, false) => "Close",
+        }
     }
 
     fn whole(&self, group: &Group) -> bool {
@@ -377,15 +419,26 @@ impl App {
             self.show_usage(ctx, at.clone());
         }
         if let Some(disk) = &mut self.disk {
-            disk.duplicates = Some(Duplicates::new(at, from_usage));
+            // What was found here before is still good.
+            let kept = disk.kept.take().filter(|k| k.at == at);
+            disk.duplicates = Some(match kept {
+                Some(mut kept) => {
+                    kept.catch_up(&self.results.snapshot);
+                    kept.scroll = Some(kept.offset);
+                    kept
+                }
+                None => Duplicates::new(at, from_usage),
+            });
         }
     }
 
-    // Back to disk usage if that was open before, else to the list.
+    // Back to disk usage if that was open before, else to the list. For the
+    // way back in, disk usage keeps what was found if that is all there is.
     fn leave_duplicates(&mut self) {
         match &mut self.disk {
             Some(disk) if disk.duplicates.as_ref().is_some_and(|d| d.from_usage) => {
-                disk.duplicates = None;
+                let done = |d: &Duplicates| matches!(d.state, State::Done { .. });
+                disk.kept = disk.duplicates.take().filter(done);
             }
             _ => self.close_usage(),
         }
@@ -394,15 +447,20 @@ impl App {
     /// The keys of the view. What has the keyboard keeps its own.
     pub(super) fn duplicate_keys(&mut self, ctx: &Context) {
         let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        if key(Key::Escape) {
-            return self.leave_duplicates();
+        let escape = key(Key::Escape);
+        let Some(view) = self.disk.as_mut().and_then(|d| d.duplicates.as_mut()) else {
+            return;
+        };
+        if escape {
+            // As in the list, the first is for what is selected.
+            return match view.ticked.is_empty() {
+                true => self.leave_duplicates(),
+                false => view.tick_none(),
+            };
         }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        let Some(view) = self.disk.as_mut().and_then(|d| d.duplicates.as_mut()) else {
-            return;
-        };
         for (code, down) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
             if key(code) {
                 view.step(down);
@@ -414,7 +472,6 @@ impl App {
         if key(Key::Space) {
             return view.tick(&path);
         }
-        let ticked = !view.ticked.is_empty();
         let reveal = |m: Modifiers| ctx.input_mut(|i| i.consume_key(m, Key::Enter));
         let action = if actions::path_key(ctx) {
             Action::Copy
@@ -429,16 +486,16 @@ impl App {
         } else {
             return;
         };
-        match action {
-            Action::Trash if ticked => self.thin(None),
-            _ => self.act_on_twin(ctx, action, path),
-        }
+        self.act_on_twin(ctx, action, path);
     }
 
     // Nothing of a group goes to the trash but by way of `thin`.
     pub(super) fn act_on_twin(&mut self, ctx: &Context, action: Action, path: PathBuf) {
+        let view = self.disk.as_ref().and_then(|d| d.duplicates.as_ref());
+        let ticked = view.is_some_and(|v| v.ticked.contains(&path));
         match action {
-            Action::Trash => self.thin(Some(path)),
+            // From the menu and by the key alike.
+            Action::Trash => self.thin((!ticked).then_some(path)),
             _ => self.act(ctx, action, vec![path]),
         }
     }
@@ -537,20 +594,22 @@ impl App {
     fn duplicates_head(&self, ui: &mut Ui, view: &mut Duplicates, left: f32, right: f32) {
         let y = 95.;
         let close = rect(right - 32., y - 16., 32., 32.);
+        // While something is selected, the key is for that.
+        let esc = if view.ticked.is_empty() {
+            "  ·  Esc"
+        } else {
+            ""
+        };
         let mut x = left;
         if view.from_usage {
             let back = rect(x - 6., y - 16., 32., 32.);
-            if icon_button(ui, back, Icon::Up, "Back to disk usage  ·  Esc").clicked() {
+            if icon_button(ui, back, Icon::Up, &format!("Back to disk usage{esc}")).clicked() {
                 view.wish = Some(Wish::Leave);
             }
             x += 32.;
         }
-        let tip = if view.from_usage {
-            "Close duplicates"
-        } else {
-            "Close duplicates  ·  Esc"
-        };
-        if icon_button(ui, close, Icon::Close, tip).clicked() {
+        let esc = if view.from_usage { "" } else { esc };
+        if icon_button(ui, close, Icon::Close, &format!("Close duplicates{esc}")).clicked() {
             view.wish = Some(Wish::Close);
         }
         let title = match (&view.at, &self.config.roots[..]) {
@@ -591,7 +650,10 @@ impl App {
                 "No duplicates found",
                 match view.least == SIZES[2].0 {
                     true => "No two files here hold the same.".to_owned(),
-                    false => "No two files of this size here hold the same.".into(),
+                    false => format!(
+                        "No copies among files of {}. Choose a smaller size to compare more.",
+                        view.least
+                    ),
                 },
             ),
         };
@@ -735,8 +797,9 @@ impl App {
         {
             view.wish = Some(Wish::Act(Action::Open, path.clone()));
         }
+        let going = view.with(&path);
         resp.context_menu(|ui| {
-            if let Some(action) = actions::menu(ui, 1, 0, From::Duplicates) {
+            if let Some(action) = actions::menu(ui, 1, 0, From::Duplicates(going)) {
                 view.wish = Some(Wish::Act(action, path.clone()));
             }
         });
@@ -756,7 +819,7 @@ impl App {
         let some = !view.ticked.is_empty();
         if some {
             let place = row.allocate_space(vec2(28., 28.)).1;
-            if icon_button(&mut row, place, Icon::Close, "Clear selection").clicked() {
+            if icon_button(&mut row, place, Icon::Close, "Clear selection  ·  Esc").clicked() {
                 view.tick_none();
             }
             if action_sized(&mut row, MOVE_TO_TRASH, false, 64.).clicked() {

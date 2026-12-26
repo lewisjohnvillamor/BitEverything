@@ -48,6 +48,8 @@ pub struct Disk {
     areas: Vec<(Rect, PathBuf, bool)>,
     // Shown in the place of the map while it is open.
     pub(super) duplicates: Option<Duplicates>,
+    // Those found last, for as long as this is open.
+    pub(super) kept: Option<Duplicates>,
 }
 
 impl Disk {
@@ -368,6 +370,7 @@ impl App {
             clicks: Clicks::default(),
             areas: vec![],
             duplicates: None,
+            kept: None,
         });
         self.focus = false;
         self.row_focus = false;

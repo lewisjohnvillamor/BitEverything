@@ -301,10 +301,13 @@ impl App {
                     Dialog::Help => {
                         let height = ctx.screen_rect().height() - 135.;
                         ScrollArea::vertical()
+                            .auto_shrink([false, true])
                             .max_height(height)
                             .min_scrolled_height(height)
                             .show(ui, |ui| {
                                 scroll_keys(ui);
+                                // Room for the scroll bar.
+                                ui.set_width(ui.available_width() - 18.);
                                 Self::help(ui);
                             });
                     }
@@ -346,7 +349,7 @@ impl App {
             ("file:  folder:", "Only files or only folders"),
             ("path:Downloads", "Match a parent path"),
             ("docs/brief.txt", "A path, all or part of it"),
-            ("size:>1mb", "Larger than 1 MiB, also size:1mb..5mb"),
+            ("size:>1mb", "Larger than 1 MB, also size:1mb..5mb"),
             ("date:7d", "Modified in the last 7 days"),
             ("date:lastweek", "Also today, yesterday, thismonth"),
             ("date:2026-01", "A year, month or day, also with .. or >="),
@@ -363,7 +366,7 @@ impl App {
                     [160., 24.],
                     Label::new(RichText::new(query).monospace().color(blue())),
                 );
-                ui.label(desc);
+                ui.add(Label::new(desc).wrap());
             });
         }
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
@@ -373,7 +376,7 @@ impl App {
         );
         ui.label("With folder:, a size is that of all a folder holds.");
         ui.label(
-            "content: reads text, PDF, Office and mail files under 64 MiB. Scanned pages in a PDF \
+            "content: reads text, PDF, Office and mail files under 64 MB. Scanned pages in a PDF \
              have no text to find.",
         );
         ui.label(
@@ -386,10 +389,7 @@ impl App {
         for (key, desc) in [
             (format!("{MOD} B"), "Toggle sidebar labels"),
             (format!("{MOD} J"), "Toggle quick search"),
-            (
-                format!("{MOD} U"),
-                "Disk usage and duplicates, of a selected folder or of all",
-            ),
+            (format!("{MOD} U"), "Disk usage and duplicates"),
             (format!("{MOD} D"), "Save or remove a query"),
             ("Space or F3".into(), "Preview after selecting a row"),
             (format!("{MOD} K"), "Focus search"),
@@ -426,7 +426,7 @@ impl App {
         ] {
             ui.horizontal(|ui| {
                 ui.add_sized([160., 18.], Label::new(RichText::new(key).font(bold(13.))));
-                ui.label(desc);
+                ui.add(Label::new(desc).wrap());
             });
         }
     }
