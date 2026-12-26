@@ -194,9 +194,10 @@ These steps are for the owner. Flathub's current guide is at
 
 1. Tag the release that contains this Flatpak support (for example
    `v1.0.1`), and let the Release and Flatpak workflows pass.
-2. In the manifest, add the tag's commit under `tag:`:
-   `commit: <output of git rev-parse v1.0.1^{commit}>`. Run the linter
-   again: the manifest check should then print nothing.
+2. In the manifest, set `tag:` to the new tag and `commit:` to the output
+   of `git rev-parse vX.Y.Z^{commit}` for that tag. Both still name
+   an older release. Run the linter again: the manifest check should then
+   print nothing.
 3. Make sure the metainfo has a `<release>` entry for that version.
 4. Fork <https://github.com/flathub/flathub>, make a branch from its
    `new-pr` branch, and add the manifest and `cargo-sources.json` at the
