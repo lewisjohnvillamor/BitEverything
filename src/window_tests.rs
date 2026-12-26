@@ -1121,6 +1121,32 @@ fn the_button_for_the_next_file_stays_below_the_pointer() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn a_long_text_in_a_preview_stays_inside_a_small_window() {
+    let mut desk = Desk::new("narrow", &["a.txt", "b.txt"]);
+    let ctx = desk.ctx.clone();
+    let long = "words that go on ".repeat(60);
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(desk.folder.join(name), &long).unwrap();
+    }
+    for size in [vec2(500., 310.), vec2(700., 500.), vec2(1080., 720.)] {
+        desk.size = size;
+        desk.app.unpick();
+        desk.app.action(&ctx, Action::Preview);
+        desk.until(|app| app.previewing.is_none());
+        let close = desk.still("Close");
+        assert!(close.x > 0. && close.x < size.x, "{size}: {close}");
+        let text = desk
+            .painted(long.as_str())
+            .or(desk.painted(long.trim_end()));
+        let text = text.expect("the text is on show");
+        assert!(text.min.x > 0. && text.max.x < size.x, "{size}: {text}");
+        desk.app.dialog = None;
+        desk.frame(vec![]);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn the_keys_go_on_from_a_preview_whose_file_left_the_list() {
     let all = ["b.sh", "c.sh", "d.sh", "e.sh"];
     let mut desk = Desk::new("adrift", &all);

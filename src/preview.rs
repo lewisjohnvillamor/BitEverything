@@ -403,7 +403,7 @@ pub(super) fn show(ui: &mut Ui, path: &Path, seen: &Seen) {
             let text = RichText::new(&seen.text);
             let text = if seen.prose { text } else { text.monospace() };
             ui.scope(|ui| {
-                ui.set_max_width(WIDE);
+                ui.set_max_width(ui.available_width().min(WIDE));
                 ui.add(Label::new(text).wrap());
             });
         });
