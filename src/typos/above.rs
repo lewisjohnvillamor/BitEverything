@@ -1,5 +1,5 @@
 //! What the folders of a path have of the words typed.
-use super::{Fit, Near, Term, Word, bits, nearest, runs};
+use super::{Asks, Fit, Near, TEXTS, Term, Word, letters, nearest, runs};
 use crate::{
     folders::{Block, Paths},
     index::fold,
@@ -8,12 +8,13 @@ use crate::{
 use std::{borrow::Cow, rc::Rc};
 
 /// The paths of a block's folders in turn. Of a folder in it nothing is
-/// compared again for those beneath it.
+/// compared again for those beneath it, and nothing at all before it is asked.
 pub struct Trail<'a> {
     words: &'a [Word],
     // The ones that no name has.
     wrong: &'a [usize],
     terms: &'a [Term],
+    asks: &'a Asks,
     // Whether close matches have plain words in the path.
     loose: bool,
     walk: Paths<'a>,
@@ -22,6 +23,15 @@ pub struct Trail<'a> {
     path: Vec<u8>,
     before: Vec<u8>,
     steps: Vec<Step>,
+    // What was compared, of the first steps.
+    seen: Vec<Seen>,
+    // Whether all that is asked of the last path was compared, the terms it
+    // has then, those a name in it can have, and whether a word is changed
+    // for some.
+    ready: bool,
+    has: u64,
+    own: u64,
+    changes: bool,
     // For each term, what it takes for the path to end with all of it but the
     // last part, which a name can have.
     heads: Vec<Option<Fit>>,
@@ -31,9 +41,17 @@ pub struct Trail<'a> {
 struct Step {
     // Where its name ends.
     end: usize,
+    // The letters of its name, as `bits` has them.
+    bits: u32,
     // The words that begin one in it or in a folder above, a bit each.
     known: u32,
-    // The terms and parts of them its name has.
+    // The terms that it or a folder above may have, going by the letters.
+    may: u64,
+}
+
+// What the name of a folder was compared for.
+struct Seen {
+    // The terms and parts of them it has.
     parts: Vec<(usize, usize, Fit)>,
     // For each term, what it takes for the path up to here to have it.
     fits: Rc<[Option<Fit>]>,
@@ -45,18 +63,25 @@ impl<'a> Trail<'a> {
         words: &'a [Word],
         wrong: &'a [usize],
         terms: &'a [Term],
+        asks: &'a Asks,
         loose: bool,
     ) -> Self {
         Self {
             words,
             wrong,
             terms,
+            asks,
             loose,
             walk: block.paths(),
             taken: 0,
             path: vec![],
             before: vec![],
             steps: vec![],
+            seen: vec![],
+            ready: false,
+            has: 0,
+            own: 0,
+            changes: false,
             heads: vec![],
         }
     }
@@ -66,27 +91,56 @@ impl<'a> Trail<'a> {
         while self.taken <= i {
             self.next();
         }
-        if self.terms.iter().all(|t| t.place != Place::Whole) {
-            return;
-        }
-        let head = |(t, term): (usize, &Term)| {
-            let whole = term.place == Place::Whole;
-            whole.then(|| self.ends_with(t, term.parts.len() - 1))?
-        };
-        self.heads = self.terms.iter().enumerate().map(head).collect();
     }
 
     /// Note the words that begin one in the path.
     pub fn tell(&self, known: &mut [bool]) {
         let bits = self.steps.last().map_or(0, |s| s.known);
-        for (i, known) in known.iter_mut().enumerate() {
-            *known |= bits >> i & 1 != 0;
+        if bits != 0 {
+            for (i, known) in known.iter_mut().enumerate() {
+                *known |= bits >> i & 1 != 0;
+            }
         }
+    }
+
+    /// The terms that the path may have, a bit each.
+    pub fn may(&self) -> u64 {
+        self.steps.last().map_or(0, |s| s.may)
+    }
+
+    /// The ones it has, and the ones that a name in it can have. From here on
+    /// `fit`, `head` and `changes` tell of it.
+    pub fn compare(&mut self) -> (u64, u64) {
+        if self.ready {
+            return (self.has, self.own);
+        }
+        for i in self.seen.len()..self.steps.len() {
+            let seen = self.look(i);
+            self.seen.push(seen);
+        }
+        let head = |(t, term): (usize, &Term)| {
+            let whole = term.place == Place::Whole;
+            whole.then(|| self.ends_with(self.seen.len(), t, term.parts.len() - 1))?
+        };
+        if self.asks.own != self.asks.plain {
+            self.heads = self.terms.iter().enumerate().map(head).collect();
+        }
+        let fits = self.seen.last().map_or(&[][..], |s| &s.fits);
+        let has = |fits: &[Option<Fit>]| {
+            let bits = fits.iter().take(TEXTS).enumerate();
+            bits.map(|(t, fit)| u64::from(fit.is_some()) << t)
+                .sum::<u64>()
+        };
+        (self.has, self.own) = (has(fits), self.asks.plain | has(&self.heads));
+        let mut all = fits.iter().chain(&self.heads).flatten();
+        self.changes = all.any(|fit| !fit.changes.is_empty());
+        self.ready = true;
+        (self.has, self.own)
     }
 
     /// What it takes for the path to have term `t`.
     pub fn fit(&self, t: usize) -> Option<&Fit> {
-        self.steps.last()?.fits[t].as_ref()
+        self.seen.last()?.fits[t].as_ref()
     }
 
     /// The same for all of it but its last part, right before a name.
@@ -96,9 +150,7 @@ impl<'a> Trail<'a> {
 
     /// Whether the path has some term with a word of it changed.
     pub fn changes(&self) -> bool {
-        let fits = self.steps.last().into_iter().flat_map(|s| s.fits.iter());
-        let mut all = fits.chain(&self.heads).flatten();
-        all.any(|fit| !fit.changes.is_empty())
+        self.changes
     }
 
     fn next(&mut self) {
@@ -110,6 +162,7 @@ impl<'a> Trail<'a> {
             shared = both.take_while(|(a, b)| a == b).count();
         }
         self.taken += 1;
+        self.ready = false;
         // A folder both paths go through ends within what they share.
         let slash = |at: usize| self.path.get(at).is_none_or(|b| *b == SLASH as u8);
         while (self.steps.last())
@@ -117,6 +170,7 @@ impl<'a> Trail<'a> {
         {
             self.steps.pop();
         }
+        self.seen.truncate(self.steps.len());
         let mut from = self.steps.last().map_or(0, |s| s.end + 1);
         while from < self.path.len() {
             let rest = &self.path[from..];
@@ -128,92 +182,122 @@ impl<'a> Trail<'a> {
         }
     }
 
-    // What the folder named there has.
+    // The folder named there.
     fn step(&self, from: usize, end: usize) -> Step {
-        let (words, terms) = (self.words, self.terms);
-        let spelled = &self.path[from..end];
-        let mut folded = [0; 256];
-        let folded = folded.get_mut(..spelled.len());
-        let plain = folded.filter(|_| spelled.is_ascii()).and_then(|to| {
-            to.copy_from_slice(spelled);
-            to.make_ascii_lowercase();
-            std::str::from_utf8(to).ok()
-        });
-        let name = match plain {
-            Some(name) => Cow::Borrowed(name),
-            None => Cow::Owned(fold(&String::from_utf8_lossy(spelled))),
-        };
-        // As in InvoiceList. Only asked between two letters, and names with
-        // others than ASCII are not told apart so.
-        let capital = |at: usize| spelled.get(at).is_some_and(u8::is_ascii_uppercase);
-        let small = |at: usize| spelled.get(at).is_some_and(u8::is_ascii_lowercase);
-        let starts =
-            |at: usize| plain.is_some() && capital(at) && (!capital(at - 1) || small(at + 1));
-        let mut known = self.steps.last().map_or(0, |s| s.known);
-        let mut best: Vec<Option<Near>> = vec![];
-        let has = bits(&name);
-        if self.wrong.iter().any(|i| words[*i].may_be_in(has)) {
-            runs(&name, starts, |run| {
-                for i in self.wrong {
-                    known |= u32::from(run.text.starts_with(&words[*i].text)) << i;
-                }
-                nearest(&mut best, words, self.wrong, &run);
+        // Small and capital letters have the same bits.
+        let mut has = letters(&self.path[from..end]);
+        if has == !0 {
+            named(&self.path[from..end], |name, _| {
+                has = letters(name.as_bytes())
             });
         }
-        let mut parts = vec![];
-        for (t, term) in terms.iter().enumerate() {
-            if term.place == Place::Name && !self.loose {
-                continue;
-            }
-            for (p, part) in term.parts.iter().enumerate() {
-                if let Some(fit) = part.fit(&name, has, words, &best) {
-                    parts.push((t, p, fit));
-                }
-            }
+        let (mut known, may) = self.steps.last().map_or((0, 0), |s| (s.known, s.may));
+        let words = self.words;
+        let any = |has: u32| self.wrong.iter().any(|i| words[*i].bits & !has == 0);
+        if any(has) {
+            named(&self.path[from..end], |name, starts| {
+                runs(name, any, starts, |run| {
+                    for i in self.wrong {
+                        known |= u32::from(run.text.starts_with(&words[*i].text)) << i;
+                    }
+                });
+            });
         }
-        let above = self.steps.last();
-        let mut step = Step {
+        let may = may | self.asks.above & self.asks.may(has);
+        Step {
             end,
+            bits: has,
             known,
-            fits: above.map_or_else(|| vec![None; terms.len()].into(), |s| s.fits.clone()),
-            parts,
-        };
-        for (t, term) in terms.iter().enumerate() {
-            if step.parts.is_empty() {
-                break;
-            }
-            // The last part is in this folder, and those before it above.
-            let last = term.parts.len() - 1;
-            let Some((.., own)) = step.parts.iter().find(|(i, p, _)| (*i, *p) == (t, last)) else {
-                continue;
-            };
-            let Some(mut fit) = self.ends_with(t, last) else {
-                continue;
-            };
-            fit.add(own);
-            if step.fits[t].as_ref().is_none_or(|before| fit < *before) {
-                // Copied for the first change, and then its own.
-                let mut fits = step.fits.to_vec();
-                fits[t] = Some(fit);
-                step.fits = fits.into();
-            }
+            may,
         }
-        step
     }
 
-    // What it takes for the path so far to end with the first `count` parts of
-    // term `t`, one a folder.
-    fn ends_with(&self, t: usize, count: usize) -> Option<Fit> {
-        let from = self.steps.len().checked_sub(count)?;
+    // What folder `i` of the path has, once those above it were looked at.
+    fn look(&self, i: usize) -> Seen {
+        let (words, terms, has) = (self.words, self.terms, self.steps[i].bits);
+        let from = i
+            .checked_sub(1)
+            .map_or(0, |above| self.steps[above].end + 1);
+        let mut parts = vec![];
+        named(&self.path[from..self.steps[i].end], |name, starts| {
+            let mut best: Vec<Option<Near>> = vec![];
+            let any = |has: u32| self.wrong.iter().any(|i| words[*i].may_be_in(has));
+            if any(has) {
+                runs(name, any, starts, |run| {
+                    nearest(&mut best, words, self.wrong, &run);
+                });
+            }
+            for (t, term) in terms.iter().enumerate() {
+                if term.place == Place::Name && !self.loose {
+                    continue;
+                }
+                for (p, part) in term.parts.iter().enumerate() {
+                    if let Some(fit) = part.fit(name, has, words, &best) {
+                        parts.push((t, p, fit));
+                    }
+                }
+            }
+        });
+        let above = self.seen.last();
+        let above = above.map_or_else(|| vec![None; terms.len()].into(), |s| s.fits.clone());
+        // Copied for the first change, and then its own.
+        let mut own: Option<Vec<Option<Fit>>> = None;
+        for (t, p, fit) in &parts {
+            // The last part is in this folder, and those before it above.
+            let last = terms[*t].parts.len() - 1;
+            if *p != last || above[*t].as_ref().is_some_and(|before| before <= fit) {
+                continue;
+            }
+            let Some(mut all) = self.ends_with(i, *t, last) else {
+                continue;
+            };
+            all.add(fit);
+            if above[*t].as_ref().is_none_or(|before| all < *before) {
+                own.get_or_insert_with(|| above.to_vec())[*t] = Some(all);
+            }
+        }
+        Seen {
+            parts,
+            fits: own.map_or(above, Rc::from),
+        }
+    }
+
+    // What it takes for the first `upto` folders of the path to end with the
+    // first `count` parts of term `t`, one a folder.
+    fn ends_with(&self, upto: usize, t: usize, count: usize) -> Option<Fit> {
+        let from = upto.checked_sub(count)?;
         let mut all = Fit::default();
-        for (p, step) in self.steps[from..].iter().enumerate() {
+        for (p, seen) in self.seen[from..upto].iter().enumerate() {
             // Before the slash that a path begins with there is nothing.
             if p == 0 && self.terms[t].parts[0].text.needle().is_empty() {
                 continue;
             }
-            let (.., fit) = step.parts.iter().find(|(i, q, _)| (*i, *q) == (t, p))?;
+            let (.., fit) = seen.parts.iter().find(|(i, q, _)| (*i, *q) == (t, p))?;
             all.add(fit);
         }
         Some(all)
     }
+}
+
+// Calls `then` with the name of a folder as the index folds it, and with what
+// tells whether a word starts at a place in it.
+fn named(spelled: &[u8], then: impl FnOnce(&str, &dyn Fn(usize) -> bool)) {
+    let mut folded = [0; 256];
+    let folded = folded.get_mut(..spelled.len());
+    let plain = folded.filter(|_| spelled.is_ascii()).and_then(|to| {
+        to.copy_from_slice(spelled);
+        to.make_ascii_lowercase();
+        std::str::from_utf8(to).ok()
+    });
+    let name = match plain {
+        Some(name) => Cow::Borrowed(name),
+        None => Cow::Owned(fold(&String::from_utf8_lossy(spelled))),
+    };
+    // As in InvoiceList. Only asked between two letters, and names with
+    // others than ASCII are not told apart so.
+    let capital = |at: usize| spelled.get(at).is_some_and(u8::is_ascii_uppercase);
+    let small = |at: usize| spelled.get(at).is_some_and(u8::is_ascii_lowercase);
+    let plain = plain.is_some();
+    let starts = |at: usize| plain && capital(at) && (!capital(at - 1) || small(at + 1));
+    then(&name, &starts);
 }

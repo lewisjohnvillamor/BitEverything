@@ -811,15 +811,63 @@ fn trim(hits: &mut Vec<Hit>, limit: usize, order: &Order<'_>) {
     }
 }
 
-// A block's folder paths in turn, folded, tested against each path term.
+// The paths of a block's folders in turn, and each as `above` has it. What
+// two of them share is not folded again: that takes long for letters other
+// than ASCII, and all in a folder named with them has those in its path.
+#[derive(Default)]
+struct Folded {
+    path: Vec<u8>,
+    text: Vec<u8>,
+    // The folders in the path with such a name: where it starts, and where it
+    // ends in the path and in the text. All else is as long in both.
+    odd: Vec<(usize, usize, usize)>,
+}
+
+impl Folded {
+    // Take in the next path. Returns how much of the text is as it was.
+    fn step(&mut self, walk: &mut Paths<'_>) -> usize {
+        let mut shared = walk.next_into(&mut self.path);
+        let slash = |b: &u8| *b == SLASH as u8;
+        while let Some(&(start, end, _)) = self.odd.last()
+            && (end > shared || end == shared && !self.path.get(end).is_none_or(slash))
+        {
+            shared = shared.min(start);
+            self.odd.pop();
+        }
+        let rest = &self.path[shared..];
+        if !rest.is_ascii() && !rest.first().is_some_and(slash) {
+            // Folders are folded whole: a mark belongs to what is before it.
+            let start = self.path[..shared].iter().rposition(slash);
+            shared = start.map_or(0, |at| at + 1);
+        }
+        let (_, from, to) = self.odd.last().copied().unwrap_or_default();
+        let kept = to + shared - from;
+        self.text.truncate(kept);
+        let mut at = shared;
+        for name in self.path[shared..].split_inclusive(slash) {
+            if name.is_ascii() {
+                self.text.extend(name.iter().map(u8::to_ascii_lowercase));
+            } else {
+                let bare = name.strip_suffix(&[SLASH as u8]).unwrap_or(name);
+                let folded = crate::index::fold(&String::from_utf8_lossy(bare));
+                self.text.extend(folded.bytes());
+                self.odd.push((at, at + bare.len(), self.text.len()));
+                self.text.extend(&name[bare.len()..]);
+            }
+            at += name.len();
+        }
+        close(&mut self.text);
+        kept
+    }
+}
+
+// A block's folder paths in turn, tested against each path term.
 // What a path shares with the one before is neither folded nor searched
 // again.
 struct Trail<'a> {
     terms: &'a [Term],
-    path: Vec<u8>,
-    // The path folded, for as long as it is plain ASCII, and a slash.
-    folded: Vec<u8>,
-    // Where the first match of each term in `folded` ends.
+    at: Folded,
+    // Where the first match of each term in the text ends.
     ends: Vec<Option<usize>>,
 }
 
@@ -827,28 +875,14 @@ impl<'a> Trail<'a> {
     fn new(terms: &'a [Term]) -> Self {
         Self {
             terms,
-            path: vec![],
-            folded: vec![],
+            at: Folded::default(),
             ends: vec![None; terms.len()],
         }
     }
 
     // Take the next path in, and whether every term agrees with it.
     fn step(&mut self, walk: &mut Paths<'_>) -> bool {
-        let shared = walk.next_into(&mut self.path).min(self.folded.len());
-        self.folded.truncate(shared);
-        let rest = &self.path[shared..];
-        if !rest.is_ascii() {
-            self.folded.clear();
-            self.ends.fill(None);
-            let folded = above(&self.path);
-            return self
-                .terms
-                .iter()
-                .all(|t| matches!(&t.field, Field::Path(f, _) if f.is_in(&folded) != t.negate));
-        }
-        self.folded.extend(rest.iter().map(u8::to_ascii_lowercase));
-        close(&mut self.folded);
+        let shared = self.at.step(walk);
         let mut all = true;
         for (t, end) in self.terms.iter().zip(&mut self.ends) {
             let Field::Path(f, _) = &t.field else {
@@ -856,11 +890,53 @@ impl<'a> Trail<'a> {
             };
             if end.is_none_or(|e| e > shared) {
                 // No match lies within what is shared alone.
-                *end = f.find(&self.folded, shared);
+                *end = f.find(&self.at.text, shared);
             }
             all &= end.is_some() != t.negate;
         }
         all
+    }
+}
+
+// Which plain texts the paths of a block's folders have, each in turn. What
+// two paths share is not read again for the next.
+struct Climb<'a> {
+    texts: Vec<&'a Finder<'static>>,
+    at: Folded,
+    // For each text where the first one in the path ends, or else up to where
+    // there is none.
+    found: Vec<Result<usize, usize>>,
+}
+
+impl<'a> Climb<'a> {
+    fn new(texts: Vec<&'a Finder<'static>>) -> Self {
+        Self {
+            at: Folded::default(),
+            found: vec![Err(0); texts.len()],
+            texts,
+        }
+    }
+
+    fn step(&mut self, walk: &mut Paths<'_>) {
+        let shared = self.at.step(walk);
+        for found in &mut self.found {
+            *found = match *found {
+                Ok(end) if end <= shared => Ok(end),
+                Ok(_) => Err(0),
+                Err(upto) => Err(upto.min(shared)),
+            };
+        }
+    }
+
+    fn has(&mut self, text: usize) -> bool {
+        let find = self.texts[text];
+        if let Err(upto) = self.found[text] {
+            let from = upto.saturating_sub(find.needle().len().saturating_sub(1));
+            let at = find.find(&self.at.text[from..]);
+            let end = at.map(|at| from + at + find.needle().len());
+            self.found[text] = end.ok_or(self.at.text.len());
+        }
+        self.found[text].is_ok()
     }
 }
 
@@ -1148,16 +1224,32 @@ impl Query {
             }
             _ => None,
         };
+        // What a block is to have for a name in it to have each word.
+        let needs: Vec<_> = terms
+            .iter()
+            .zip(&edges)
+            .map(|(f, edge)| edge.as_ref().map_or(f, |(_, tail)| tail).needle())
+            .map(|text| Needs::of(std::iter::once(text)))
+            .collect();
         let order = self.order(&snapshot);
         let weighs = syntax::any(&rest, &|f| matches!(f, Field::Size(.., true)));
         let look = |shelves: &std::ops::Range<usize>| -> Option<(usize, Vec<Hit>)> {
             let (mut total, mut hits) = (0, vec![]);
-            let mut path = Vec::new();
             for si in shelves.clone() {
                 if cancel() {
                     return None;
                 }
                 let block = &*snapshot.shelves[si].block;
+                // The words that some name in it may have, a bit each. The
+                // others have to be in the path.
+                let mut near = 0_u16;
+                for (i, needs) in needs.iter().enumerate() {
+                    near |= u16::from(needs.may_be_in(block)) << i;
+                }
+                if near == 0 && short.is_none() {
+                    continue;
+                }
+                let mut climb = Climb::new(terms.iter().collect());
                 let names = block.names.as_bytes();
                 let mut walk = block.paths();
                 let mut listed = order.listed(block);
@@ -1173,21 +1265,24 @@ impl Query {
                     let mut beneath = 0;
                     if short.is_none() || !paths.is_empty() || !texts.is_empty() {
                         while at <= fi {
-                            walk.next_into(&mut path);
+                            climb.step(&mut walk);
                             at += 1;
                         }
-                        let folded = above(&path);
+                        let far = |i: &usize| near >> i & 1 == 0;
+                        if short.is_none() && !(0..terms.len()).filter(far).all(|i| climb.has(i)) {
+                            continue;
+                        }
                         let holds = |t: &Term| match &t.field {
-                            Field::Path(f, _) => f.is_in(&folded) != t.negate,
+                            Field::Path(f, _) => f.is_in(&climb.at.text) != t.negate,
                             _ => true,
                         };
                         if !paths.iter().all(holds) {
                             continue;
                         }
-                        beneath = under(&texts, &path);
-                        for (i, (f, edge)) in terms.iter().zip(&edges).enumerate() {
-                            has |= u16::from(f.find(&folded).is_some()) << i;
-                            let edge = edge.as_ref().is_some_and(|e| folded.ends_with(e.0));
+                        beneath = under(&texts, &climb.at.path);
+                        for (i, edge) in edges.iter().enumerate() {
+                            has |= u16::from(climb.has(i)) << i;
+                            let edge = edge.as_ref().is_some_and(|e| climb.at.text.ends_with(e.0));
                             ends |= u16::from(edge) << i;
                         }
                         // No name has them all, so the folder has to help.
@@ -1209,18 +1304,21 @@ impl Query {
                             None => {
                                 let start = e.start as usize;
                                 let name = &names[start..start + e.len()];
-                                let mut here = 0_u16;
-                                for (i, (f, edge)) in terms.iter().zip(&edges).enumerate() {
-                                    let found = match edge {
-                                        Some((_, tail)) => {
-                                            ends >> i & 1 != 0 && name.starts_with(tail.needle())
-                                        }
-                                        None => f.find(name).is_some(),
-                                    };
-                                    here |= u16::from(found) << i;
+                                let own = |i: usize| match &edges[i] {
+                                    Some((_, tail)) => {
+                                        ends >> i & 1 != 0 && name.starts_with(tail.needle())
+                                    }
+                                    None => terms[i].find(name).is_some(),
+                                };
+                                // First those that the path has not.
+                                let left = |i: &usize| has >> i & 1 == 0;
+                                if !(0..terms.len()).filter(left).all(own) {
+                                    continue;
                                 }
+                                let here = (0..terms.len())
+                                    .fold(0_u16, |here, i| here | u16::from(own(i)) << i);
                                 // The name itself is at least one of them.
-                                if here == 0 || (here | has).count_ones() < terms.len() as u32 {
+                                if here == 0 {
                                     continue;
                                 }
                                 let own = terms.iter().zip(&edges).enumerate();
@@ -2462,5 +2560,67 @@ impl Reading<'_> {
         let lens = [documents.len(), files.len()];
         let [documents, files] = [0, 1].map(|i| next[i].load(Relaxed).min(lens[i]));
         Some((found.into_inner().unwrap().0, [files, documents]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{folders::Folders, index::Directory};
+
+    #[test]
+    fn paths_are_folded_the_same_piece_by_piece() {
+        // Each letter in one takes more or less room folded, or belongs to
+        // the one before it, also where the next path parts from it.
+        let names = [
+            "a",
+            "ab",
+            "abc\u{301}d",
+            "abc",
+            "É",
+            "Éa",
+            "e\u{301}",
+            "è",
+            "Straße 1",
+            "STRASSE",
+            "\u{301}mark",
+            "日本",
+            "日月",
+            "ｆｕｌｌ",
+        ];
+        let paths = ["/", "/zoë", "/zoë/è", "/zoë/è/é", "/zoë/è/é/ø"].map(PathBuf::from);
+        let mut paths = paths.to_vec();
+        for a in names {
+            for b in names {
+                paths.push(Path::new("/").join(a).join(b));
+                for c in names {
+                    paths.push(Path::new("/").join(a).join(b).join(c));
+                }
+            }
+        }
+        let mut folders = Folders::with_ids(false);
+        for path in paths {
+            folders.insert(Arc::new(Directory::new(Arc::from(path))));
+        }
+        let texts = ["a/", "abc", "strasse", "e/a", "日", "/ab/ab", "mark/", "l"];
+        let finders = texts.map(|t| Finder::new(t).into_owned());
+        let snapshot = Snapshot::of_view(folders.view());
+        let mut seen = 0;
+        for shelf in &snapshot.shelves {
+            let mut walk = shelf.block.paths();
+            let mut climb = Climb::new(finders.iter().collect());
+            for i in 0..shelf.block.len() {
+                climb.step(&mut walk);
+                let whole = above(&climb.at.path);
+                assert_eq!(climb.at.text, whole, "{:?}", shelf.block.path(i));
+                // Not each time, as a search passes over some.
+                for (t, find) in finders.iter().enumerate().filter(|(t, _)| (i + t) % 3 > 0) {
+                    let has = find.find(&whole).is_some();
+                    assert_eq!(climb.has(t), has, "{:?}", shelf.block.path(i));
+                }
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 5 + 14 * 14 * 15);
     }
 }

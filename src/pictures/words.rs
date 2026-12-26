@@ -8,7 +8,7 @@
 //!
 //! What is in the file is not trusted: a frame that is not sound counts as
 //! not there, and its picture is read again.
-use crate::store::{self, sum};
+use crate::store::{self, Claim, sum};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -181,7 +181,7 @@ struct Held {
     // None once closed, and while there is no file to be had.
     file: Option<File>,
     // The right to write, which only one program has at a time.
-    claim: Option<File>,
+    claim: Option<Claim>,
     closed: bool,
     // In the order of their keys.
     rows: Vec<Row>,
@@ -210,7 +210,7 @@ struct Held {
 impl Held {
     // Walk the file once. What follows the last sound frame, as a crash
     // leaves it, is cut off.
-    fn load(file: File, claim: File) -> io::Result<Self> {
+    fn load(file: File, claim: Claim) -> io::Result<Self> {
         let mut held = Self {
             claim: Some(claim),
             end: HEADER as u64,
@@ -650,10 +650,10 @@ impl Words {
         }
         let ours = {
             let held = self.read();
-            let there = |file: &Option<File>, path: &Path| {
-                file.as_ref().is_some_and(|file| still_at(file, path))
-            };
-            there(&held.file, &self.path) && there(&held.claim, &self.path.with_extension("lock"))
+            let there =
+                |file: Option<&File>, path: &Path| file.is_some_and(|file| still_at(file, path));
+            let lock = held.claim.as_ref().map(Claim::file);
+            there(held.file.as_ref(), &self.path) && there(lock, &self.path.with_extension("lock"))
         };
         // Deleted under the app, by a cleaning tool or by hand: then those
         // words are not wanted, and what comes after needs a file. Without
@@ -1375,7 +1375,11 @@ mod tests {
             let file = fs::OpenOptions::new().read(true).write(true).clone();
             file.open(temp.file()).unwrap()
         };
-        let due = || Held::load(open(), open()).unwrap().due;
+        let due = || {
+            Held::load(open(), store::claim(&temp.file()).unwrap())
+                .unwrap()
+                .due
+        };
         assert!(!due());
         // Blank frames up to near the end, as removal leaves them.
         let size = HEAD + MOST_PAYLOAD;
