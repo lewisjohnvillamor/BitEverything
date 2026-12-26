@@ -135,11 +135,27 @@ impl App {
         self.move_places(|p| after(p, from, to));
     }
 
+    /// Have the search on screen go where its folder is by now, unless Disk
+    /// usage is in front of it.
+    pub(super) fn follow_scope(&mut self) {
+        if self.disk.is_none()
+            && let Some((from, to)) = self.follow.later.take()
+            && self.query.scope.as_ref() == Some(&from)
+        {
+            self.carry_recent(&from, &to);
+            self.query.scope = Some(to);
+        }
+    }
+
     /// Have each place where `now` says it is. Returns whether that could be
     /// saved.
     pub(super) fn move_places(&mut self, now: impl Fn(&Path) -> Option<PathBuf>) -> bool {
-        if let Some(new) = self.query.scope.as_deref().and_then(&now) {
-            self.query.scope = Some(new);
+        if let Some(from) = self.query.scope.clone() {
+            // Another place would close Disk usage, so there it waits.
+            let later = self.follow.later.take().filter(|l| l.0 == from);
+            let to = now(later.as_ref().map_or(&from, |l| &l.1));
+            self.follow.later = to.map(|to| (from, to)).or(later);
+            self.follow_scope();
         }
         let follow = |all: &mut [saved::Saved]| {
             let mut any = false;
@@ -150,6 +166,9 @@ impl App {
             }
             any
         };
+        if let Some(rested) = &mut self.recent.rested {
+            follow(std::slice::from_mut(rested));
+        }
         let mut recent = self.recent.all.clone();
         if follow(&mut recent) {
             self.set_recent(recent);

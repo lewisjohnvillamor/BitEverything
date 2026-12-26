@@ -32,6 +32,7 @@ mod table;
 mod trash;
 #[cfg(windows)]
 mod tray;
+mod turns;
 mod usage;
 #[cfg(test)]
 mod window_tests;
@@ -275,6 +276,10 @@ struct App {
     previewing: Option<mpsc::Receiver<Option<preview::Seen>>>,
     // Held only here while someone waits for that, and let go to stop it.
     preview_wanted: Arc<()>,
+    // Who may read for a preview. One given up still waits for its drive.
+    preview_turns: turns::Turns,
+    // The file being previewed, until there is a turn for it.
+    preview_next: Option<PathBuf>,
     // When the app's own use was last read, its processor time then, and
     // what the footer shows of it, and how long until it is read again.
     usage: (Instant, Duration, String, Duration),
@@ -489,6 +494,8 @@ impl App {
             news: mpsc::channel(),
             previewing: None,
             preview_wanted: Arc::default(),
+            preview_turns: turns::Turns::new(2),
+            preview_next: None,
             usage: (
                 Instant::now(),
                 biteverything::usage().map_or(Duration::ZERO, |u| u.1),
@@ -1483,6 +1490,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.keeper = None;
         self.finish_recent();
+        self.follow.finish();
         self.worker.finish();
         drop(self.album.set(None));
     }
@@ -1502,7 +1510,7 @@ impl eframe::App for App {
         });
         // A new name is known before the results that have it come in.
         self.hear();
-        self.hear_preview();
+        self.hear_preview(ctx);
         self.poll();
         self.follow_moves();
         palette(ctx.theme() == Theme::Dark);

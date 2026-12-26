@@ -50,6 +50,11 @@ impl std::fmt::Debug for Seen {
     }
 }
 
+/// Until something was found.
+fn reading() -> Seen {
+    Seen::prose("Reading…")
+}
+
 /// What was found in a file, before the window has it.
 #[derive(Debug, PartialEq)]
 enum Found {
@@ -224,16 +229,26 @@ impl App {
     /// Show what a file holds. It is read away from the window, as a disk that
     /// sleeps or has gone can take long to answer.
     pub fn preview(&mut self, ctx: &Context, path: PathBuf) {
+        self.preview_next = None;
         let room = room(ctx.screen_rect().size(), &path) * ctx.pixels_per_point();
         let room = [room.x, room.y].map(|side| side.max(1.) as u32);
         // Whatever is still being read for one before is given up.
         self.preview_wanted = Arc::default();
         let wanted = Arc::downgrade(&self.preview_wanted);
+        // While a drive does not answer, those given up still wait for it.
+        let Some(turn) = self.preview_turns.take(&path) else {
+            self.previewing = None;
+            self.preview_next = Some(path.clone());
+            self.dialog = Some(Dialog::Preview(path, reading()));
+            return;
+        };
         let (send, seen) = mpsc::channel();
         let (file, shown) = (path.clone(), ctx.clone());
         std::thread::spawn(move || {
             let stop = || Weak::strong_count(&wanted) == 0;
             let found = previewed(&file, room, &stop, biteverything::online_only);
+            // The next may be waiting for it.
+            drop(turn);
             if !stop() {
                 let _ = send.send(found.map(|found| found.seen(&shown)));
             }
@@ -242,14 +257,20 @@ impl App {
         // Most files are read before the window is drawn.
         let early = seen.recv_timeout(WAIT);
         self.previewing = early.is_err().then_some(seen);
-        if let Some(seen) = early.unwrap_or_else(|_| Some(Seen::prose("Reading…"))) {
+        if let Some(seen) = early.unwrap_or_else(|_| Some(reading())) {
             self.dialog = Some(Dialog::Preview(path, seen));
         }
     }
 
     /// Take in what was found in the file being previewed, if someone still
     /// waits for it.
-    pub(super) fn hear_preview(&mut self) {
+    pub(super) fn hear_preview(&mut self, ctx: &Context) {
+        if let Some(path) = self.preview_next.take() {
+            let shown = matches!(&self.dialog, Some(Dialog::Preview(p, _)) if *p == path);
+            if shown {
+                self.preview(ctx, path);
+            }
+        }
         let Some(waiting) = &self.previewing else {
             return;
         };

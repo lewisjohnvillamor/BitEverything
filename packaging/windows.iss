@@ -37,11 +37,10 @@ Filename: "{app}\BitEverything.exe"; Parameters: "{code:Before}"; Flags: nowait 
 
 [UninstallDelete]
 Type: files; Name: "{userstartup}\BitEverything.cmd"
-; The index, the words from pictures and what was opened. Settings stay.
+; The index, the words from pictures, what was opened, the recent searches and
+; the numbers of their folders. Settings stay.
 Type: filesandordirs; Name: "{localappdata}\BitEverything\BitEverything"
 Type: dirifempty; Name: "{localappdata}\BitEverything"
-; The recent searches are beside the settings, with what a crash left of them.
-Type: files; Name: "{userappdata}\BitEverything\BitEverything\config\recent.*"
 
 [Code]
 // The app stays in the tray after its window is closed, and would hold on to

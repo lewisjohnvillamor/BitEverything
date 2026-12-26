@@ -1039,6 +1039,7 @@ impl App {
             // Also where it is being asked just now.
             self.offer = offer::Offer::Over;
         }
+        let back = self.options.recent_searches && !self.prefs.recent_searches;
         self.prefs = self.options.clone();
         // The app that had the keys may be gone by now. If not, all else is
         // saved all the same.
@@ -1053,7 +1054,7 @@ impl App {
         if !self.prefs.remember_opened {
             self.forget_opened();
         }
-        self.settle_recent();
+        self.settle_recent(back);
         self.prefs.apply_theme(ctx);
         if rebuild {
             self.config = self.draft.clone();

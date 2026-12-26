@@ -49,12 +49,26 @@ const STAND_INS: [(&str, Option<Kind>); 8] = [
 /// Around the place. Everything agrees with it, whatever the place.
 const ANY: [&str; 2] = ["*|path:\"", "\""];
 
+/// The place as it is written there. A quote mark in it would end the quoted
+/// part, and what follows would be words to look for.
+fn quoted(place: &Path) -> String {
+    let text = place.display().to_string();
+    match ["\"", "%22", "%25"].iter().any(|m| text.contains(m)) {
+        true => text.replace('%', "%25").replace('"', "%22"),
+        false => text,
+    }
+}
+
+fn unquoted(text: &str) -> PathBuf {
+    text.replace("%22", "\"").replace("%25", "%").into()
+}
+
 /// What is written for a search of this kind in this place.
 fn stand_in(kind: Option<Kind>, place: Option<&Path>) -> String {
     let words = STAND_INS.iter().find(|s| s.1 == kind).map_or("", |s| s.0);
     let gap = if words.is_empty() { "" } else { " " };
     match place {
-        Some(place) => format!("{words}{gap}{}{}{}", ANY[0], place.display(), ANY[1]),
+        Some(place) => format!("{words}{gap}{}{}{}", ANY[0], quoted(place), ANY[1]),
         None => words.into(),
     }
 }
@@ -62,7 +76,7 @@ fn stand_in(kind: Option<Kind>, place: Option<&Path>) -> String {
 /// The kind and the place that `text` was written for, if it was.
 fn stood_for(text: &str) -> Option<(Option<Kind>, Option<PathBuf>)> {
     let (words, place) = match text.strip_suffix(ANY[1]).and_then(|t| t.split_once(ANY[0])) {
-        Some((words, place)) => (words.trim_end(), Some(place.into())),
+        Some((words, place)) => (words.trim_end(), Some(unquoted(place))),
         None => (text, None),
     };
     let kind = STAND_INS.iter().find(|s| s.0 == words)?.1;
@@ -417,7 +431,7 @@ impl App {
         // Settings may be open, and saves its own copy.
         self.options.saved = prefs.saved.clone();
         self.prefs = prefs;
-        self.follow.stale();
+        self.settle_marks();
         Ok(())
     }
 }
@@ -554,6 +568,21 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_read_back_whatever_is_in_its_name() {
+        for name in [
+            "a", "\"", "a\"b", "%22", "%25", "%2522", "5%", "\"%22\"%", "a|b",
+        ] {
+            let place = Path::new("/home").join(name);
+            let text = stand_in(None, Some(&place));
+            assert_eq!(text.matches('"').count(), 2, "{text}");
+            assert_eq!(stood_for(&text), Some((None, Some(place))), "{text}");
+        }
+        // Left as it is where nothing has to be done.
+        let plain = stand_in(None, Some(Path::new("/5% off")));
+        assert_eq!(plain, "*|path:\"/5% off\"");
+    }
+
+    #[test]
     fn what_1_2_made_of_a_search_without_words_stays() {
         let file = place("newer");
         let (images, videos) = (Some(Kind::Image), Some(Kind::Video));
@@ -588,8 +617,14 @@ mod tests {
 
     #[test]
     fn what_stands_in_for_no_words_finds_what_the_search_finds() {
+        for odd in ["bit stand in", "bit \"new\" | 5% off"] {
+            stands_in(&std::env::temp_dir().join(odd));
+        }
+    }
+
+    fn stands_in(top: &Path) {
         use biteverything::index::{Directory, Snapshot};
-        let top = std::env::temp_dir().join("bit stand in");
+        let top = top.to_owned();
         let mut dir = Directory::new(Arc::from(&*top));
         for (words, _) in &STAND_INS {
             for end in words.trim_start_matches("ext:").split(',') {

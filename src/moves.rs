@@ -41,18 +41,28 @@ pub fn mark(path: &Path) -> Option<Mark> {
     (still && id != 0 && made != 0).then_some(Mark { volume, id, made })
 }
 
-/// Where the folder that was at `from` is by now, if it was renamed or moved
-/// to where the index has it. None also when it is in the trash. Asks the
-/// disk, though only about what the index has under the same number.
-pub fn moved(snapshot: &Snapshot, from: &Path, was: &Mark) -> Option<PathBuf> {
+/// Where the index has a folder by the number of the one that was at `from`,
+/// on the same drive and not in the trash. A move never leads to another
+/// drive, and one that does not answer is not to be asked in vain.
+pub fn alike(snapshot: &Snapshot, from: &Path, was: &Mark) -> Vec<PathBuf> {
+    let mut there = numbered(snapshot, was.id);
+    if !there.is_empty() {
+        let drive = system::drive(from);
+        there.retain(|p| p != from && !in_trash(p) && system::drive(p) == drive);
+    }
+    there
+}
+
+/// Which of the folders at `there`, from `alike`, is the one that was at
+/// `from`, if it was renamed or moved. Asks the disk.
+pub fn moved(from: &Path, was: &Mark, there: Vec<PathBuf>) -> Option<PathBuf> {
     // Not one that only cannot be reached just now.
     let gone = || match fs::symlink_metadata(from) {
         Err(e) => e.kind() == io::ErrorKind::NotFound && !eject::leaving(from),
         // The same folder, where capitals make no other name.
         Ok(_) => mark(from).as_ref() == Some(was),
     };
-    let there = numbered(snapshot, was.id);
-    let mut there = there.into_iter().filter(|p| p != from && !in_trash(p));
+    let mut there = there.into_iter();
     there.find(|p| mark(p).as_ref() == Some(was) && gone())
 }
 
@@ -88,6 +98,10 @@ mod tests {
     use super::*;
     use crate::index::Directory;
     use std::sync::Arc;
+
+    fn moved(snapshot: &Snapshot, from: &Path, was: &Mark) -> Option<PathBuf> {
+        super::moved(from, was, alike(snapshot, from, was))
+    }
 
     // The folders below `top` as the index has them.
     fn index(top: &Path) -> Snapshot {

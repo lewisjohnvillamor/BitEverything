@@ -40,7 +40,7 @@ Press Space after selecting with arrows or clicking a result. F3 works while typ
 - **PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, iWork and mail** as the text in them, up to 16 KiB and without pictures or layout. A scanned PDF has no text to show.
 - **Anything else** as text, up to 16 KiB, or its size where it is no text.
 
-Left and Right go to the file before and after. Up and Down do so too for a picture, and scroll text. Files that are only online are not read, as that would download them. A picture is unpacked by a second process of the app, which gets the bytes and never a path, may take 1 GB of memory and 20 seconds, and ends with that picture. The app keeps only the picture as large as it is shown, until the preview closes.
+Left and Right go to the file before and after. Up and Down do so too for a picture, and scroll text. Files that are only online are not read, as that would download them. A picture is unpacked by a second process of the app, which gets the bytes and never a path, may take 1 GB of memory and 20 seconds, and ends with that picture. The app keeps only the picture as large as it is shown, until the preview closes. While a drive does not answer, at most two files on it are waited for, and the preview shows the one you went to last once it does.
 
 Drag a row from the full table to another program on Windows or macOS; if it is one of several selected rows, all of them go. On Linux install the optional dragon-drop helper for a drag source window. The Wayland command starts a new process. Windows sign-in starts in the tray when available, also for the copy from the Microsoft Store. Linux and macOS start with `--background`: on X11 the window stays hidden, and on Wayland and macOS it starts minimized, while the index builds. The global shortcut, a second launch or the macOS Dock icon shows it. macOS calls the setting Open at login and refuses it while the app runs from its disk image or a translocated copy, since that path is gone at the next login. Disable sign-in launch before relocating a portable build.
 
@@ -58,7 +58,7 @@ Refresh keeps the folder. When you take its location off in Settings, everything
 
 ### Folders that are renamed or moved
 
-A search limited to a folder goes with that folder when it, or one it is in, gets another name or another place on the same drive. That holds for the search on screen and for saved searches. A name given in the app is followed at once. One given outside it is followed while the app runs, or at the next start for a saved search, once the index has the folder in its new place. A message says so.
+A search limited to a folder goes with that folder when it, or one it is in, gets another name or another place on the same drive. That holds for the search on screen and for saved and recent searches. A name given in the app is followed at once. One given outside it is followed while the app runs, or at the next start for a saved or recent search, once the index has the folder in its new place. A message says so. While Disk usage is open no folder is looked for. Each drive is asked by itself, so one that does not answer holds up only its own folders.
 
 The app goes by the number the system gives each folder and by when the folder was made, never by its name. So it does not follow a folder:
 
@@ -68,7 +68,7 @@ The app goes by the number the system gives each folder and by when the folder w
 - whose old name another folder has by now. The search stays with the name.
 - while its drive is not connected. The search waits for the drive.
 
-A saved search has to have been in the list while the app had its folder in the index, so that the folder is known. On Linux and macOS a drive can get another number after a restart, and what was renamed while the app did not run is then not followed.
+A saved or recent search has to have been in the list while the app had its folder in the index, so that the folder is known. On Linux and macOS a drive can get another number after a restart, and what was renamed while the app did not run is then not followed.
 
 ### Saved searches
 
@@ -80,15 +80,17 @@ The words are in preferences.json, as they were before 1.2. The kind, place and 
 
 A saved search without words has some in both files that say its kind and folder, such as `ext:mp4,mov` with the other ends of video names, as an empty row would tell nothing. An older version shows these. Version 1.2 finds the same with them. 1.1 searches for the kind and leaves the folder out, and 1.0 finds nothing where there is a folder. This version reads them back as a search without words, also when an older one saved, moved or removed some in between.
 
-places.json, beside the two, has the numbers of the folders of saved searches, by which they are followed. It is only there when there are such folders. If it is lost or damaged, the app makes it anew.
+A quote mark in the name of such a folder is written as `%22` there, as it would end the name too early for an older version.
+
+places.json has the numbers of the folders of saved and recent searches, by which they are followed. It is for this computer only: on Windows it is in `%LOCALAPPDATA%\BitEverything\BitEverything`, elsewhere beside the two. It is only there when there are such folders. Once the last search in a folder is taken off or cleared, its number goes too. If the file is lost or damaged, the app makes it anew.
 
 ### Recent searches
 
 The last 5 searches are kept with their kind, folder or location and sort order, the newest first and each once. Click the empty search box, press Ctrl K (Cmd K on a Mac) or press Down in the empty box to see them, in the full window and in quick search. Emptying the box by hand shows them too. A click or Enter brings a search back whole. Delete, or the cross at the end of its row, takes it off, and **Clear all** empties the list. Esc puts the list away, and Down past its last row or after Esc goes to the files. While a kind or a folder is chosen, Down goes to the files at once.
 
-A search is kept once you do something with one of its results, such as open, preview, copy or drag it, or export them all. It is also kept when its words stood there for 3 seconds with results, and you then replace or clear them, minimize or hide the window, or quit. What you typed on the way to a longer search is not, nor are words with a typing mistake that was put right for you, unless you used what they found. Words over 1,000 bytes are left out. When you rename a folder in the app, the recent searches in it follow.
+A search is kept once you do something with one of its results, such as open, preview, copy or drag it, or export them all. It is also kept when its words stood there for 3 seconds with results, and you then replace or clear them, minimize or hide the window, or quit. What you typed on the way to a longer search is not, nor are words with a typing mistake that was put right for you, unless you used what they found. Words over 1,000 bytes are left out. When a folder gets another name or place, the recent searches in it [follow it](#searching-in-one-folder) as saved ones do.
 
-They are in recent.json beside preferences.json, written at once and away from the window, so they are there after a crash as well. The search on screen is in the file once it stood there for 3 seconds with results, in case the app or the computer stops before you are done with it. If you only type on, it leaves the file again. A message says so when that fails. A file that is damaged loses only what cannot be read, and no copy of it is made. Without any recent searches there is no file. **Recent searches** in Settings turns this off and deletes the file. Results are never kept: names are found again in about a millisecond. A search inside files reads them again, [which takes longer](#searching-inside-files).
+They are in recent.json, for this computer only: on Windows in `%LOCALAPPDATA%\BitEverything\BitEverything`, as work networks can copy the folder with the preferences from computer to computer, elsewhere beside preferences.json. They are written at once and away from the window, so they are there after a crash as well. The search on screen is in the file once it stood there for 3 seconds with results, in case the app or the computer stops before you are done with it. If you only type on, it leaves the file again. A message says so when that fails. A file that is damaged loses only what cannot be read, and no copy of it is made. Without any recent searches there is no file. **Recent searches** in Settings turns this off and deletes the file. If the preferences are damaged so that the app cannot tell whether it was on, it stays off until you turn it on again, and those from before are back then. A version before 1.3 does not know this setting and drops it when it saves its own, so turn it off again if you went back to one in between. Results are never kept: names are found again in about a millisecond. A search inside files reads them again, [which takes longer](#searching-inside-files).
 
 ### Duplicate files
 

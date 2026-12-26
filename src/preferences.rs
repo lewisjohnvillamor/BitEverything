@@ -76,6 +76,9 @@ impl Preferences {
     /// The saved preferences, and a note when some could not be read. A
     /// value of the wrong kind loses only itself, and a file that is not
     /// readable at all is kept beside the new one.
+    ///
+    /// Recent searches stay off then until someone turns them on: they may
+    /// have been off, and nothing is to be written down against that.
     pub fn load() -> (Self, Option<String>) {
         let Some(path) = platform::config()
             .ok()
@@ -95,7 +98,7 @@ impl Preferences {
                 UNREAD.store(true, Ordering::Relaxed);
                 platform::keep_bad(&searches);
                 let why = format!("Preferences could not be opened, so defaults are used. {e}");
-                return (Self::default(), Some(why));
+                return (Self::lost(), Some(why));
             }
         };
         match Self::lenient(&bytes) {
@@ -113,8 +116,16 @@ impl Preferences {
                 let what = "Preferences could not be read.";
                 platform::keep_bad(&searches);
                 let why = format!("{what}{}", platform::keep_bad(path));
-                (Self::default(), Some(why))
+                (Self::lost(), Some(why))
             }
+        }
+    }
+
+    // For when it cannot be told what was chosen.
+    fn lost() -> Self {
+        Self {
+            recent_searches: false,
+            ..Self::default()
         }
     }
 
@@ -125,7 +136,7 @@ impl Preferences {
         };
         let mut merged = serde_json::to_value(Self::default()).ok()?;
         let mut lost = false;
-        let mut folders = false;
+        let (mut folders, mut recent) = (false, true);
         for (key, value) in file {
             let mut trial = merged.clone();
             trial[&key] = value;
@@ -134,9 +145,11 @@ impl Preferences {
                 folders |= key == "picture_folders";
             } else {
                 lost = true;
+                recent &= key != "recent_searches";
             }
         }
         let mut prefs: Self = serde_json::from_value(merged).ok()?;
+        prefs.recent_searches &= recent;
         // Without the folders all words would be of pictures elsewhere, which
         // are deleted.
         if !folders && prefs.read_pictures == Some(true) {
@@ -158,14 +171,13 @@ impl Preferences {
         platform::put(path, &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Where what was opened is remembered. On Windows that is not beside the
-    /// preferences: a network may copy that folder from computer to computer.
+    /// Where what was opened is remembered.
     pub fn opened() -> Option<PathBuf> {
-        let beside = platform::config().ok()?.with_file_name("opened.json");
+        let here = local("opened.json").ok()?;
         if !cfg!(windows) {
-            return Some(beside);
+            return Some(here);
         }
-        let here = platform::cache()?.parent()?.with_file_name("opened.json");
+        let beside = platform::config().ok()?.with_file_name("opened.json");
         Some(moved(beside, here))
     }
     pub fn apply_theme(&self, ctx: &Context) {
@@ -175,6 +187,19 @@ impl Preferences {
             _ => ThemePreference::System,
         });
     }
+}
+
+/// Where a file called `name` is kept that is for this computer only. On
+/// Windows that is not beside the preferences: a network may copy that folder
+/// from computer to computer.
+pub fn local(name: &str) -> io::Result<PathBuf> {
+    let beside = platform::config()?.with_file_name(name);
+    if !cfg!(windows) {
+        return Ok(beside);
+    }
+    let cache = platform::cache();
+    let here = cache.and_then(|c| Some(c.parent()?.with_file_name(name)));
+    here.ok_or_else(|| io::Error::other("No local data directory available"))
 }
 
 /// Whether the preferences are there but could not be opened.
@@ -469,7 +494,7 @@ mod tests {
         // A folder stands for a file that no account may open.
         fs::create_dir_all(file.join("kept")).unwrap();
         let (mut prefs, told) = Preferences::load_from(&file);
-        assert!(told.is_some());
+        assert!(told.is_some() && !prefs.recent_searches);
         prefs.search_inside = true;
         prefs.save_to(&file).unwrap();
         assert!(bad.join("kept").is_dir());
@@ -491,6 +516,48 @@ mod tests {
         assert!(words(&prefs) == ["tax"] && told.unwrap().contains("preferences.json.bad"));
         assert_eq!(fs::read_to_string(&bad).unwrap(), some);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn recent_searches_stay_off_where_it_cannot_be_told_that_they_were_on() {
+        assert!(
+            !read(r#"{"recent_searches": false, "theme": 1}"#)
+                .0
+                .recent_searches
+        );
+        assert!(!read(r#"{"recent_searches": "no"}"#).0.recent_searches);
+        // Another value that is lost says nothing of them.
+        assert!(
+            read(r#"{"recent_searches": true, "theme": 1}"#)
+                .0
+                .recent_searches
+        );
+        assert!(read(r#"{"theme": 1}"#).0.recent_searches);
+        let folder = std::env::temp_dir().join(format!("bit-lost-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("preferences.json");
+        fs::write(&file, r#"{"recent_searches": fal"#).unwrap();
+        let (prefs, told) = Preferences::load_from(&file);
+        assert!(!prefs.recent_searches && told.is_some());
+        // Who has none yet has made no choice.
+        fs::remove_file(&file).unwrap();
+        assert!(Preferences::load_from(&file).0.recent_searches);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // Both would go from computer to computer with the preferences.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_for_this_computer_only_is_not_beside_the_preferences() {
+        let roaming = platform::config().unwrap();
+        for name in ["opened.json", "recent.json", "places.json"] {
+            let file = local(name).unwrap();
+            assert!(!file.starts_with(roaming.parent().unwrap().parent().unwrap()));
+            // In the folder that uninstalling removes.
+            let base = directories::BaseDirs::new().unwrap();
+            let whole = base.data_local_dir().join(r"BitEverything\BitEverything");
+            assert_eq!(file, whole.join(name));
+        }
     }
 
     #[test]

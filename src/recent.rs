@@ -1,7 +1,7 @@
 //! The last few searches, to have one back at once: when they are taken down,
 //! where they are kept, and the list of them below the empty search box.
 //!
-//! They are in recent.json beside the preferences, each with what a saved
+//! They are in recent.json, on this computer only, each with what a saved
 //! search keeps. What a search found is not kept: it is found again as fast.
 use super::*;
 use crate::saved::Saved;
@@ -31,7 +31,7 @@ static UNREAD: AtomicBool = AtomicBool::new(false);
 pub(super) struct Recent {
     /// The newest first.
     pub all: Vec<Saved>,
-    writer: Option<Writer>,
+    writer: Option<Writer<Vec<Saved>>>,
     // What the file has, or will once it is written: `all`, and before them
     // the search on screen once that rested, in case the app does not live to
     // see it done with.
@@ -39,7 +39,7 @@ pub(super) struct Recent {
     /// Since when the search on screen is as it is, unless it is done with.
     pub since: Option<Instant>,
     // One that rested, of which it is not yet known whether more is to come.
-    rested: Option<Saved>,
+    pub rested: Option<Saved>,
     /// Whether the list is on screen.
     pub open: bool,
     // It was put away, so that the Down key is for the files.
@@ -114,7 +114,7 @@ fn turn(old: &str, new: &str) -> Turn {
 
 /// Where they are kept.
 fn file() -> io::Result<PathBuf> {
-    Ok(platform::config()?.with_file_name("recent.json"))
+    preferences::local("recent.json")
 }
 
 /// Those kept in the file at `path`, and a note when some could not be read.
@@ -176,24 +176,19 @@ fn store(all: &[Saved], path: &Path) -> io::Result<()> {
     platform::put(path, &saved::write_list(all)?)
 }
 
-/// Writes them away from the window's thread. Dropping it waits until the last
-/// of it is written.
-struct Writer {
-    tx: Option<Sender<Vec<Saved>>>,
+/// Writes a file away from the window's thread. Dropping it waits until the
+/// last of it is written.
+pub(super) struct Writer<T> {
+    tx: Option<Sender<T>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Writer {
-    /// `failed` is told why something could not be written.
-    fn new(path: PathBuf, failed: impl Fn(String) + Send + 'static) -> Self {
-        let (tx, all) = channel::<Vec<Saved>>();
+impl<T: Send + 'static> Writer<T> {
+    pub(super) fn new(write: impl Fn(T) + Send + 'static) -> Self {
+        let (tx, all) = channel::<T>();
         let thread = std::thread::spawn(move || {
             while let Ok(first) = all.recv() {
-                let last = all.try_iter().last().unwrap_or(first);
-                if let Err(e) = store(&last, &path) {
-                    let what = if last.is_empty() { "delete" } else { "save" };
-                    failed(format!("Could not {what} recent searches. {e}"));
-                }
+                write(all.try_iter().last().unwrap_or(first));
             }
         });
         Self {
@@ -201,14 +196,38 @@ impl Writer {
             thread: Some(thread),
         }
     }
+
+    pub(super) fn send(&self, all: T) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(all);
+        }
+    }
 }
 
-impl Drop for Writer {
+/// The one for recent searches. `failed` is told why they could not be written.
+fn writer(path: PathBuf, failed: impl Fn(String) + Send + 'static) -> Writer<Vec<Saved>> {
+    Writer::new(move |all: Vec<Saved>| {
+        if let Err(e) = store(&all, &path) {
+            let what = if all.is_empty() { "delete" } else { "save" };
+            failed(format!("Could not {what} recent searches. {e}"));
+        }
+    })
+}
+
+impl<T> Drop for Writer<T> {
     fn drop(&mut self) {
         self.tx = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Recent {
+    /// The folders that those in the file are limited to.
+    pub(super) fn places(&self) -> impl Iterator<Item = &PathBuf> {
+        let all = self.all.iter().chain(&self.written);
+        all.filter_map(|s| s.place.as_ref())
     }
 }
 
@@ -241,17 +260,16 @@ impl App {
         };
         let (send, window) = (self.news.0.clone(), self.window.clone());
         let writer = self.recent.writer.get_or_insert_with(|| {
-            Writer::new(path, move |why| {
+            writer(path, move |why| {
                 let _ = send.send(News::Failed(why));
                 if let Some(ctx) = window.get() {
                     ctx.request_repaint();
                 }
             })
         });
-        if let Some(tx) = &writer.tx {
-            let _ = tx.send(all.clone());
-        }
+        writer.send(all.clone());
         self.recent.written = all;
+        self.settle_marks();
     }
 
     /// Have the search on screen in the file once it rested, and out of it when
@@ -275,11 +293,16 @@ impl App {
         }
     }
 
-    /// Forget them, once that is turned off in Settings.
-    pub(super) fn settle_recent(&mut self) {
+    /// Forget them, once that is turned off in Settings. `back` is whether it
+    /// was turned on.
+    pub(super) fn settle_recent(&mut self, back: bool) {
         if !self.prefs.recent_searches {
             self.recent.rested = None;
             self.set_recent(vec![]);
+        } else if back && self.recent.writer.is_none() {
+            // It was only off as damaged preferences could not tell, and what
+            // was there before still is.
+            self.load_recent();
         }
     }
 
@@ -309,15 +332,32 @@ impl App {
         now.filter(worth)
     }
 
-    /// The search on screen is about to be another.
-    pub(super) fn turn_recent(&mut self) {
+    // Set the search on screen aside if it rested.
+    fn rest_recent(&mut self) {
         if let Some(now) = self.at_rest() {
             let before = self.recent.rested.replace(now);
-            let before = before.filter(|b| Some(&b.text) != Some(&self.asked.text));
+            let before = before.filter(|b| b.text != self.asked.text);
             if let Some(before) = before {
                 self.take_down(before);
             }
         }
+    }
+
+    /// The folder `from` that the search on screen is limited to is at `to`
+    /// now. It is still the same search, and none in the old place is kept.
+    pub(super) fn carry_recent(&mut self, from: &Path, to: &Path) {
+        self.rest_recent();
+        self.recent.since = self.recent.since.map(|_| Instant::now());
+        if let Some(rested) = &mut self.recent.rested
+            && rested.place.as_deref() == Some(from)
+        {
+            rested.place = Some(to.to_owned());
+        }
+    }
+
+    /// The search on screen is about to be another.
+    pub(super) fn turn_recent(&mut self) {
+        self.rest_recent();
         self.recent.since = Some(Instant::now());
         self.recent.passed = false;
         let old = self.recent.rested.as_ref();
@@ -722,25 +762,24 @@ mod tests {
         let file = place("writer");
         let (send, told) = channel();
         let tell = move |why| send.send(why).unwrap();
-        let writer = Writer::new(file.clone(), tell.clone());
+        let keep = writer(file.clone(), tell.clone());
         for n in 0..50 {
             let all = vec![Saved::from(n.to_string())];
-            writer.tx.as_ref().unwrap().send(all).unwrap();
+            keep.send(all);
         }
-        drop(writer);
+        drop(keep);
         assert_eq!(words(&load(&file).0), ["49"]);
         assert!(told.try_recv().is_err());
         // A folder in its place cannot be replaced.
         fs::remove_file(&file).unwrap();
         fs::create_dir_all(file.join("in the way")).unwrap();
-        let writer = Writer::new(file.clone(), tell);
-        let tx = writer.tx.clone().unwrap();
-        tx.send(vec![Saved::from("tax".to_owned())]).unwrap();
+        let keep = writer(file.clone(), tell);
+        keep.send(vec![Saved::from("tax".to_owned())]);
         let why = told.recv().unwrap();
         assert!(why.starts_with("Could not save recent searches."), "{why}");
-        tx.send(vec![]).unwrap();
+        keep.send(vec![]);
         assert!(told.recv().unwrap().starts_with("Could not delete"));
-        drop((tx, writer));
+        drop(keep);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }
