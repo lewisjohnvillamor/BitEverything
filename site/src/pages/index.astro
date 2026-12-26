@@ -27,6 +27,7 @@ const groups: Group[] = [
       { term: "Reads the NTFS file table", text: "On Windows, run as administrator." },
       { term: "Starts where it left off", text: "On Windows, the NTFS change journal catches up at launch." },
       { term: "Low-memory mode", text: "179 million entries in 45 MB of its own memory." },
+      { term: "Lets go of USB drives", text: "On Windows, eject one while the app runs." },
     ],
   },
   {
@@ -37,6 +38,7 @@ const groups: Group[] = [
       { term: "`regex:` patterns", text: "With its own engine." },
       { term: "`content:` search", text: "Inside documents and text, only when you ask." },
       { term: "Ignores accents", text: "`resume` finds résumé." },
+      { term: "Forgives typing mistakes", text: "If nothing matches, `invocie` finds invoice." },
       { term: "One place at a time", text: "Pick a folder under Locations." },
     ],
   },
@@ -46,6 +48,8 @@ const groups: Group[] = [
     items: [
       { term: "Quick search", text: "Ctrl+Shift+Space over any app (Cmd on a Mac). On Wayland, bind `biteverything --quick`." },
       { term: "`bite` on the command line", text: "", code: "bite invoice ext:pdf" },
+      { term: "Find duplicates", text: "Compares every byte. One copy always stays." },
+      { term: "Says what has a file open", text: "On Windows, when it cannot be renamed or moved." },
       { term: "Looks native on Windows 11", text: "Segoe UI, your accent colour, light and dark." },
     ],
   },
@@ -182,7 +186,7 @@ const [searching, indexing, everyDay, privacy] = [groups[1], groups[0], groups[2
 
   <section aria-labelledby="usage-title" class="wrap section" data-reveal>
     <h2 id="usage-title" class="h2">See what fills your disk</h2>
-    <p class="mt-4 max-w-[38rem]">Press Ctrl+U for a map of your folders. Click a block to look inside it.</p>
+    <p class="mt-4 max-w-[38rem]">Press Ctrl+U for a map of your folders. Click a block to look inside it, or choose Find duplicates.</p>
     <figure class="mt-8">
       <div class="shot shot-crop-usage">
         <Shot src={SHOTS.usage.src} alt={SHOTS.usage.alt} sizes="(min-width: 1152px) 1120px, (min-width: 640px) 100vw, 409vw" />

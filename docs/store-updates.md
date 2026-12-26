@@ -2,7 +2,7 @@
 
 The Store does not update by itself. The [Store update](../.github/workflows/store-update.yml) workflow does it when you start it by hand. It takes a published release, builds its Store package again from the tag, runs the Windows App Certification Kit on it, waits for your approval, then prepares or sends the update. Texts, pictures, price and answers stay as they are. Only the package and What's new change.
 
-When the description, features, pictures, privacy answers, notes for reviewers or the reason for full trust must change too, make that submission by hand in Partner Center instead. 1.1.0 is such a version: it reads inside files and pictures, which the texts for 1.0.1 do not mention.
+When the description, features, pictures, privacy answers, notes for reviewers or the reason for full trust must change too, make that submission by hand in Partner Center instead. 1.2.0 is such a version: it finds duplicates and moves copies to the Recycle Bin, which the texts for 1.1.1 do not mention. The steps are in [SUBMISSION.md](../marketing/store-submission/SUBMISSION.md#sending-120).
 
 Until the set-up below is done, the workflow stops and says so. You can always upload the package by hand in Partner Center instead.
 

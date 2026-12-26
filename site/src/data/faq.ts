@@ -33,6 +33,10 @@ export const HOME_FAQ: Faq[] = [
     a: "Yes, if you turn on Read words in pictures in Settings and pick the folders. It is off at first. Each picture is read once, on your computer, with the text recognition of Windows or macOS, or with tesseract on Linux. The words are saved on your computer in a file that is not encrypted, and Forget deletes them.",
   },
   {
+    q: "Can it find duplicate files?",
+    a: "Yes, in the free app. Open Disk usage and choose Find duplicates. Files are compared byte for byte, those of 1 MB or more at first. Nothing is selected for you, moving copies to the trash asks first, and one of each always stays.",
+  },
+  {
     q: "What does it need from my computer?",
     a: "On Windows, administrator rights are optional: they let the first index of a whole drive read the NTFS file table. On Linux it needs glibc 2.30 or later and OpenGL; on very large folder trees it uses at most half of the inotify watch limit and checks the rest every minute, and the footer shows a command to raise the limit. On a Mac, Full Disk Access is optional, only to search protected folders. For very large collections, low-memory mode (Use less memory in Settings) keeps the index in a mapped file instead of memory.",
   },

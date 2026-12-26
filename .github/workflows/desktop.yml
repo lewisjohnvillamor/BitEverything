@@ -193,7 +193,8 @@ jobs:
             arch: ARM64
     name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # The Intel Mac takes up to 28 of them, and notarizing will add more.
+    timeout-minutes: 60
     env:
       # The Rust target for the Linux builds, with the oldest glibc they support.
       LINUX_TARGET: ${{ matrix.arch == 'ARM64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
