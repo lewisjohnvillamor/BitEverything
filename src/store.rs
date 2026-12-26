@@ -1132,27 +1132,60 @@ fn hold(file: &fs::File) -> io::Result<()> {
     Ok(file.try_lock()?)
 }
 
+#[cfg(not(target_os = "android"))]
+fn let_go(file: &fs::File) {
+    let _ = file.unlock();
+}
+
 // The standard library has no file locks for Android, though its kernel does.
 #[cfg(target_os = "android")]
 fn hold(file: &fs::File) -> io::Result<()> {
+    const EXCLUSIVE: std::ffi::c_int = 2;
+    const NO_WAIT: std::ffi::c_int = 4;
+    lock(file, EXCLUSIVE | NO_WAIT)
+}
+
+#[cfg(target_os = "android")]
+fn let_go(file: &fs::File) {
+    const UNLOCK: std::ffi::c_int = 8;
+    let _ = lock(file, UNLOCK);
+}
+
+#[cfg(target_os = "android")]
+fn lock(file: &fs::File, how: std::ffi::c_int) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
         fn flock(fd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
     }
-    const EXCLUSIVE: std::ffi::c_int = 2;
-    const NO_WAIT: std::ffi::c_int = 4;
     // The descriptor is open for as long as the call takes.
-    match unsafe { flock(file.as_raw_fd(), EXCLUSIVE | NO_WAIT) } {
+    match unsafe { flock(file.as_raw_fd(), how) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
 }
 
-/// The right to write the index at `path`, held until the file returned is
+/// A lock file that is held, until this is dropped.
+pub struct Claim(fs::File);
+
+impl Claim {
+    pub fn file(&self) -> &fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Claim {
+    // Closing the file alone is not enough: a program that another thread
+    // starts just now has it open too until it runs, and with it the lock.
+    fn drop(&mut self) {
+        let_go(&self.0);
+    }
+}
+
+/// The right to write the index at `path`, held until what is returned is
 /// dropped. Two writers would each cut off the other's changes, so a
 /// second program, or a second copy of the app, only reads. The error is
 /// `WouldBlock` only where another program has it.
-pub fn claim(path: &Path) -> io::Result<fs::File> {
+pub fn claim(path: &Path) -> io::Result<Claim> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1162,6 +1195,7 @@ pub fn claim(path: &Path) -> io::Result<fs::File> {
         .truncate(false)
         .open(path.with_extension("lock"))?;
     hold(&lock)?;
+    let lock = Claim(lock);
     // Only the writer may clear what an interrupted save left: another
     // program's file in progress is not litter.
     clear(path, false);
@@ -1193,6 +1227,34 @@ pub fn clear(path: &Path, all: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A program being started has what is open here until it runs, and so has
+    // the lock as well for that moment.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_let_go_of_can_be_had_again_while_programs_start() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let folder = std::env::temp_dir().join(format!("bit-claim-{}", std::process::id()));
+        let path = folder.join("pictures.bin");
+        let done = AtomicBool::new(false);
+        let refused = std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                });
+            }
+            let refused = (0..3000).filter(|_| claim(&path).is_err()).count();
+            done.store(true, Relaxed);
+            refused
+        });
+        let held = claim(&path).unwrap();
+        assert!(claim(&path).is_err());
+        drop(held);
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(refused, 0);
+    }
 
     fn folders() -> Vec<Directory> {
         let mut all = vec![];
