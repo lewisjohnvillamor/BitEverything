@@ -34,6 +34,8 @@ The folders a file is in count as well, where the search looks at paths. Of seve
 
 Of several words the one with the fewest mistakes is taken, then one with the same first letter, then one that needs no word from the folder's path, then one that names have without an added s, then the one that finds the most with the rest of the search.
 
+### Previews
+
 Press Space after selecting with arrows or clicking a result. F3 works while typing. macOS uses Quick Look. Windows and Linux show the following in the app:
 
 - **Pictures**, the right way up. On Windows these are the kinds that Windows itself can read: JPEG, PNG, GIF, BMP, TIFF, icons in their largest size, and WebP, HEIC, AVIF and raw photos where their extension from the Microsoft Store is installed. On Linux they are JPEG, PNG and BMP. Files over 100 MB or 110 megapixels are left out.
@@ -41,6 +43,8 @@ Press Space after selecting with arrows or clicking a result. F3 works while typ
 - **Anything else** as text, up to 16 KiB, or its size where it is no text.
 
 Left and Right go to the file before and after, also when the one on show has left the list. Up and Down do so too for a picture, and scroll text. Files that are only online are not read, as that would download them. A picture is unpacked by a second process of the app, which gets the bytes and never a path, may take 1 GB of memory and 20 seconds, and ends with that picture. The app keeps only the picture as large as it is shown, until the preview closes. While a drive does not answer, at most two files on it are waited for, and the preview shows the one you went to last once it does.
+
+### Dragging, sign-in and closing
 
 Drag a row from the full table to another program on Windows or macOS; if it is one of several selected rows, all of them go. On Linux install the optional dragon-drop helper for a drag source window. The Wayland command starts a new process. Windows sign-in starts in the tray when available, also for the copy from the Microsoft Store. Linux and macOS start with `--background`: on X11 the window stays hidden, and on Wayland and macOS it starts minimized, while the index builds. The global shortcut, a second launch or the macOS Dock icon shows it. macOS calls the setting Open at login and refuses it while the app runs from its disk image or a translocated copy, since that path is gone at the next login. Disable sign-in launch before relocating a portable build.
 

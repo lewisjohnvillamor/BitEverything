@@ -63,7 +63,7 @@ export const HEADTOHEAD_URL = `${GITHUB_URL}/blob/main/docs/headtohead.md`;
 export const PRIVACY_SOURCE_URL = `${GITHUB_URL}/blob/main/docs/privacy.md`;
 export const ANDROID_PRIVACY_SOURCE_URL = `${GITHUB_URL}/blob/main/docs/privacy-android.md`;
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
-export const APP_VERSION = "1.2.0";
+export const APP_VERSION = "1.3.0";
 
 export type TierId = "personal" | "professional" | "team";
 
@@ -146,6 +146,8 @@ export const FREE_INCLUDES: string[] = [
   "NTFS file table indexing and change journal",
   "Filters, regex: patterns and content: search",
   "Help with typing mistakes",
+  "Preview of photos and documents",
+  "Saved searches, and your last 5 searches",
   "Disk usage map and duplicate finder",
   "Quick search window, light and dark, tray icon on Windows",
   "Windows and Linux, plus a macOS preview",

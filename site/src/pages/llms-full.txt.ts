@@ -39,7 +39,7 @@ export const GET: APIRoute = () => {
     bullets([
       `Publisher: ${PUBLISHER}`,
       "License: MIT (the app and the bite command-line tool)",
-      "Platforms: Windows 10 and 11, x64 and ARM64 (installer .exe, portable .zip; or the Microsoft Store: https://apps.microsoft.com/detail/9PL00NB221S7). Linux, x64 and ARM64 (AppImage, .deb for Ubuntu 20.04+ and Debian 11+, .rpm tested on Fedora, .tar.gz; glibc 2.30 or later, OpenGL, X11 or Wayland). macOS preview, Apple silicon and Intel (.dmg; not yet notarized by Apple, so the first open needs System Settings > Privacy & Security > Open Anyway)",
+      "Platforms: Windows 10 and 11, x64 and ARM64 (installer .exe, portable .zip; or the Microsoft Store: https://apps.microsoft.com/detail/9PL00NB221S7). Windows on ARM64 is new in 1.3: tested automatically on Windows 11, not yet on a real ARM laptop. Its window needs OpenGL, which Microsoft's free OpenCL, OpenGL and Vulkan Compatibility Pack adds where it is missing. Linux, x64 and ARM64 (AppImage, .deb for Ubuntu 20.04+ and Debian 11+, .rpm tested on Fedora, .tar.gz; glibc 2.30 or later, OpenGL, X11 or Wayland). macOS preview, Apple silicon and Intel (.dmg; not yet notarized by Apple, so the first open needs System Settings > Privacy & Security > Open Anyway)",
       DOWNLOADS_FROM_RELEASE
         ? `Downloads (direct links to the latest release): ${[...WINDOWS, ...LINUX, ...MAC].flatMap((r) => r.files.map((f) => fileUrl(f.stable))).join(", ")}`
         : `Downloads: no GitHub release yet; builds for every platform are artifacts of the Desktop builds workflow (GitHub sign-in needed): ${DOWNLOAD_URL}`,
@@ -54,7 +54,11 @@ export const GET: APIRoute = () => {
       "content: search inside files (text, code, PDF, Office, OpenDocument and mail, accented letters in any case, files under 64 MiB, read only on request)",
       "Inside files switch in the footer, off at first: plain words are looked for in documents, text and code too, listed after the names, for at most 10 seconds or 200,000 files",
       "Words in pictures, off at first: reads the pictures in folders you pick, on the computer (Windows and macOS text recognition, tesseract on Linux), and saves the words there unencrypted until you choose Forget",
-      "Typing mistakes: when nothing matches, words are changed to the nearest ones in the names of the user's files (invocie finds invoice), and a line under the search box says so",
+      "Typing mistakes: when nothing matches, words are changed to the nearest ones in the names of the user's files and folders (invocie finds invoice, atals/readme finds the readme in the folder Atlas), and a line under the search box says so",
+      "Last 5 searches: listed below the empty search box, kept in an unencrypted file on the computer without results or times, until they are cleared or Recent searches is turned off in Settings",
+      "Saved searches keep words, kind, place and sort order; a kind or a folder alone is enough. One in a folder follows it when it is renamed or moved on the same drive, where the drive can tell folders apart (not FAT, exFAT and many network drives)",
+      "Preview with Space: on Windows and Linux, photos as pictures and documents as the text in them, up to 16 KiB and without layout. Windows shows the kinds of picture it can read itself, Linux JPEG, PNG and BMP. A Mac uses Quick Look",
+      "When a drive that was away is back, the folders of the results on screen and those that changed last are checked first; the footer names the drive until all of it was checked",
       "Disk usage: a map of what takes the space, from the index",
       "Find duplicates (free app): compares files byte for byte, keeps nothing it read, and moves the copies the user selects to the trash after asking; one of each always stays",
       "Rename, copy, move to the trash, and export of results as CSV or a list of paths",

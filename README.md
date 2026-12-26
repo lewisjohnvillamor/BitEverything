@@ -25,7 +25,7 @@ No release has been published on GitHub yet, so [Releases](https://github.com/le
 
 The Linux builds need glibc 2.30 or later (Ubuntu 20.04, Debian 11, Fedora 32 and newer) and OpenGL, and run on X11 and Wayland. A link to the AppImage named `bite` runs the command line search. Live updates use inotify: on very large trees the app uses at most half of `fs.inotify.max_user_watches` and checks unwatched folders every minute, and the footer offers a `sysctl` command to raise the limit (the app never changes system settings).
 
-On a PC with an ARM processor the window needs OpenGL, which Windows often lacks there. If the app does not open, install Microsoft's free [OpenCL, OpenGL and Vulkan Compatibility Pack](https://apps.microsoft.com/detail/9NQPSL29BFFF) from the Store. `bite` works without it.
+Windows on ARM is new in 1.3. It is built and tested automatically on Windows 11 for ARM, but nobody has seen the window on a real ARM laptop yet. The window needs OpenGL, which Windows often lacks there. If the app does not open, install Microsoft's free [OpenCL, OpenGL and Vulkan Compatibility Pack](https://apps.microsoft.com/detail/9NQPSL29BFFF) from the Store. `bite` works without it.
 
 The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
 
@@ -45,12 +45,15 @@ You can always [build from source](#build-from-source).
 - Two switches in the footer, both off at first. **Inside files** has plain words looked for in documents, text and code too, listed after the names. **Pictures** does the same with the words in screenshots, scans and photos, in the folders you pick in Settings. They are read on your computer with what Windows and macOS have built in, or with `tesseract` on Linux, and those words are saved there. [How the switches work](docs/desktop.md#the-switches-in-the-footer).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - **Search in this folder**, in the menu of any folder, looks only in it and all beneath it. [How it works](docs/desktop.md#searching-in-one-folder).
-- Saved searches at the side keep their words, kind, place and sort order. A kind or a folder is enough, and one limited to a folder follows it when it is renamed or moved.
+- Saved searches at the side keep their words, kind, place and sort order. A kind or a folder is enough, and one limited to a folder follows it when it is renamed or moved on the same drive. [When it cannot](docs/desktop.md#folders-that-are-renamed-or-moved).
 - Your last 5 searches are one click or key away below the empty search box, also after a restart. Take one off, clear them all, or turn this off in Settings. [What is kept](docs/desktop.md#recent-searches).
 - Find duplicate files in a folder or everywhere, compared byte for byte, and move the copies you select to the trash. One of each always stays. [How it decides](docs/desktop.md#duplicate-files).
+- Preview the selected file with Space. On Windows and Linux, photos show as pictures and PDF, Word, Excel and other documents as the text in them, and Left and Right go to the file before or after. On Linux the pictures are JPEG, PNG and BMP. A Mac uses Quick Look. [What it shows](docs/desktop.md#previews).
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
-- On Windows, a USB drive with a search location on it can be ejected while the app runs, and its files stay in the index for when it is back. When a file cannot be renamed or moved because it is open, the message names the program that has it open.
+- On Windows, a USB drive with a search location on it can be ejected while the app runs, and its files stay in the index for when it is back.
+- When a drive is back, the folders of the results on screen and those that changed last are checked first, and the footer names the drive until all of it was checked.
+- On Windows, when a file cannot be renamed or moved because it is open, the message names the program that has it open.
 - Files you opened from the app can come first in later searches. This is off at first and offered once, after you have opened files or folders five times. The list stays on your computer.
 - Export every match as CSV or a list of paths.
 - A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
@@ -150,7 +153,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 ## Privacy
 
-BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, a search for duplicates, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. It also keeps your last 5 searches there, until you clear them or turn that off in Settings. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, a search for duplicates, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. It also keeps your last 5 searches there, until you clear them or turn that off in Settings, and for the folders that saved and recent searches are limited to, what it takes to know them again under another name. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
 
 ## BitEverything Pro
 
