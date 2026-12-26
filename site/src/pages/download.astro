@@ -22,13 +22,13 @@ const platforms: {
   artifact: string;
   cta: string;
 }[] = [
-  { id: "windows", title: "Windows", sub: "Windows 10 and 11, x64.", rows: WINDOWS, artifact: ARTIFACTS.windows, cta: "Get the Windows build" },
+  { id: "windows", title: "Windows", sub: "Windows 10 and 11, x64 and ARM64.", rows: WINDOWS, artifact: ARTIFACTS.windows, cta: "Get the Windows builds" },
   { id: "linux", title: "Linux", sub: "x64 and ARM64. X11 or Wayland.", rows: LINUX, artifact: ARTIFACTS.linux, cta: "Get the Linux builds" },
   { id: "macos", title: "macOS preview", sub: "Apple silicon and Intel. Not yet notarized by Apple.", rows: MAC, artifact: ARTIFACTS.mac, cta: "Get the Mac builds" },
 ];
 
 const requirements = [
-  { k: "Windows", v: "Windows 10 or 11, x64. Administrator rights optional, for reading the NTFS file table." },
+  { k: "Windows", v: "Windows 10 or 11, x64 or ARM64. Administrator rights optional, for reading the NTFS file table." },
   { k: "Linux", v: "x64 or ARM64 with glibc 2.30 or later (Ubuntu 20.04, Debian 11 and newer), OpenGL, X11 or Wayland." },
   { k: "macOS", v: "Apple silicon or Intel. Full Disk Access is optional, only to search protected folders." },
   { k: "Memory", v: "Grows with your file count." },

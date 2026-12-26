@@ -21,13 +21,19 @@ export const WINDOWS: DownloadRow[] = [
     name: "Installer",
     type: ".exe",
     text: "Per-user setup, with the `bite` command.",
-    files: [{ label: "Installer", stable: "BitEverything-windows-x64-setup.exe" }],
+    files: [
+      { label: "x64", stable: "BitEverything-windows-x64-setup.exe" },
+      { label: "ARM64", stable: "BitEverything-windows-arm64-setup.exe" },
+    ],
   },
   {
     name: "Portable",
     type: ".zip",
     text: "Extract and run BitEverything.exe.",
-    files: [{ label: "Portable", stable: "BitEverything-windows-x64.zip" }],
+    files: [
+      { label: "x64", stable: "BitEverything-windows-x64.zip" },
+      { label: "ARM64", stable: "BitEverything-windows-arm64.zip" },
+    ],
   },
 ];
 
@@ -87,7 +93,7 @@ export const MAC: DownloadRow[] = [
 
 /** Artifact names in the Desktop builds workflow (BitEverything-<runner.os>-<arch>). */
 export const ARTIFACTS = {
-  windows: "BitEverything-Windows-X64",
+  windows: "BitEverything-Windows-X64 or -ARM64",
   linux: "BitEverything-Linux-X64 or -ARM64",
   mac: "BitEverything-macOS-ARM64 or -X64",
 };
