@@ -1021,6 +1021,11 @@ impl Results {
 }
 
 impl Snapshot {
+    /// Whether the folder that holds the item at `path` lists it.
+    pub fn lists(&self, path: &Path) -> bool {
+        self.locate(path).is_some()
+    }
+
     // The block and the entry there of the item at `path`.
     fn locate(&self, path: &Path) -> Option<(u32, u32)> {
         let (parent, name) = (path.parent()?, path.file_name()?.to_str()?);

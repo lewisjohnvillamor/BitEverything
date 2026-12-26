@@ -1010,6 +1010,11 @@ impl Snapshot {
         self.parked.iter().map(View::len).sum()
     }
 
+    /// Whether the folder at `path` is among those.
+    pub fn set_aside(&self, path: &Path) -> bool {
+        self.parked.iter().any(|v| v.find(path).is_some())
+    }
+
     /// Every folder set aside, in path order.
     pub fn each_dormant(&self, mut each: impl FnMut(Folder<'_>)) {
         for view in &self.parked {

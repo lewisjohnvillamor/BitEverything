@@ -1,4 +1,5 @@
 use super::*;
+use crate::saved::{self, Saved};
 #[cfg(not(target_os = "linux"))]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use std::{fs, io};
@@ -13,7 +14,8 @@ pub struct Preferences {
     pub low_memory: bool,
     pub sidebar_expanded: bool,
     pub hotkey: String,
-    pub saved: Vec<String>,
+    /// Only their words are written here. See src/saved.rs.
+    pub saved: Vec<Saved>,
     pub startup: bool,
     /// Closing the window hides it and the app keeps running: on Linux while
     /// a global shortcut is set, on Windows in the tray. Off quits on close.
@@ -22,6 +24,10 @@ pub struct Preferences {
     /// Remember what is opened from the app and list it first. Off unless
     /// asked for: while it is off nothing is written.
     pub remember_opened: bool,
+    /// How many files were opened before the question whether to turn that on,
+    /// and in how many runs it was asked. See `offer`.
+    pub openings: u8,
+    pub offers: u8,
     /// The switches in the footer: whether plain words are looked for inside
     /// files too, and in the words read in pictures.
     pub search_inside: bool,
@@ -54,6 +60,8 @@ impl Default for Preferences {
             keep_running: true,
             theme: "System".into(),
             remember_opened: false,
+            openings: 0,
+            offers: 0,
             search_inside: false,
             search_pictures: false,
             read_pictures: None,
@@ -76,23 +84,31 @@ impl Preferences {
     }
 
     fn load_from(path: &Path) -> (Self, Option<String>) {
+        let searches = saved::beside(path);
         let bytes = match biteverything::patient(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => {
                 UNREAD.store(true, Ordering::Relaxed);
+                platform::keep_bad(&searches);
                 let why = format!("Preferences could not be opened, so defaults are used. {e}");
                 return (Self::default(), Some(why));
             }
         };
         match Self::lenient(&bytes) {
-            Some((prefs, false)) => (prefs, None),
-            Some((prefs, true)) => {
+            Some((mut prefs, false)) => {
+                let told = saved::complete(&mut prefs.saved, &searches);
+                (prefs, told)
+            }
+            Some((mut prefs, true)) => {
                 let what = "Some preferences could not be read and were reset.";
+                platform::keep_bad(&searches);
+                saved::complete(&mut prefs.saved, &searches);
                 (prefs, Some(format!("{what}{}", platform::keep_bad(path))))
             }
             None => {
                 let what = "Preferences could not be read.";
+                platform::keep_bad(&searches);
                 let why = format!("{what}{}", platform::keep_bad(path));
                 (Self::default(), Some(why))
             }
@@ -160,6 +176,11 @@ impl Preferences {
 
 /// Whether the preferences are there but could not be opened.
 static UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// The same, for what is not to be written unasked while that is so.
+pub fn unread() -> bool {
+    UNREAD.load(Ordering::Relaxed)
+}
 
 /// Where a file is that was kept at `old` until 1.1 and is to be at `new`.
 fn moved(old: PathBuf, new: PathBuf) -> PathBuf {
@@ -398,6 +419,10 @@ mod portal_tests {
 mod tests {
     use super::*;
 
+    fn words(prefs: &Preferences) -> Vec<&str> {
+        prefs.saved.iter().map(|s| s.text.as_str()).collect()
+    }
+
     fn read(file: &str) -> (Preferences, bool) {
         Preferences::lenient(file.as_bytes()).unwrap()
     }
@@ -413,9 +438,10 @@ mod tests {
         let (prefs, lost) = read(file);
         assert!(!lost && !prefs.keep_index && prefs.low_memory && prefs.sidebar_expanded);
         assert_eq!((&*prefs.hotkey, &*prefs.theme), ("Ctrl+Alt+F", "Dark"));
-        assert_eq!(prefs.saved, ["ext:pdf", "tax 2025"]);
+        assert_eq!(words(&prefs), ["ext:pdf", "tax 2025"]);
         assert!(!prefs.keep_running && prefs.remember_opened);
         assert!(!prefs.search_inside && !prefs.search_pictures);
+        assert_eq!((prefs.openings, prefs.offers), (0, 0));
         assert!(prefs.read_pictures.is_none() && prefs.reading().is_none());
         // Nothing of what was there changes when it is written again.
         let old: serde_json::Value = serde_json::from_str(file).unwrap();
@@ -450,14 +476,14 @@ mod tests {
         fs::remove_dir(&file).unwrap();
         fs::write(&file, r#"{"saved": ["tax"]}"#).unwrap();
         assert!(prefs.save_to(&file).is_err());
-        assert_eq!(Preferences::load_from(&file).0.saved, ["tax"]);
+        assert_eq!(words(&Preferences::load_from(&file).0), ["tax"]);
         UNREAD.store(false, Ordering::Relaxed);
         // What is reset is kept beside it.
         fs::remove_dir_all(&bad).unwrap();
         let some = r#"{"saved": ["tax"], "theme": 1}"#;
         fs::write(&file, some).unwrap();
         let (prefs, told) = Preferences::load_from(&file);
-        assert!(prefs.saved == ["tax"] && told.unwrap().contains("preferences.json.bad"));
+        assert!(words(&prefs) == ["tax"] && told.unwrap().contains("preferences.json.bad"));
         assert_eq!(fs::read_to_string(&bad).unwrap(), some);
         fs::remove_dir_all(&folder).unwrap();
     }

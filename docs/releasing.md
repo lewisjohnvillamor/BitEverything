@@ -5,7 +5,7 @@ A release is built by [.github/workflows/release.yml](../.github/workflows/relea
 ## Cut a release
 
 1. Set the new version everywhere it is kept. `packaging/linux.sh`, which Desktop builds runs, stops when one of the last three was forgotten.
-   - `Cargo.toml` (for example `version = "1.0.2"`). Then run `cargo build` so `Cargo.lock` matches.
+   - `Cargo.toml` (for example `version = "1.0.2"`). Then run `cargo build` so `Cargo.lock` matches. Set the same version for `biteverything` in `android/core/Cargo.lock`, which the Android build needs.
    - `packaging/linux/changelog`: an entry at the top. Its bullet points become the release notes.
    - `packaging/linux/io.github.lewisjohnvillamor.BitEverything.metainfo.xml`: a `<release>` at the top of the list, with the day and a sentence or two. Linux app stores show it.
    - `site/src/config.ts`: `APP_VERSION`, which the website shows.

@@ -1,3 +1,23 @@
+biteverything (1.2.0) unstable; urgency=medium
+
+  * Find duplicate files in a folder or everywhere, compared byte for byte,
+    and move the copies you select to the trash. One of each always stays.
+  * Typing mistakes are put right when nothing matches: invocie finds invoice.
+    A line under the search box says what was changed.
+  * Search in one folder from its menu.
+  * Saved searches keep their kind, place and sort order.
+  * On Windows, a USB drive with a search location on it can be ejected while
+    the app runs. Its files stay in the index for when it is back.
+  * On Windows, when a file cannot be renamed or moved because it is open, the
+    message names the program that has it open.
+  * After you have opened a few files, the app offers to list what you open
+    first.
+  * On Linux, a folder with a disk or share mounted in it is no longer moved to
+    the trash.
+  * One slow moment of a disk no longer delays showing the next changes.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sat, 26 Dec 2026 12:00:00 +0000
+
 biteverything (1.1.1) unstable; urgency=medium
 
   * The quick search shortcut brings the window back after it was closed,

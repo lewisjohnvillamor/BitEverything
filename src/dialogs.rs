@@ -375,6 +375,7 @@ impl App {
              and a word with a typing mistake is changed to the nearest one. Filters still count.",
         );
         ui.label("With folder:, a size is that of all a folder holds.");
+        ui.label("To search in one folder only, right-click it and choose Search in this folder.");
         ui.label(
             "content: reads text, PDF, Office and mail files under 64 MB. Scanned pages in a PDF \
              have no text to find.",
@@ -958,23 +959,6 @@ pub(super) fn folder_entry(
 }
 
 impl App {
-    pub fn bookmark(&mut self) {
-        if self.query.text.trim().is_empty() {
-            self.notify("Type a search to save it");
-            return;
-        }
-        let mut prefs = self.prefs.clone();
-        if let Some(i) = prefs.saved.iter().position(|s| s == &self.query.text) {
-            prefs.saved.remove(i);
-        } else {
-            prefs.saved.push(self.query.text.clone());
-        }
-        if prefs.save().is_ok() {
-            self.prefs = prefs
-        } else {
-            self.warn("Could not save searches")
-        }
-    }
     /// Show how a file begins. It is read away from the window, as a disk that
     /// sleeps or has gone can take long to answer.
     pub fn preview(&mut self, ctx: &Context, path: PathBuf) {
@@ -1015,6 +999,12 @@ impl App {
     fn store_options(&mut self) -> Result<(), String> {
         let shortcut = self.options.hotkey != self.prefs.hotkey;
         let startup = self.options.startup != self.prefs.startup;
+        // Files can be opened while Settings is. Who chose here is not asked.
+        self.options.openings = self.prefs.openings;
+        self.options.offers = self.prefs.offers;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            self.options.settle_offer();
+        }
         if shortcut {
             self.shortcut.set(&self.options.hotkey)?;
             self.hotkey_live = !self.options.hotkey.is_empty();
@@ -1056,6 +1046,10 @@ impl App {
         let rebuild = self.config != self.draft
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            // Also where it is being asked just now.
+            self.offer = offer::Offer::Over;
+        }
         self.prefs = self.options.clone();
         // The app that had the keys may be gone by now. If not, all else is
         // saved all the same.
