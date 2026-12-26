@@ -4,7 +4,8 @@
 param([string]$OpenGL)
 $ErrorActionPreference = 'Stop'
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-$setup = (Resolve-Path "dist/BitEverything-$version-Windows-x64-Setup.exe").Path
+$arch = & "$PSScriptRoot/architecture.ps1" target/BitEverything.exe
+$setup = (Resolve-Path "dist/BitEverything-$version-Windows-$arch-Setup.exe").Path
 $built = (Get-FileHash target/BitEverything.exe).Hash
 $temp = [IO.Path]::GetTempPath()
 # A folder with what paths can have in them, and another copy that is not

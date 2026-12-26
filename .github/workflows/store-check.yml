@@ -1,10 +1,12 @@
 name: Store certification check
-# Builds the Microsoft Store package exactly as Desktop builds does, then runs
-# the Windows App Certification Kit on it, as Partner Center recommends before
-# every submission. The job fails when the kit's overall result is FAIL, or
-# when the report has no readable overall result.
+# Builds the Microsoft Store packages for x64 and ARM64 exactly as Desktop
+# builds does, then runs the Windows App Certification Kit on each, as Partner
+# Center recommends before every submission. A job fails when the kit's overall
+# result is FAIL, or when the report has no readable overall result. Microsoft
+# does not say whether the kit runs on ARM64, so there a missing report is only
+# a warning. Then both packages become the one file that Partner Center takes.
 # Store update (store-update.yml) calls this for a release's tag and sends the
-# package it makes, so the actions here are pinned to exact versions.
+# file it makes, so the actions here are pinned to exact versions.
 on:
   workflow_dispatch:
   workflow_call:
@@ -17,7 +19,16 @@ permissions:
   contents: read
 jobs:
   appcert:
-    runs-on: windows-latest
+    name: Certify / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: X64
+          - os: windows-11-arm
+            arch: ARM64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -28,14 +39,18 @@ jobs:
         with:
           toolchain: stable
       - name: Build the app
-        run: ./packaging/windows.ps1
-      # Makes dist/*.msix and dist/*.msixupload, and with -Test also a copy
-      # signed with a throwaway certificate for the publisher name, trusted on
-      # this machine, installed, started and removed again.
+        run: |
+          ./packaging/windows.ps1
+          $built = ./packaging/architecture.ps1 target/BitEverything.exe
+          if ($built -ne '${{ matrix.arch }}') { throw "Built for $built on this runner" }
+      # Makes dist/*.msix, and with -Test also a copy signed with a throwaway
+      # certificate for the publisher name, trusted on this machine, installed,
+      # started and removed again.
       - name: Build the Microsoft Store package and install it here
         run: ./packaging/msix.ps1 -Test
       - name: Run the Windows App Certification Kit
         id: kit
+        continue-on-error: ${{ matrix.arch == 'ARM64' }}
         run: |
           $kit = 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe'
           if (-not (Test-Path $kit)) {
@@ -88,8 +103,8 @@ jobs:
             }
           }
           $esc = { param($s) [System.Net.WebUtility]::HtmlEncode($s) }
-          $md = @("## Windows App Certification Kit: $(Word $overall)", '',
-                  "Package: ``$(Split-Path -Leaf (Get-Item dist/*.msixupload).FullName)``, commit ``$(git rev-parse HEAD)``", '',
+          $md = @("## Windows App Certification Kit, ${{ matrix.arch }}: $(Word $overall)", '',
+                  "Package: ``$(Split-Path -Leaf (Get-Item dist/*.msix).FullName)``, commit ``$(git rev-parse HEAD)``", '',
                   '| Requirement | Test | Result | Messages |', '| --- | --- | --- | --- |')
           $md += $rows | ForEach-Object { "| $($_.Group) | $($_.Test) | **$($_.Result)** | $($_.Details) |" }
           $md += '', "Passed $(@($rows | ? Result -eq 'PASSED').Count), warnings $(@($rows | ? Result -eq 'WARNING').Count), failed $(@($rows | ? Result -eq 'FAILED').Count), of $(@($rows).Count) tests."
@@ -108,18 +123,58 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: appcert-report
+          name: appcert-report-${{ matrix.arch }}
           path: appcert/*
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
         with:
-          name: BitEverything-Store-upload
-          path: dist/*.msixupload
-          if-no-files-found: warn
+          name: Store-package-${{ matrix.arch }}
+          path: dist/*.msix
+          if-no-files-found: error
       - name: Fail when the kit fails the package
         if: always() && steps.kit.outputs.report
         run: |
           $overall = '${{ steps.summary.outputs.overall }}'
           if ($overall -eq 'FAILED') { throw 'The Windows App Certification Kit failed the package; see the summary and appcert-report.xml' }
-          if ($overall -notin 'PASSED', 'WARNING') { throw "The report gave no clear result ('$overall'); read appcert-report.xml in the artifact" }
+          if ($overall -notin 'PASSED', 'WARNING') {
+            $unclear = "The report gave no clear result ('$overall'); read appcert-report.xml in the artifact"
+            if ('${{ matrix.arch }}' -ne 'ARM64') { throw $unclear }
+            Write-Host "::warning::$unclear"
+          }
+      - name: Say when the kit did not run
+        if: always() && matrix.arch == 'ARM64' && !steps.kit.outputs.report
+        run: Write-Host '::warning::The Windows App Certification Kit gave no report on ARM64. The package was built, installed and started here, but not checked by the kit.'
+
+  # One file out of the packages for both processors, and an update to it of a
+  # PC that has the x64 one, on a PC of each kind.
+  bundle:
+    name: Store upload / ${{ matrix.arch }}
+    needs: appcert
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: X64
+          - os: windows-11-arm
+            arch: ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: Store-package-*
+          path: dist
+          merge-multiple: true
+      - name: Bundle the packages and update an older one
+        run: ./packaging/msix-bundle.ps1 -Test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.arch == 'X64'
+        with:
+          name: BitEverything-Store-upload
+          path: dist/*.msixupload
+          if-no-files-found: error

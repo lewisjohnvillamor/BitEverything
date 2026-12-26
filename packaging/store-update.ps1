@@ -33,16 +33,21 @@ $Package = (Resolve-Path $Package).Path
 $file = Split-Path -Leaf $Package
 $upload = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
-    $inner = @($upload.Entries | Where-Object FullName -Like '*.msix')
-    if ($inner.Count -ne 1) { throw "$file holds $($inner.Count) .msix packages, not one" }
+    $inner = @($upload.Entries | Where-Object FullName -Like '*.msix*')
+    if ($inner.Count -ne 1 -or $inner[0].FullName -notlike '*.msixbundle') {
+        throw "$file does not hold one .msixbundle, but: $($inner.FullName -join ', ')"
+    }
     $memory = [IO.MemoryStream]::new()
     $stream = $inner[0].Open(); $stream.CopyTo($memory); $stream.Dispose()
-    $msix = [IO.Compression.ZipArchive]::new($memory)
-    $reader = [IO.StreamReader]::new($msix.GetEntry('AppxManifest.xml').Open())
-    $identity = ([xml]$reader.ReadToEnd()).Package.Identity
+    $bundle = [IO.Compression.ZipArchive]::new($memory)
+    $reader = [IO.StreamReader]::new($bundle.GetEntry('AppxMetadata/AppxBundleManifest.xml').Open())
+    $manifest = ([xml]$reader.ReadToEnd()).Bundle
     $reader.Dispose()
+    $identity = $manifest.Identity
+    $archs = @($manifest.Packages.Package | Where-Object Type -EQ 'application').Architecture | Sort-Object
 } finally { $upload.Dispose() }
 if ($identity.Version -ne "$Version.0") { throw "$file has version $($identity.Version), not $Version.0" }
+if ("$archs" -ne 'arm64 x64') { throw "$file holds packages for '$archs', not for ARM64 and x64" }
 
 $token = $null
 function Invoke-Store([string]$Method, [string]$Path, $Body) {
@@ -161,7 +166,7 @@ $rollout = $submission.packageDeliveryOptions.packageRollout
 $report = @(
     $(if ($Mode -eq 'submit') { "## $Version was sent to the Store ($state)" } else { "## Draft of $Version is ready. Nothing was submitted." })
     ''
-    "- Package: ``$file``"
+    "- Package: ``$file`` for x64 and ARM64"
     "- SHA-256: ``$((Get-FileHash $Package).Hash.ToLower())``"
     "- Publishing after certification: $($submission.targetPublishMode)"
     "- Gradual rollout: $(if ($rollout.isPackageRollout) { "$($rollout.packageRolloutPercentage)%" } else { 'off, everyone gets it' })"

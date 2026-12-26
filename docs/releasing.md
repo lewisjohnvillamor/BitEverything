@@ -54,12 +54,14 @@ Each file is attached twice: once with the version in its name, and once under a
 
 For a stable version the release also holds `aur-biteverything-bin.tar.gz` and `aur-biteverything.tar.gz`: the AUR packages with this version and its checksums, ready to push ([distribution.md](distribution.md)).
 
-The Microsoft Store package (`.msix`, `.msixupload`) is never attached. It ships only through the Store. To update the Store after publishing a release, see [store-updates.md](store-updates.md).
+The Microsoft Store packages (`.msix`, `.msixupload`) are never attached. They ship only through the Store. To update the Store after publishing a release, see [store-updates.md](store-updates.md).
 
 | Download | Stable name | Versioned name |
 | --- | --- | --- |
-| Windows installer | `BitEverything-windows-x64-setup.exe` | `BitEverything-X.Y.Z-Windows-x64-Setup.exe` |
-| Windows portable | `BitEverything-windows-x64.zip` | `BitEverything-X.Y.Z-Windows-x64.zip` |
+| Windows installer, x64 | `BitEverything-windows-x64-setup.exe` | `BitEverything-X.Y.Z-Windows-x64-Setup.exe` |
+| Windows installer, ARM64 | `BitEverything-windows-arm64-setup.exe` | `BitEverything-X.Y.Z-Windows-arm64-Setup.exe` |
+| Windows portable, x64 | `BitEverything-windows-x64.zip` | `BitEverything-X.Y.Z-Windows-x64.zip` |
+| Windows portable, ARM64 | `BitEverything-windows-arm64.zip` | `BitEverything-X.Y.Z-Windows-arm64.zip` |
 | macOS, Apple silicon | `BitEverything-macos-arm64.dmg` | `BitEverything-X.Y.Z-macOS-arm64.dmg` |
 | macOS, Intel | `BitEverything-macos-x64.dmg` | `BitEverything-X.Y.Z-macOS-x86_64.dmg` |
 | macOS app as ZIP, Apple silicon | `BitEverything-macos-arm64.zip` | `BitEverything-X.Y.Z-macOS-arm64.zip` |
