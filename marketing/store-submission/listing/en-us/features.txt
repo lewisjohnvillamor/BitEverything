@@ -6,6 +6,9 @@ Exact phrases with quotes and exclusions with -word
 Name patterns with regex:
 Search the text inside files with content: or the Inside files switch
 Find pictures by the words in them, in the folders you pick
+Typing mistakes put right when nothing matches
+Disk usage: a map of what takes the space
+Find duplicate files and move copies to the Recycle Bin
 Quick search from any app with Ctrl + Shift + Space
 Preview a file with Space, open its folder with Shift + Enter
 Saved searches

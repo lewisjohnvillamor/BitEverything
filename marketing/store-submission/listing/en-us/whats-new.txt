@@ -1,12 +1,6 @@
-New in 1.1.1
+New in 1.2
 
-• The quick search shortcut brings the window back after you close it, and the app tells you when another program already uses that shortcut.
-• Started at sign-in, the app stays in the notification area until you call it.
-• Drives that come and go are ready again sooner, without every folder being compared each time. Several busy drives together use less of your processor.
-• Search finds names with letters such as ł, ø, ß and æ when you type l, o, ss or ae.
-• Paste a full path to find that file or folder.
-• Opening, renaming and previewing files no longer hold up the window.
-• Holding Enter opens a file once.
-• The window fits smaller screens, and a maximized window stays maximized after quick search.
-• If the settings file is damaged, a copy of it is kept.
-• Screen readers are told of messages, and search help scrolls with the keyboard.
+• Find duplicates, in Disk usage or a folder's menu, lists files that hold the same, compared byte for byte. Move the copies you select to the Recycle Bin. One of each always stays.
+• Typing mistakes are put right when nothing matches: invocie finds invoice. A line under the search box says what was changed.
+• A USB drive that BitEverything searches can be ejected while the app runs. Its files stay in the index for when it is back.
+• When a file cannot be renamed or moved because it is open, the app names the program that has it open, if Windows knows.

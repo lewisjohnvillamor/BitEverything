@@ -145,6 +145,8 @@ export const FREE_INCLUDES: string[] = [
   "Results as you type across every drive",
   "NTFS file table indexing and change journal",
   "Filters, regex: patterns and content: search",
+  "Help with typing mistakes",
+  "Disk usage map and duplicate finder",
   "Quick search window, light and dark, tray icon on Windows",
   "Windows and Linux, plus a macOS preview",
   "bite command-line tool",

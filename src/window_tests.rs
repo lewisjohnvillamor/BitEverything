@@ -146,17 +146,42 @@ impl Desk {
         }
     }
 
+    // All that a frame paints, the topmost last.
+    fn shapes(&mut self) -> Vec<Shape> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let shown = self.ctx.run(input, |ctx| {
+            app.update(ctx, &mut eframe::Frame::_new_kittest());
+        });
+        shown.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    // Where words are painted that need not be told of, the topmost if several are.
+    fn painted(&mut self, text: &str) -> Option<Rect> {
+        self.shapes().iter().rev().find_map(|s| match s {
+            Shape::Text(t) if t.galley.text() == text => Some(s.visual_bounding_rect()),
+            _ => None,
+        })
+    }
+
     fn press(&mut self, key: Key) {
         self.frame(vec![stroke(key)]);
         self.frame(vec![lift(key)]);
     }
 
     fn click(&mut self, at: Pos2) {
+        self.click_with(PointerButton::Primary, at);
+    }
+
+    fn click_with(&mut self, button: PointerButton, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.frame(vec![Event::PointerButton {
                 pos: at,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             }]);
@@ -318,6 +343,42 @@ fn settings_fit_the_narrowest_window_with_large_text() {
         place.left() >= 0. && place.right() <= desk.size.x,
         "{place}"
     );
+}
+
+#[test]
+fn the_search_tips_are_as_wide_as_they_are_set_to() {
+    let mut desk = Desk::new("tips", &["a.sh"]);
+    let id = Id::new("dialog").with(std::mem::discriminant(&Dialog::Help));
+    for size in [desk.size, place::SMALLEST / 1.4] {
+        desk.size = size;
+        desk.app.dialog = Some(Dialog::Help);
+        for _ in 0..3 {
+            desk.frame(vec![]);
+        }
+        let place = desk.ctx.memory(|m| m.area_rect(id)).unwrap();
+        // The edges beside what is in it.
+        let wide = 450_f32.min(size.x - 80.) + 50.;
+        assert!((place.width() - wide).abs() < 1.5, "{place} for {wide}");
+        let close = desk.told("Close").unwrap().bounds().unwrap();
+        assert!(place.right() - (close.x1 as f32) < 30., "{place} {close:?}");
+    }
+}
+
+#[test]
+fn quick_search_shows_a_file_as_the_list_does() {
+    let mut desk = Desk::new("homely", &["a.pdf"]);
+    desk.app.home = desk.folder.parent().map(Path::to_owned);
+    let folder = desk.folder.file_name().unwrap().to_str().unwrap();
+    let short = Path::new("~").join(folder).display().to_string();
+    for quick in [false, true] {
+        desk.app.quick = quick;
+        desk.frame(vec![]);
+        assert!(desk.painted(&short).is_some(), "quick: {quick}");
+        // The band on the icon of a PDF.
+        let red = rgb(0xe94b4e);
+        let band = |s: &Shape| matches!(s, Shape::Rect(r) if r.fill == red);
+        assert!(desk.shapes().iter().any(band), "quick: {quick}");
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -985,14 +1046,142 @@ fn not_every_copy_can_be_selected_to_go() {
     desk.app.act_on_twin(&ctx, Action::Trash, old);
     assert!(desk.app.dialog.is_none());
     assert!(warned(&desk, "All other copies of “old.sh” are selected"));
-    // Without it the others are asked about.
+    // One of the others is asked about with the other.
+    desk.press(Key::ArrowDown);
     desk.press(Key::Delete);
+    assert_eq!(asked_to_go(&desk), ["mid.sh", "new.sh"]);
+    assert_eq!(there(&desk).len(), 3);
+}
+
+fn asked_to_go(desk: &Desk) -> Vec<String> {
     let Some(Dialog::Thin(paths, _)) = &desk.app.dialog else {
         panic!("{:?}", desk.app.dialog)
     };
-    let names: Vec<_> = paths.iter().map(|p| actions::name(p)).collect();
-    assert_eq!(names, ["mid.sh", "new.sh"]);
-    assert_eq!(there(&desk).len(), 3);
+    paths.iter().map(|p| actions::name(p)).collect()
+}
+
+#[test]
+fn the_menu_and_the_key_move_the_same_files() {
+    let files = [
+        ("a.sh", 1, 9),
+        ("b.sh", 1, 5),
+        ("c.sh", 1, 1),
+        ("d.sh", 2, 9),
+        ("e.sh", 2, 5),
+    ];
+    let mut desk = duplicates("same", &files);
+    wait_for(&mut desk, "2 groups, up to 3.1 MB can be freed");
+    let folder = actions::homely(&desk.folder, desk.app.home.as_deref());
+    // The last is ticked, and one of the others.
+    for steps in [2, 3] {
+        for _ in 0..steps {
+            desk.press(Key::ArrowDown);
+        }
+        desk.press(Key::Space);
+    }
+    let several = MOVE_TO_TRASH.replacen("Move", "Move 2 items", 1);
+    // From one that is ticked to one that is not.
+    for (up, says, goes) in [
+        (0, several.as_str(), &["b.sh", "e.sh"][..]),
+        (2, MOVE_TO_TRASH, &["c.sh"]),
+    ] {
+        for _ in 0..up {
+            desk.press(Key::ArrowUp);
+        }
+        desk.press(Key::Delete);
+        assert_eq!(asked_to_go(&desk), goes);
+        desk.press(Key::Escape);
+        assert!(desk.app.dialog.is_none());
+        let name = goes[goes.len() - 1];
+        let row = desk.find(&format!("Select {name} in {folder}")).unwrap();
+        desk.click_with(PointerButton::Secondary, row + vec2(100., 0.));
+        for _ in 0..3 {
+            desk.frame(vec![]);
+        }
+        let entry = desk.painted(says).unwrap().center();
+        desk.click(entry);
+        assert_eq!(asked_to_go(&desk), goes);
+        desk.press(Key::Escape);
+        assert!(desk.app.dialog.is_none());
+    }
+}
+
+#[test]
+fn escape_is_for_what_is_selected_before_it_leaves() {
+    let files = [("a.sh", 1, 9), ("b.sh", 1, 5), ("c.sh", 1, 1)];
+    let mut desk = duplicates("escape", &files);
+    let (ctx, at) = (desk.ctx.clone(), Some(desk.folder.clone()));
+    desk.app.show_usage(&ctx, at);
+    let open = |desk: &Desk| desk.app.disk.as_ref().map(|d| d.duplicates.is_some());
+    let link = desk.still("Find duplicates");
+    desk.click(link);
+    let found = "1 group, up to 2.1 MB can be freed";
+    wait_for(&mut desk, found);
+    let select = desk.still("Select all but the oldest");
+    desk.click(select);
+    assert!(desk.told("2 selected  ·  2.1 MB").is_some());
+    desk.press(Key::Escape);
+    assert_eq!(open(&desk), Some(true));
+    assert!(desk.told("Nothing selected").is_some() && desk.told(found).is_some());
+    desk.press(Key::Escape);
+    assert_eq!(open(&desk), Some(false));
+    // Back in, it is all there at once, but for what went meanwhile.
+    let link = desk.still("Find duplicates");
+    desk.click(link);
+    assert!(desk.told(found).is_some());
+    desk.press(Key::Escape);
+    let gone = desk.folder.join("b.sh");
+    desk.app.learn(News::Gone([gone].into()));
+    let link = desk.still("Find duplicates");
+    desk.click(link);
+    assert!(desk.told("1 group, up to 1.0 MB can be freed").is_some());
+    desk.press(Key::Escape);
+    // The index tells of others, here of all being another size now.
+    desk.index();
+    desk.until(|app| app.results.row(0).1.size() == 1);
+    let link = desk.still("Find duplicates");
+    desk.click(link);
+    assert!(desk.told("1 group, up to 1.0 MB can be freed").is_none());
+    // Another place is looked in anew, and so is all once this is closed.
+    desk.press(Key::Escape);
+    desk.app.show_duplicates(&ctx, None);
+    assert!(desk.app.disk.as_ref().unwrap().kept.is_none());
+    desk.app.close_usage();
+    desk.app.show_usage(&ctx, None);
+    assert!(desk.app.disk.as_ref().unwrap().kept.is_none());
+}
+
+#[test]
+fn duplicates_are_looked_for_anew_after_a_refresh() {
+    let mut desk = duplicates("refresh", &[("a.sh", 1, 9), ("b.sh", 1, 5)]);
+    let (ctx, index) = (desk.ctx.clone(), desk.app.results.snapshot.clone());
+    let found = "1 group, up to 1.0 MB can be freed";
+    desk.app.show_usage(&ctx, None);
+    desk.app.show_duplicates(&ctx, None);
+    // The view is left before the new index tells anything, or stays open.
+    for leave in [true, false] {
+        wait_for(&mut desk, found);
+        // As Refresh does, but not with the saved index of who runs this.
+        desk.app.worker = Worker::bare(desk.app.window.clone());
+        desk.app.forget_results();
+        if leave {
+            desk.press(Key::Escape);
+            assert!(desk.app.disk.as_ref().unwrap().duplicates.is_none());
+            desk.app.show_duplicates(&ctx, None);
+        }
+        assert!(desk.told(found).is_none(), "leave: {leave}");
+        desk.app.worker.index(index.clone());
+    }
+    wait_for(&mut desk, found);
+    // Nor is what was kept held against an index that is half read.
+    desk.press(Key::Escape);
+    let mut half = Snapshot::from_dirs(vec![]);
+    half.scanning = true;
+    desk.app.worker.index(Arc::new(half));
+    desk.until(|app| app.results.snapshot.scanning);
+    desk.app.show_duplicates(&ctx, None);
+    desk.app.worker.index(index);
+    wait_for(&mut desk, found);
 }
 
 #[test]
@@ -1032,7 +1221,8 @@ fn duplicates_go_back_to_where_they_were_asked_for() {
     desk.click(link);
     wait_for(
         &mut desk,
-        "No duplicates found. No two files of this size here hold the same.",
+        "No duplicates found. No copies among files of 1 MB or larger. \
+         Choose a smaller size to compare more.",
     );
     desk.press(Key::Escape);
     assert!(desk.app.disk.as_ref().unwrap().duplicates.is_none());
@@ -1050,10 +1240,10 @@ fn everything_in_the_duplicates_view_fits_the_smallest_window() {
     desk.click(select);
     let mut last = f32::MAX;
     for text in [
-        "Close duplicates  ·  Esc",
+        "Close duplicates",
         "Size of files to compare",
         "2 selected  ·  2.1 MB",
-        "Clear selection",
+        "Clear selection  ·  Esc",
         MOVE_TO_TRASH,
         "Select all but the oldest",
     ] {
@@ -1061,7 +1251,7 @@ fn everything_in_the_duplicates_view_fits_the_smallest_window() {
         assert!(r.x0 >= 0. && r.x1 <= f64::from(desk.size.x), "{text} {r:?}");
         assert!(r.y0 >= 0. && r.y1 <= f64::from(desk.size.y), "{text} {r:?}");
         if [
-            "Clear selection",
+            "Clear selection  ·  Esc",
             MOVE_TO_TRASH,
             "Select all but the oldest",
         ]
@@ -1135,6 +1325,11 @@ fn a_typing_mistake_shows_what_was_meant_and_says_so() {
         desk.frame(vec![]);
         let told = desk.told(line).unwrap().bounds().unwrap();
         assert!(told.x0 >= 0. && told.x1 <= f64::from(size.x));
+        // Not close to the heading, where there is one.
+        if sidebar && !quick {
+            let head = desk.painted("Close matches").unwrap();
+            assert!(head.top() - told.y1 as f32 >= 8., "{told:?} {head}");
+        }
         // Above the rows, and over none of them.
         let first = desk.app.results.path(0);
         let name = first.file_name().unwrap().to_str().unwrap();

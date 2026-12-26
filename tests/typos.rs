@@ -152,14 +152,24 @@ fn the_kind_and_place_chosen_at_the_side_hold() {
 #[test]
 fn letters_are_compared_as_the_index_folds_them() {
     for (text, name, want) in [
-        ("resmué", "Résumé 3.pdf", "resume"),
-        ("re\u{301}smue\u{301}", "Résumé 3.pdf", "resume"),
-        ("Strasße", "Straße.txt", "strasse"),
+        ("resmué", "Résumé 3.pdf", "résumé"),
+        (
+            "re\u{301}smue\u{301}",
+            "Re\u{301}sume\u{301} 3.pdf",
+            "résumé",
+        ),
+        ("Strasße", "Straße.txt", "straße"),
         ("Договро", "договор.docx", "договор"),
-        ("τιμολόγοι", "Τιμολόγιο.pdf", "τιμολογιο"),
+        ("τιμολόγοι", "Τιμολόγιο.pdf", "τιμολόγιο"),
     ] {
         assert_eq!(instead(text, &[name]).as_deref(), Some(want), "{text}");
     }
+    // Only that word, and what it finds is the same without its accents.
+    let both = data(&[("/a", &["Universität Übersicht.txt", "universitat.txt"])]);
+    let found = found(&q("univeristat ubersicht"), &both).unwrap();
+    assert_eq!(found.corrected.unwrap().shown, "universität ubersicht");
+    let again = q("univeristat").search_as("universität", both, || false);
+    assert_eq!(again.unwrap().total, 2);
     // One other sign is another word: a yearly report, not a quarterly one.
     assert_eq!(instead("季度报告", &["年度报告.pdf"]), None);
 }
@@ -281,7 +291,7 @@ fn the_plural_and_words_told_by_capitals_have_the_word_as_well() {
         "invoicelist"
     );
     assert_eq!(instead("taks", &["Tasks.ods"]).unwrap(), "tasks");
-    assert_eq!(instead("resmué", &["Résumés.pdf"]).unwrap(), "resume");
+    assert_eq!(instead("resmué", &["Résumés.pdf"]).unwrap(), "résumé");
     // Nothing tells where a word ends in these.
     for (text, name) in [("swiftly", "swiftgyb"), ("tasl", "tas"), ("tsa", "tas")] {
         assert_eq!(instead(text, &[name]), None, "{text}");

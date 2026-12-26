@@ -35,6 +35,9 @@ const FIRST: usize = 64 << 10;
 const MOST: usize = 4 << 20;
 /// Files open at once beside the one they are compared with.
 const BESIDE: usize = 7;
+/// What it takes to open a file, in bytes that could be read meanwhile. Many
+/// small files take long though they hold little.
+const EACH: u64 = 64 << 10;
 
 /// Which files to compare.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,7 +129,8 @@ pub struct Left {
 /// How far the work is, for whoever watches it.
 #[derive(Default)]
 pub struct Progress {
-    /// Bytes done with, of how many at most.
+    /// Bytes done with, of how many at most. Each file counts for `EACH` more
+    /// than it holds.
     pub bytes: AtomicU64,
     pub all: AtomicU64,
 }
@@ -471,6 +475,7 @@ impl Work<'_> {
         let (mut seen, mut alike) = (HashSet::new(), Alike::default());
         for path in paths {
             self.go_on()?;
+            self.done(EACH);
             match self.meet(path, size) {
                 Ok((_, twin)) if !seen.insert((twin.mark.volume, twin.mark.id)) => {
                     self.left.paths += 1;
@@ -550,7 +555,7 @@ fn of_programs(path: &Path) -> bool {
         "anaconda3",
     ];
     // What a Mac shows as one item, and is a folder of files.
-    const WHOLE: [&str; 8] = [
+    const WHOLE: [&str; 30] = [
         ".app",
         ".framework",
         ".bundle",
@@ -559,6 +564,32 @@ fn of_programs(path: &Path) -> bool {
         ".photoslibrary",
         ".musiclibrary",
         ".tvlibrary",
+        // Older photo libraries, and projects of films and music.
+        ".photolibrary",
+        ".migratedphotolibrary",
+        ".aplibrary",
+        ".imovielibrary",
+        ".theater",
+        ".fcpbundle",
+        ".logicx",
+        ".band",
+        // Disk images and virtual machines.
+        ".sparsebundle",
+        ".backupbundle",
+        ".pvm",
+        ".macvm",
+        ".vmwarevm",
+        ".utm",
+        // Sound plug-ins, films of a disc and builds kept by Xcode.
+        ".component",
+        ".vst3",
+        ".dvdmedia",
+        ".xcarchive",
+        // Documents that are folders.
+        ".rtfd",
+        ".pages",
+        ".numbers",
+        ".key",
     ];
     let parts: Vec<String> = path.iter().map(lower).collect();
     parts.iter().any(|p| {
@@ -699,7 +730,9 @@ fn find_if(
 ) -> Left {
     system::give_way();
     let all = candidates(snapshot, ask);
-    let bytes = all.iter().fold(0_u64, |sum, c| sum.saturating_add(c.0));
+    let bytes = all
+        .iter()
+        .fold(0_u64, |sum, c| sum.saturating_add(c.0).saturating_add(EACH));
     progress.all.store(bytes, Relaxed);
     let mut work = Work {
         stop,
@@ -717,7 +750,10 @@ fn find_if(
             let name = crate::index::spelled(&block.names, &block.entries[at]);
             block.path(block.holder(at)).join(&*name)
         });
-        let worth = group[0].0.saturating_mul(group.len() as u64);
+        let worth = group[0]
+            .0
+            .saturating_add(EACH)
+            .saturating_mul(group.len() as u64);
         work.due = work.due.saturating_add(worth);
         if work.groups(group[0].0, paths, each).is_err() {
             break;
@@ -1115,7 +1151,33 @@ mod tests {
         let each = &mut |_| found.set(found.get() + 1);
         find_if(&index, &ask, &progress, &stop, &|_| false, each);
         assert_eq!(found.get(), 11);
-        assert_eq!(progress.bytes.load(Relaxed), 14_000_000);
+        assert_eq!(progress.bytes.load(Relaxed), 14_000_000 + 50 * EACH);
+    }
+
+    #[test]
+    fn many_small_files_have_their_part_in_the_progress() {
+        let place = Place::new("twins-small");
+        let mut dir = Directory::new(Arc::from(&*place.0));
+        for n in 0..200 {
+            let size = if n < 2 { 1_000_000 } else { 100 };
+            let name = n.to_string();
+            place.file(&name, &vec![1; size]);
+            dir.push(&name, false, size as u64, 1);
+        }
+        let index = Snapshot::from_dirs(vec![dir]);
+        let ask = Ask {
+            programs: true,
+            ..Ask::default()
+        };
+        let progress = Progress::default();
+        let far = || progress.bytes.load(Relaxed) * 100 / progress.all.load(Relaxed);
+        let mut seen = vec![];
+        let each = &mut |group: Group| seen.push((group.files.len(), far()));
+        find_if(&index, &ask, &progress, &|| false, &|_| false, each);
+        // The large ones are read first, and most of the work is still ahead.
+        assert_eq!((seen[0].0, seen[1].0), (2, 198));
+        assert!(seen[0].1 < 50, "{seen:?}");
+        assert_eq!(far(), 100);
     }
 
     #[test]
@@ -1128,6 +1190,16 @@ mod tests {
             ("/home/me/go/pkg/mod/tent", true),
             ("/home/me/snap/firefox/4021", true),
             ("/home/me/Pictures/Photos.photoslibrary/originals", true),
+            ("/home/me/Movies/My.imovielibrary/Trip/Original Media", true),
+            ("/home/me/Movies/Film.fcpbundle/Trip/Original Media", true),
+            ("/home/me/Music/Song.logicx/Media/Audio Files", true),
+            ("/home/me/Music/Song.band/Media", true),
+            ("/home/me/Backup.sparsebundle/bands", true),
+            ("/home/me/Parallels/macOS.macvm/Disk", true),
+            ("/home/me/Movies/Disc.dvdmedia/VIDEO_TS", true),
+            ("/home/me/Downloads/Synth.component/Contents", true),
+            ("/home/me/Downloads/Synth.vst3/Contents", true),
+            ("/home/me/Builds/App.xcarchive/Products", true),
             ("/srv/games/SteamLibrary/steamapps/common", true),
             ("/home/me/.config/tent", true),
             // Emptied by the system.
@@ -1151,6 +1223,7 @@ mod tests {
             ("/home/me/Documents", false),
             ("/home/me/Pictures/mod", false),
             ("/home/me/Pictures/snap", false),
+            ("/home/me/Music/band/Media", false),
             ("/mnt/backup/Applications for jobs", false),
         ];
         let made = dirs.map(|(path, _)| {

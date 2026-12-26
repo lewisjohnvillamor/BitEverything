@@ -4,16 +4,23 @@ Add whole drives with one click, or just the folders you want. BitEverything kee
 
 How to search:
 • Type any words of a name, in any order. Use "quotes" for an exact phrase and -word to leave a word out.
+• When nothing matches, typing mistakes are put right: invocie finds invoice.
 • Filter by extension, size, date and path: ext:pdf, size:>10mb, date:7d, path:projects.
 • Match name patterns with regex:, for example regex:^img_\d{4}\.jpg$.
 • Find the text inside files with content:, or turn on Inside files at the foot of the window to have every search look inside documents, text and code too. Nothing that is read there is kept.
 • Find screenshots, scans and photos by the words in them. Pick the folders in Settings, and Windows' own text recognition reads the pictures on your PC. The words are saved on your PC until you choose Forget.
 
+Free up space:
+• Disk usage is a map of what takes the space in your folders.
+• Find duplicates compares files byte for byte. Move the copies you select to the Recycle Bin. One of each always stays.
+
 Made for Windows:
 • Light and dark themes in the Windows 11 style, with Segoe UI and your accent colour.
 • Quick search from any app with Ctrl + Shift + Space (change or clear the shortcut in Settings).
 • Keyboard first: Enter opens, Shift + Enter shows the file in its folder, Space previews, Ctrl + Shift + C copies the full path.
-• Save the searches you repeat.
+• Save the searches you repeat, and export results as a list.
+• Rename a file in place, or move results to the Recycle Bin.
+• Eject a USB drive while the app runs.
 • A low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 • The app shows its own memory and processor use as it runs.
 • Includes bite, a command-line tool that searches the same index from any terminal.

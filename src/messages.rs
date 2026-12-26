@@ -107,8 +107,9 @@ impl App {
             News::Launched(path, reveal, result) => self.launched(path, reveal, result),
             News::Renamed(renaming, entered, to) => self.renamed(renaming, entered, to),
             News::Gone(paths) => {
-                if let Some(view) = self.disk.as_mut().and_then(|d| d.duplicates.as_mut()) {
-                    view.gone(&paths);
+                if let Some(disk) = &mut self.disk {
+                    let views = disk.duplicates.iter_mut().chain(&mut disk.kept);
+                    views.for_each(|view| view.gone(&paths));
                 }
             }
         }

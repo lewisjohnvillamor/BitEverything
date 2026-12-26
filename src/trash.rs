@@ -243,6 +243,17 @@ mod system {
         if real.starts_with(&path) {
             return Err("The trash is inside this folder.".into());
         }
+        // It would go along, and emptying the trash could delete what is on it.
+        if meta.is_dir()
+            && let Some(point) = biteverything::mounted_in(&path)
+        {
+            let point = point.strip_prefix(&path).unwrap_or(&point);
+            return Err(format!(
+                "A disk or share is mounted in this folder, at “{}”. \
+                 Eject or unmount it first, then try again.",
+                point.display()
+            ));
+        }
         if near.and_then(|p| p.metadata().ok()).map(|m| m.dev()) == Some(disk) {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -1076,7 +1087,10 @@ mod tests {
             super::system::{numbered, place, volume},
             *,
         };
-        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        use std::os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, PermissionsExt, symlink},
+        };
 
         fn user(dir: &Path) -> u32 {
             dir.metadata().unwrap().uid()
@@ -1278,6 +1292,59 @@ mod tests {
             symlink("/tmp", &own).unwrap();
             assert!(volume(&top, me).is_err());
             fs::remove_dir_all(&top).unwrap();
+        }
+
+        /// Mounts something where only this test sees it. Where the system
+        /// does not let a person do that it is skipped.
+        #[test]
+        fn a_folder_with_a_disk_mounted_in_it_stays() {
+            const APART: [&str; 2] = ["--mount", "--map-root-user"];
+            let run = |program: &str| std::process::Command::new(program);
+            if std::env::var_os("BIT_MOUNTS").is_none() {
+                let able = run("unshare").args(APART).arg("true").output();
+                if !able.is_ok_and(|o| o.status.success()) {
+                    println!("skipped: nothing can be mounted here");
+                    return;
+                }
+                let test = "trash::tests::linux::a_folder_with_a_disk_mounted_in_it_stays";
+                let again = run("unshare")
+                    .args(APART)
+                    .arg(std::env::current_exe().unwrap())
+                    .args(["--exact", test, "--nocapture"])
+                    .env("BIT_MOUNTS", "1")
+                    .status();
+                assert!(again.unwrap().success());
+                return;
+            }
+            let dir = folder("mounted");
+            let (bin, up) = (dir.join("Trash"), dir.join("up"));
+            // One not named in UTF-8, as an old stick may be, comes first.
+            let odd = dir.join(std::ffi::OsStr::from_bytes(b"old \xe9"));
+            let disk = up.join("my disk/a");
+            for point in [&odd, &disk] {
+                fs::create_dir_all(point).unwrap();
+                let mut mount = run("mount");
+                let mount = mount.args(["-t", "tmpfs", "none"]).arg(point).status();
+                assert!(mount.unwrap().success());
+            }
+            fs::write(disk.join("a.txt"), "keep me").unwrap();
+            for item in [&up, &up.join("my disk")] {
+                let said = place(item, &bin, user(&dir)).unwrap_err();
+                assert!(said.contains("a”. Eject or unmount it first"), "{said}");
+            }
+            assert_eq!(fs::read_to_string(disk.join("a.txt")).unwrap(), "keep me");
+            assert!(!bin.exists());
+            // One beside it whose name begins alike goes, and so does the
+            // folder once nothing is mounted in it.
+            let beside = dir.join("up 2");
+            fs::create_dir(&beside).unwrap();
+            place(&beside, &bin, user(&dir)).unwrap();
+            for point in [&odd, &disk] {
+                assert!(run("umount").arg(point).status().unwrap().success());
+            }
+            place(&up, &bin, user(&dir)).unwrap();
+            assert!(!up.exists() && bin.join("files/up").exists());
+            fs::remove_dir_all(&dir).unwrap();
         }
 
         /// A real second disk, where this computer has one: the shared memory

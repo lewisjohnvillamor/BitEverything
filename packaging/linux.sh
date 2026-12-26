@@ -17,11 +17,13 @@ for name in biteverything bite; do
     { echo "$bin/$name is missing. Run cargo build --release first, or set BIN_DIR" >&2; exit 1; }
 done
 
-# The release notes must already describe this version.
+# The release notes and the website must already have this version.
 head -1 "$here/changelog" | grep -qF "biteverything ($version)" ||
   { echo "Add $version to $here/changelog" >&2; exit 1; }
 grep -qF "<release version=\"$version\"" "$here/$id.metainfo.xml" ||
   { echo "Add $version to $here/$id.metainfo.xml" >&2; exit 1; }
+grep -qF "APP_VERSION = \"$version\"" site/src/config.ts ||
+  { echo "Set APP_VERSION in site/src/config.ts to $version" >&2; exit 1; }
 
 pkg=$(mktemp -d)
 mkdir -p "$pkg/DEBIAN" dist

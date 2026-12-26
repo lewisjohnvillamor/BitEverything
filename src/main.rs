@@ -496,8 +496,20 @@ impl App {
         self.worker = Worker::new(window, album, config, query, keep, low, fresh, before);
         #[cfg(windows)]
         tray::before_the_end(last(&self.worker, &self.album));
+        self.forget_results();
+    }
+
+    /// Show nothing of what the indexer before had until the new one tells.
+    fn forget_results(&mut self) {
         self.asked = self.query.clone();
         self.results = Results::default();
+        // Duplicates are to be looked for anew, too.
+        if let Some(disk) = &mut self.disk {
+            disk.kept = None;
+            if let Some(view) = &mut disk.duplicates {
+                view.again();
+            }
+        }
         (self.longer, self.held, self.unread) = (None, None, None);
         self.unpick();
         self.scroll = Some(0.);
@@ -548,6 +560,12 @@ impl App {
                 self.pick_all();
             }
         }
+    }
+
+    /// Whether the index cannot tell yet what there is.
+    fn first_scan(&self) -> bool {
+        let snapshot = &self.results.snapshot;
+        self.loading || (snapshot.scanning && !snapshot.restored)
     }
 
     /// How many files that came or changed are still to be read. Where one
@@ -960,7 +978,7 @@ impl App {
 
     fn table_top(&self) -> f32 {
         if self.prefs.sidebar_expanded {
-            return 156.;
+            return 156. + self.note_height();
         }
         let chips = self.query.kind.is_some() || self.query.scope.is_some();
         (if chips { 130. } else { 96. }) + self.note_height()
@@ -977,15 +995,17 @@ impl App {
         Some([actions::apart(typed, shown), whole].map(line))
     }
 
-    // The room a message takes under the search box, where there is none.
+    // The room a message takes under the search box. Above the heading beside
+    // an open sidebar there is some already.
     fn note_height(&self) -> f32 {
         let results = &self.results;
-        let quick = self.quick && results.corrected.is_some();
-        let narrow = !self.quick && !self.prefs.sidebar_expanded;
-        if quick || narrow && (results.problem.is_some() || results.corrected.is_some()) {
+        let problem = results.problem.is_some() && !self.quick;
+        if !problem && results.corrected.is_none() {
+            0.
+        } else if self.quick || !self.prefs.sidebar_expanded {
             22.
         } else {
-            0.
+            14.
         }
     }
 
@@ -1106,6 +1126,8 @@ impl App {
         } else if let Some([short, whole]) = self.corrected() {
             note(ui, line, [&short, &whole], ink());
         }
+        // Everything below makes room for the line.
+        let y = 98. + self.note_height();
         let mut start = x;
         if !compact {
             let title = if self.results.loose && !self.query.text.is_empty() {
@@ -1115,19 +1137,24 @@ impl App {
             } else {
                 LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0
             };
-            let title_rect = p.text(pos2(x, 98.), Align2::LEFT_CENTER, title, bold(23.), ink());
+            let title_rect = p.text(pos2(x, y), Align2::LEFT_CENTER, title, bold(23.), ink());
             let count = if self.loading {
                 "…".into()
             } else {
                 number(self.results.total)
             };
             let galley = p.layout_no_wrap(count, bold(12.), muted());
-            let badge = rect(title_rect.right() + 10., 87., galley.size().x + 16., 22.);
+            let badge = rect(
+                title_rect.right() + 10.,
+                y - 11.,
+                galley.size().x + 16.,
+                22.,
+            );
             p.rect_filled(badge, 11, hover());
             p.galley(badge.center() - galley.size() / 2., galley, muted());
             start = badge.right() + 12.;
         }
-        let cy = if compact { 82. } else { 98. } + self.note_height();
+        let cy = if compact { y - 16. } else { y };
         let chips = w - if compact { 154. } else { 192. };
         if self.query.kind.is_some() && (compact || !self.query.text.is_empty()) {
             let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
@@ -1148,7 +1175,7 @@ impl App {
         let export = if compact {
             rect(w - 167., 23., 32., 32.)
         } else {
-            rect(w - 187., 82., 32., 32.)
+            rect(w - 187., y - 16., 32., 32.)
         };
         // In the row above it keeps its place while there is nothing yet.
         if (compact || self.results.total > 0)
@@ -1159,7 +1186,7 @@ impl App {
         let sort = if compact {
             rect(w - 129., 23., 32., 32.)
         } else {
-            rect(w - 151., 82., 130., 32.)
+            rect(w - 151., y - 16., 130., 32.)
         };
         let resp = ui
             .interact(sort, Id::new("sort"), Sense::click())
@@ -1180,15 +1207,15 @@ impl App {
             symbol(&p, sort.center(), 19., muted(), Icon::Sort);
             resp.clone().on_hover_text(format!("Sort by {sort_name}"));
         } else {
-            symbol(&p, pos2(sort.left() + 14., 98.), 17., muted(), Icon::Sort);
+            symbol(&p, pos2(sort.left() + 14., y), 17., muted(), Icon::Sort);
             label(
                 &p,
-                pos2(sort.left() + 30., 98.),
+                pos2(sort.left() + 30., y),
                 sort_name,
                 FontId::proportional(13.),
                 text_color(),
             );
-            symbol(&p, pos2(sort.right() - 11., 98.), 14., muted(), Icon::Down);
+            symbol(&p, pos2(sort.right() - 11., y), 14., muted(), Icon::Down);
         }
         Popup::menu(&resp).show(|ui| {
             ui.set_min_width(145.);

@@ -50,6 +50,9 @@ struct Pace {
     // began and when they last did.
     files: usize,
     coming: Option<(Instant, Instant)>,
+    // When to look once more for what was meant, as the index has changed
+    // since that gave nothing.
+    again: Option<Instant>,
 }
 
 impl Pace {
@@ -79,7 +82,10 @@ impl Pace {
             });
             after(self.read, READING).max(all)
         });
-        names.into_iter().chain(files).min()
+        // Due then as a change is, which waits its turn.
+        let again = self.again.filter(|_| !self.changed);
+        let again = again.map(|at| at.saturating_duration_since(Instant::now()));
+        names.into_iter().chain(files).chain(again).min()
     }
 
     /// So many files are owed after a search that began then.
@@ -133,6 +139,9 @@ const READING: Duration = Duration::from_secs(2);
 /// for, though not longer than this.
 const MANY: usize = 20;
 const LONGEST: Duration = Duration::from_secs(10);
+/// Words that the query may have meant are looked for once more at the soonest
+/// so long after that gave nothing, and not more than a twentieth of the time.
+const AGAIN: Duration = Duration::from_secs(5);
 /// How often it is seen whether files are read by now.
 const TICK: Duration = Duration::from_millis(20);
 /// The longest a search inside files rests before a change to the index has
@@ -330,6 +339,29 @@ struct Searches {
     slow: Arc<Slow>,
 }
 
+/// The last look for what was meant by words that nothing has, which takes
+/// longest of all.
+struct Look {
+    // When it may be done once more.
+    rested: Instant,
+    // The index has changed since, and what is known by now finds nothing.
+    behind: bool,
+}
+
+impl Look {
+    fn new(began: Instant, took: Duration) -> Self {
+        Self {
+            rested: began + (took * 20).max(AGAIN),
+            behind: false,
+        }
+    }
+
+    /// When it is to be done once more, if it is.
+    fn again(&self) -> Option<Instant> {
+        self.behind.then_some(self.rested)
+    }
+}
+
 /// Files as slow to read as a test needs them, however fast the machine is.
 #[cfg(test)]
 #[derive(Default)]
@@ -375,7 +407,9 @@ impl Searches {
         // The last query without its typing mistakes, or none. Looking for one
         // takes longest of all, so it is kept while the query stands, however
         // the disk changes. What it finds is looked for again all the same.
+        // Where that is nothing, `look` says when it is not kept any longer.
         let mut right: Option<Option<String>> = None;
+        let mut look: Option<Look> = None;
         // Whether close matches were the last thing handed over.
         let mut loose = false;
         // Files that came or changed are looked into on a thread of its own,
@@ -429,6 +463,7 @@ impl Searches {
             let Some(snapshot) = data.clone() else {
                 continue;
             };
+            pace.changed |= pace.again.is_some_and(|at| at <= Instant::now());
             // With what was read, brought up to the index of now.
             let mut read = None;
             if let Some(done) = reader.take_if(|r| r.is_finished()) {
@@ -501,6 +536,7 @@ impl Searches {
                 None => query.keeps_up(&query, &results).then_some(results.elapsed),
             };
             let owes = results.owes(&query);
+            let changed = pace.changed;
             // All of them are read once for what is typed, and from then on
             // only those that change, so the first of these need not wait.
             let first = standing.is_none() && names.is_some();
@@ -532,6 +568,12 @@ impl Searches {
             let Some(page) = page else {
                 continue;
             };
+            let looks = Instant::now();
+            let again = look.as_ref().and_then(Look::again);
+            if again.is_some_and(|at| at <= looks) {
+                right = None;
+            }
+            let afresh = right.is_none();
             let mut found = query.meant_again(&mut right, page.snapshot.clone(), cancel);
             if let Some(found) = &mut found {
                 found.unread = unread;
@@ -541,6 +583,13 @@ impl Searches {
                 continue;
             }
             pace.last = Some((began, began.elapsed()));
+            if afresh {
+                look = Some(Look::new(looks, looks.elapsed()));
+            } else if let Some(look) = &mut look {
+                let put_right = found.as_ref().is_some_and(|f| f.corrected.is_some());
+                look.behind = !put_right && (look.behind || changed);
+                pace.again = look.again();
+            }
             if loose || found.is_some() {
                 loose = found.is_some();
                 if output.put(id, found.unwrap_or(page), cancel) {
@@ -1098,6 +1147,51 @@ mod tests {
         // A file that has it as typed.
         desk.index(&["invocie.txt", "invoice.txt"]);
         desk.until(|r| r.total == 1 && !r.loose && r.corrected.is_none());
+    }
+
+    #[test]
+    fn a_word_nothing_was_like_is_looked_for_again() {
+        let desk = Desk::new("later", |_| Query {
+            text: "invocie".into(),
+            ..Query::default()
+        });
+        desk.index(&["notes.txt"]);
+        desk.until(|r| r.total == 0);
+        // Time for the look at spellings that follows.
+        thread::sleep(Duration::from_millis(200));
+        // One change, and none after it to look again for.
+        desk.index(&["notes.txt", "invoice.txt"]);
+        desk.until(|r| r.total == 1 && r.corrected.is_some());
+        // Another word, once the file with that one is gone.
+        desk.index(&["notes.txt"]);
+        desk.until(|r| r.total == 0);
+        thread::sleep(Duration::from_millis(200));
+        desk.index(&["notes.txt", "invocle.txt"]);
+        let shown = |r: &Results| r.corrected.as_ref().map(|c| c.shown.clone());
+        desk.until(|r| shown(r).as_deref() == Some("invocle"));
+    }
+
+    #[test]
+    fn a_look_that_gave_nothing_is_not_done_again_at_once() {
+        let now = Instant::now();
+        let mut look = Look::new(now, Duration::from_millis(10));
+        // Not at all while the index stays as it is.
+        assert_eq!(look.again(), None);
+        look.behind = true;
+        assert_eq!(look.again(), Some(now + AGAIN));
+        let mut slow = Look::new(now, Duration::from_secs(1));
+        slow.behind = true;
+        assert_eq!(slow.again(), Some(now + Duration::from_secs(20)));
+        // It waits its turn as every change does.
+        let mut pace = Pace {
+            last: Some((now, Duration::ZERO)),
+            again: Some(now),
+            ..Pace::default()
+        };
+        assert_eq!(pace.due(true), Some(Duration::ZERO));
+        pace.changed = true;
+        assert!(pace.due(true).unwrap() > PACE / 2);
+        assert!(pace.due(false).unwrap() > UNSEEN / 2);
     }
 
     #[test]

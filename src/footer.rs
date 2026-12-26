@@ -126,8 +126,11 @@ impl App {
         let copy = format!("{MOD} Shift C");
         let view = self.disk.as_ref().and_then(|d| d.duplicates.as_ref());
         let keys = if let Some(view) = view {
-            let leave = if view.from_usage { "Back" } else { "Close" };
-            [("Space", "Select"), (OPEN_KEY, "Open"), ("Esc", leave)]
+            [
+                ("Space", "Select"),
+                (OPEN_KEY, "Open"),
+                ("Esc", view.escape()),
+            ]
         } else if self.disk.is_some() {
             [(OPEN_KEY, "Open"), ("Backspace", "Up"), ("Esc", "Close")]
         } else {

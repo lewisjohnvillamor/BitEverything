@@ -3,7 +3,7 @@
 //! out or in quotes, filters, patterns, paths and numbers stay as they are.
 use crate::{
     folders::Folder,
-    index::{Kind, MASK, Snapshot, fold, is_mark},
+    index::{Kind, MASK, Snapshot, canonical, fold, is_mark},
     search::{Corrected, Query, Rest, Results, starts_word},
     syntax, system,
 };
@@ -281,7 +281,9 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
-        let close = self.loosely(snapshot.clone(), &cancel);
+        // One form of it, or all of the search is built again for each.
+        let cancel: &(dyn Fn() -> bool + Sync) = &cancel;
+        let close = self.loosely(snapshot.clone(), cancel);
         // One mistyped word is by chance the starts of words in some names,
         // as `strign` is of stripIgnoredCharacters. What finds more is meant.
         if close.is_some() && !self.is_one_word() {
@@ -290,9 +292,9 @@ impl Query {
         let found = match right {
             Some(text) => text
                 .as_ref()
-                .and_then(|text| self.search_as(text, snapshot, &cancel)),
+                .and_then(|text| self.search_as(text, snapshot, cancel)),
             None => {
-                let found = self.corrected(snapshot, &cancel);
+                let found = self.corrected(snapshot, cancel);
                 if !cancel() {
                     let shown = found.as_ref().and_then(|f| f.corrected.as_ref());
                     *right = Some(shown.map(|c| c.shown.clone()));
@@ -319,6 +321,7 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
+        let cancel: &(dyn Fn() -> bool + Sync) = &cancel;
         // Another program is told of no word outside its folders.
         if !self.within.is_empty() {
             return None;
@@ -332,7 +335,7 @@ impl Query {
         let mut rest = typed.clone();
         plain.into_iter().for_each(|at| rest[at].fill(' '));
         let rest = Rest::new(self, &rest.into_iter().collect::<String>(), &snapshot)?;
-        let seen = near(self, &words, &terms, &rest, &snapshot, &cancel)?;
+        let seen = near(self, &words, &terms, &rest, &snapshot, cancel)?;
         // A word that some name has is not wrong.
         let wrong = |texts: &[Option<String>]| {
             let mut changed = seen.known.iter().zip(texts).filter(|(_, t)| t.is_some());
@@ -342,10 +345,10 @@ impl Query {
         ways.sort_unstable_by_key(|(texts, w)| {
             (w.mistakes, w.first, w.ones, Reverse(w.times), *texts)
         });
-        ways.iter().take(TRIES).find_map(|(texts, _)| {
+        let with = |texts: &[Option<String>]| {
             let mut text = String::new();
             let mut from = 0;
-            for (word, right) in words.iter().zip(*texts) {
+            for (word, right) in words.iter().zip(texts) {
                 if let Some(right) = right {
                     text.extend(&typed[from..word.at.start]);
                     text.push_str(right);
@@ -353,7 +356,19 @@ impl Query {
                 }
             }
             text.extend(&typed[from..]);
-            self.search_as(&text, snapshot.clone(), &cancel)
+            text
+        };
+        ways.iter().take(TRIES).find_map(|(texts, _)| {
+            let mut found = self.search_as(&with(texts), snapshot.clone(), cancel)?;
+            // Shown with the accents it has in the best of what it finds.
+            if !found.hits.is_empty() {
+                let (folder, e) = found.row(0);
+                let name = folder.name(e);
+                let spelled = |text: &Option<String>| Some(spelled(&name, text.as_deref()?));
+                let shown = with(&texts.iter().map(spelled).collect::<Vec<_>>());
+                found.corrected.as_mut()?.shown = shown.trim().into();
+            }
+            Some(found)
         })
     }
 
@@ -365,6 +380,7 @@ impl Query {
         snapshot: Arc<Snapshot>,
         cancel: impl Fn() -> bool + Sync,
     ) -> Option<Results> {
+        let cancel: &(dyn Fn() -> bool + Sync) = &cancel;
         let query = Query {
             text: text.into(),
             // Not looking into files or pictures.
@@ -380,6 +396,19 @@ impl Query {
         });
         (found.total > 0).then_some(found)
     }
+}
+
+// The folded word `text` with its accents, as a word in `name` begins with it,
+// or itself.
+fn spelled(name: &str, text: &str) -> String {
+    let mut runs = name.split(|c| !letter(c) && !is_mark(c));
+    let found = runs.find_map(|run| {
+        // The most of it, or a mark at the end would be lost.
+        let ends = run.char_indices().map(|(at, c)| at + c.len_utf8());
+        let same = |end: &usize| fold(&run[..*end]) == text;
+        ends.rev().find(same).map(|end| canonical(&run[..end]))
+    });
+    found.unwrap_or_else(|| text.into())
 }
 
 // The words that may have mistakes in them, in the order they stand, and what
@@ -413,7 +442,7 @@ fn near(
     terms: &[Vec<Piece>],
     rest: &Rest,
     data: &Snapshot,
-    cancel: &(impl Fn() -> bool + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
 ) -> Option<Seen> {
     let given_up = AtomicBool::new(false);
     let none = || Seen {
