@@ -1522,7 +1522,7 @@ impl eframe::App for App {
         let first = std::mem::take(&mut self.initial);
         let away = out_of_sight(ctx);
         self.worker.show(!away);
-        self.begin_offer(!away && !first);
+        self.begin_offer(ctx, !away && !first);
         // Moving in the text typed gives the keys back to the search box.
         let typing = [
             Key::Tab,

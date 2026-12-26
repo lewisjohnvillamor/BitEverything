@@ -4,4 +4,4 @@ New in 1.2
 • Typing mistakes are put right when nothing matches: invocie finds invoice. A line under the search box says what was changed.
 • A USB drive that BitEverything searches can be ejected while the app runs. Its files stay in the index for when it is back.
 • When a file cannot be renamed or moved because it is open, the app names the program that has it open, if Windows knows.
-• After a few files opened, the app asks once whether to list what you open first. That list stays on your computer.
+• After you have opened a few files, the app offers to list what you open first. That list stays on your computer.

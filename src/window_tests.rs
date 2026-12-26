@@ -872,6 +872,92 @@ fn who_chose_in_settings_is_offered_nothing() {
     desk = started_again(desk);
     open_some(&mut desk, 9);
     assert!(desk.told(OFFER).is_none());
+    // The same while it is being asked.
+    let file = platform::config().unwrap();
+    std::fs::remove_file(file.with_file_name("preferences.json")).unwrap();
+    desk = started_again(desk);
+    open_some(&mut desk, 5);
+    save(&mut desk, &|app| app.options.theme = "Dark".into());
+    assert!(desk.told(OFFER).is_some());
+    for on in [true, false] {
+        save(&mut desk, &|app| app.options.remember_opened = on);
+        assert!(desk.told(OFFER).is_none(), "{on}");
+    }
+    open_some(&mut desk, 9);
+    assert!(desk.told(OFFER).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_offer_leaves_an_empty_page_its_room() {
+    let name = "the_offer_leaves_an_empty_page_its_room";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = started_again(Desk::new("offer", &[]));
+    desk.size = place::SMALLEST;
+    let search = |desk: &mut Desk, text: &str| {
+        desk.app.query.text = text.into();
+        desk.until(|app| !app.waiting && app.asked.text == text);
+    };
+    // Not asked, and no asking used up, where it would not be seen.
+    search(&mut desk, "regex:(");
+    open_some(&mut desk, 5);
+    assert!(desk.app.results.hits.is_empty());
+    assert!(desk.told(OFFER).is_none());
+    assert_eq!((desk.app.prefs.openings, desk.app.prefs.offers), (5, 0));
+    search(&mut desk, "");
+    assert!(desk.told(OFFER).is_some());
+    assert_eq!(desk.app.prefs.offers, 1);
+    for text in ["regex:(", "zebra"] {
+        search(&mut desk, text);
+        assert!(desk.told(OFFER).is_none(), "{text}");
+        assert_eq!(desk.app.bar_height(), 0.);
+        search(&mut desk, "");
+        assert!(desk.told(OFFER).is_some());
+    }
+    assert_eq!(desk.app.prefs.offers, 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_offer_does_not_hide_the_row_just_opened() {
+    let name = "the_offer_does_not_hide_the_row_just_opened";
+    if at_home(name).is_none() {
+        return;
+    }
+    let names: Vec<String> = (0..40).map(|n| format!("{n:02}.sh")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // The last row on screen, and one that was scrolled away from.
+    for away in [false, true] {
+        let file = platform::config().unwrap();
+        let _ = std::fs::remove_file(file.with_file_name("preferences.json"));
+        let mut desk = Desk::new("offer", &names);
+        desk.app.prefs.offers = 0;
+        desk.size = place::SMALLEST;
+        desk.frame(vec![]);
+        let (row, height) = desk.app.rows_shown(&desk.ctx);
+        for _ in 1..(height / row) as usize {
+            desk.press(Key::ArrowDown);
+        }
+        if away {
+            desk.app.scroll = Some(20. * row);
+        }
+        desk.frame(vec![]);
+        let before = desk.app.offset;
+        open_some(&mut desk, 5);
+        desk.frame(vec![]);
+        assert!(desk.told(OFFER).is_some());
+        let (_, less) = desk.app.rows_shown(&desk.ctx);
+        assert_eq!(less, height - actions::BAR);
+        if away {
+            assert_eq!(desk.app.offset, before);
+        } else {
+            let end = (desk.app.selected + 1) as f32 * row;
+            assert!(end > before + less, "the bar would not have hidden it");
+            assert!(end <= desk.app.offset + less + 0.5);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

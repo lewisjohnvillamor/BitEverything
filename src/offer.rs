@@ -1,10 +1,10 @@
 //! The question, asked once, whether to list first what is opened. Until it
-//! was asked the files opened are counted, and only that: a number says how
-//! many there were, nothing which.
+//! was asked the openings are counted, and only that: a number says how many
+//! there were, nothing of what.
 use super::*;
 use preferences::Preferences;
 
-/// How many files are opened before it is asked.
+/// How many times something is opened before it is asked.
 const ENOUGH: u8 = 5;
 /// In how many runs it is asked at most, while it is passed over. As many
 /// also stand for an answer.
@@ -34,7 +34,7 @@ impl Preferences {
 }
 
 impl App {
-    /// Count a file opened, until there are enough of them.
+    /// Count a file or folder opened, until there are enough of them.
     pub(super) fn count_opening(&mut self) {
         if self.prefs.may_offer() && self.prefs.openings < ENOUGH {
             self.prefs.openings += 1;
@@ -44,12 +44,13 @@ impl App {
     }
 
     /// Begin to ask if it is time and the full window with its list is `seen`.
-    pub(super) fn begin_offer(&mut self, seen: bool) {
+    pub(super) fn begin_offer(&mut self, ctx: &Context, seen: bool) {
         if self.offer != Offer::Waiting
             || !seen
             || self.quick
             || self.disk.is_some()
             || self.many()
+            || self.results.hits.is_empty()
             || self.dialog.is_some()
             || self.renaming.is_some()
             || self.prefs.openings < ENOUGH
@@ -61,21 +62,29 @@ impl App {
         if self.prefs.offers >= RUNS {
             self.prefs.settle_offer();
         }
+        let (row, height) = self.rows_shown(ctx);
+        let below = self.selected as f32 * row - self.offset;
         // Where it cannot be kept that it was asked, it would be for ever.
         self.offer = match self.prefs.save() {
             Ok(()) => Offer::Shown,
             Err(_) => Offer::Over,
         };
+        // The row just opened is not left behind the bar.
+        if self.offering() && (0. ..height).contains(&below) {
+            self.show_row(ctx);
+        }
     }
 
     /// Whether the question is at the foot of the table. The bar of a
-    /// selection takes its place for as long as that is there.
+    /// selection takes its place for as long as that is there, and a page that
+    /// says why nothing is listed needs the room.
     pub(super) fn offering(&self) -> bool {
         self.offer == Offer::Shown
             && !self.prefs.remember_opened
             && !self.quick
             && self.disk.is_none()
             && !self.many()
+            && !self.results.hits.is_empty()
     }
 
     /// The bar below the table that asks.

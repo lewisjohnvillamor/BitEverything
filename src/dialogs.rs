@@ -1062,6 +1062,10 @@ impl App {
         let rebuild = self.config != self.draft
             || self.options.keep_index != self.prefs.keep_index
             || self.options.low_memory != self.prefs.low_memory;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            // Also where it is being asked just now.
+            self.offer = offer::Offer::Over;
+        }
         self.prefs = self.options.clone();
         // The app that had the keys may be gone by now. If not, all else is
         // saved all the same.
