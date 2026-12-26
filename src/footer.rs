@@ -44,6 +44,13 @@ impl App {
                 rgb(0xc77512),
                 "Live updates limited · Refresh to sync".into(),
             )
+        } else if !s.checking.is_empty() {
+            let named = |path: &PathBuf| {
+                let place = self.locations.iter().find(|l| l.2 == *path);
+                place.map_or_else(|| path.display().to_string(), |l| l.0.clone())
+            };
+            let which = still_checked(&s.checking.iter().map(named).collect::<Vec<_>>());
+            (blue(), format!("{} indexed  ·  {which}", number(s.count)))
         } else if s.unwatched > 0 {
             (
                 rgb(0xc77512),
@@ -90,8 +97,11 @@ impl App {
         } else {
             status
         };
-        let unwatched = (!self.loading && !s.scanning && !s.watch_failed && !cut && unread == 0)
-            .then_some(s.unwatched);
+        let settled = !self.loading && !s.scanning && !s.watch_failed && !cut && unread == 0;
+        // The results of a search that was not finished are told of instead.
+        let checking =
+            settled && !self.results.partial && !stale && short == 0 && !s.checking.is_empty();
+        let unwatched = (settled && !checking).then_some(s.unwatched);
         // What the app itself takes, as Task Manager counts it. Processor
         // use is measured over the last two seconds or so, never less than
         // one, so that a moment's work does not read as all of it.
@@ -191,6 +201,10 @@ impl App {
             resp.on_hover_text(
                 "Files that came or changed since you searched, not looked into yet. More may match once they are read. After reading many it rests for up to a minute, so that the disk and processor stay free.",
             );
+        } else if checking {
+            resp.on_hover_text(format!(
+                "{text}\n\nAfter being away, what changed there may not show yet. The folders of your results and those that changed last are looked at first. A drive that comes and goes often is checked again after a pause of up to ten minutes. Refresh checks everything now.",
+            ));
         } else if status.size().x > room {
             resp.on_hover_text(text);
         }
@@ -228,6 +242,23 @@ impl App {
             }
         }
     }
+}
+
+// The locations that were away and are not compared with the disk since.
+fn still_checked(names: &[String]) -> String {
+    match names {
+        [one] => format!("checking {one}"),
+        all => format!("checking {} locations", all.len()),
+    }
+}
+
+#[test]
+fn a_drive_that_is_back_is_named() {
+    assert_eq!(still_checked(&["Backup".into()]), "checking Backup");
+    assert_eq!(
+        still_checked(&["a".into(), "b".into()]),
+        "checking 2 locations"
+    );
 }
 
 fn still_to_read(files: usize) -> String {
