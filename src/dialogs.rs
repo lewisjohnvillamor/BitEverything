@@ -375,6 +375,7 @@ impl App {
              and a word with a typing mistake is changed to the nearest one. Filters still count.",
         );
         ui.label("With folder:, a size is that of all a folder holds.");
+        ui.label("To search in one folder only, right-click it and choose Search in this folder.");
         ui.label(
             "content: reads text, PDF, Office and mail files under 64 MB. Scanned pages in a PDF \
              have no text to find.",
@@ -958,23 +959,6 @@ pub(super) fn folder_entry(
 }
 
 impl App {
-    pub fn bookmark(&mut self) {
-        if self.query.text.trim().is_empty() {
-            self.notify("Type a search to save it");
-            return;
-        }
-        let mut prefs = self.prefs.clone();
-        if let Some(i) = prefs.saved.iter().position(|s| s == &self.query.text) {
-            prefs.saved.remove(i);
-        } else {
-            prefs.saved.push(self.query.text.clone());
-        }
-        if prefs.save().is_ok() {
-            self.prefs = prefs
-        } else {
-            self.warn("Could not save searches")
-        }
-    }
     /// Show how a file begins. It is read away from the window, as a disk that
     /// sleeps or has gone can take long to answer.
     pub fn preview(&mut self, ctx: &Context, path: PathBuf) {

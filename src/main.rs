@@ -19,6 +19,8 @@ mod platform;
 mod preferences;
 mod quick;
 mod rename;
+mod saved;
+mod scope;
 mod selection;
 mod shell;
 mod sidebar;
@@ -65,6 +67,17 @@ const LIBRARY: [(&str, Icon, Option<Kind>); 8] = [
     ("Audio", Icon::Audio, Some(Kind::Audio)),
     ("Archives", Icon::Archive, Some(Kind::Archive)),
     ("Code", Icon::Code, Some(Kind::Code)),
+];
+/// The orders to choose from, each with whether it begins with the last.
+const SORTS: [(Sort, bool, &str); 8] = [
+    (Sort::Best, false, "Best match"),
+    (Sort::Modified, true, "Newest first"),
+    (Sort::Modified, false, "Oldest first"),
+    (Sort::Name, false, "Name A–Z"),
+    (Sort::Name, true, "Name Z–A"),
+    (Sort::Size, true, "Largest first"),
+    (Sort::Size, false, "Smallest first"),
+    (Sort::Location, false, "Location"),
 ];
 /// Whether the app has put its own window out of sight. No system says so
 /// in the same way.
@@ -131,6 +144,8 @@ enum Action {
     Rename,
     Trash,
     Properties,
+    // Search in this folder.
+    Within,
     Usage,
     Duplicates,
 }
@@ -478,14 +493,7 @@ impl App {
     /// the saved index, as Refresh does.
     fn restart(&mut self, fresh: bool) {
         self.locations = locations(&self.config);
-        if self
-            .query
-            .scope
-            .as_ref()
-            .is_some_and(|p| !self.locations.iter().any(|(_, _, v)| v == p))
-        {
-            self.query.scope = None;
-        }
+        self.settle_scope();
         self.query.limit = PAGE;
         // The new indexer waits for the previous one before it reuses or
         // removes the saved index.
@@ -1129,9 +1137,17 @@ impl App {
         // Everything below makes room for the line.
         let y = 98. + self.note_height();
         let mut start = x;
+        let kind = LIBRARY
+            .iter()
+            .find(|t| self.query.kind.is_some() && t.2 == self.query.kind)
+            .filter(|_| compact || !self.query.text.is_empty());
+        let both = kind.is_some() && self.query.scope.is_some();
         if !compact {
             let title = if self.results.loose && !self.query.text.is_empty() {
                 "Close matches"
+            } else if !self.query.text.is_empty() && both && w < 920. {
+                // The names of both filters need the room.
+                "Results"
             } else if !self.query.text.is_empty() {
                 "Search results"
             } else {
@@ -1156,19 +1172,19 @@ impl App {
         }
         let cy = if compact { y - 16. } else { y };
         let chips = w - if compact { 154. } else { 192. };
-        if self.query.kind.is_some() && (compact || !self.query.text.is_empty()) {
-            let name = LIBRARY.iter().find(|t| t.2 == self.query.kind).unwrap().0;
-            if chip(ui, &mut start, name, chips, cy) {
+        if let Some((name, ..)) = kind {
+            let end = if both {
+                start + (chips - start - 6.) / 2.
+            } else {
+                chips
+            };
+            if chip(ui, &mut start, name, None, end, cy) {
                 self.query.kind = None;
             }
         }
         if let Some(path) = &self.query.scope {
-            let name = self
-                .locations
-                .iter()
-                .find(|t| &t.2 == path)
-                .map_or("Folder", |t| t.0.as_str());
-            if chip(ui, &mut start, name, chips, cy) {
+            let (name, whole) = (self.place_name(path), path.display().to_string());
+            if chip(ui, &mut start, &name, Some(&whole), chips, cy) {
                 self.query.scope = None;
             }
         }
@@ -1219,16 +1235,7 @@ impl App {
         }
         Popup::menu(&resp).show(|ui| {
             ui.set_min_width(145.);
-            for (sort, desc, name) in [
-                (Sort::Best, false, "Best match"),
-                (Sort::Modified, true, "Newest first"),
-                (Sort::Modified, false, "Oldest first"),
-                (Sort::Name, false, "Name A–Z"),
-                (Sort::Name, true, "Name Z–A"),
-                (Sort::Size, true, "Largest first"),
-                (Sort::Size, false, "Smallest first"),
-                (Sort::Location, false, "Location"),
-            ] {
+            for (sort, desc, name) in SORTS {
                 if ui
                     .selectable_label(
                         self.query.sort == sort && self.query.descending == desc,
@@ -1344,8 +1351,16 @@ fn note(ui: &Ui, r: Rect, [text, whole]: [&str; 2], color: Color32) {
     resp.on_hover_text(whole);
 }
 
-fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
-    let width = (max - *x).min(114.);
+/// What the search is limited to, at `x` and not beyond `max`. The name of a
+/// folder gets more room, and its `whole` path when pointed at. Returns whether
+/// it is to be removed.
+fn chip(ui: &mut Ui, x: &mut f32, name: &str, whole: Option<&str>, max: f32, y: f32) -> bool {
+    let words = |ui: &Ui| {
+        let text = ui.painter().layout_no_wrap(name.into(), bold(12.), blue());
+        text.size().x + 31.
+    };
+    let most = whole.map_or(114., |_| words(ui).clamp(114., 220.));
+    let width = (max - *x).min(most);
     if width < 48. {
         return false;
     }
@@ -1375,7 +1390,13 @@ fn chip(ui: &mut Ui, x: &mut f32, name: &str, max: f32, y: f32) -> bool {
         )
         .on_hover_cursor(CursorIcon::PointingHand);
     accessible(ui, &resp, &format!("Remove {name} filter"), None);
-    resp.clicked()
+    let clicked = resp.clicked();
+    if let Some(whole) = whole {
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_description(whole));
+        resp.on_hover_text(whole);
+    }
+    clicked
 }
 
 /// What is saved where Windows ends the app without a word to the window
@@ -1568,6 +1589,11 @@ impl eframe::App for App {
                     };
                     if let Some([_, whole]) = self.corrected() {
                         label = format!("{whole} {label}");
+                    }
+                    if self.results.hits.is_empty()
+                        && let Some((_, why)) = self.scope_says()
+                    {
+                        label = format!("{label}. {why}");
                     }
                     if self.results.found_inside() > 0 {
                         let inside = self.results.found_inside();

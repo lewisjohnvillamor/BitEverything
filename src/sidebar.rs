@@ -1,4 +1,5 @@
 use super::*;
+use crate::saved::Keep;
 
 const RAIL: f32 = 56.;
 const FULL: f32 = 206.;
@@ -186,14 +187,15 @@ impl App {
                 self.switch_mode(ui.ctx(), true)
             }
             y += step;
-            let saved = self.prefs.saved.contains(&self.query.text);
+            let keeps = self.keeps();
+            let saved = matches!(keeps, Keep::Remove(_));
             if row(
                 ui,
                 y,
-                if saved {
-                    "Unsave search"
-                } else {
-                    "Save search"
+                match keeps {
+                    Keep::Remove(_) => "Unsave search",
+                    Keep::Order(_) => "Save this order",
+                    Keep::Save => "Save search",
                 },
                 Icon::Bookmark,
                 saved,
@@ -204,16 +206,30 @@ impl App {
                 self.bookmark()
             }
             y += step;
-            for name in &self.prefs.saved {
-                if row(ui, y, name, Icon::Search, *name == self.query.text).clicked() {
-                    self.disk = None;
-                    self.query = Query {
-                        text: name.clone(),
-                        ..Default::default()
-                    };
-                    self.focus = true;
+            let on = match keeps {
+                Keep::Remove(i) | Keep::Order(i) => Some(i),
+                Keep::Save => None,
+            };
+            let mut chosen = None;
+            for (i, saved) in self.prefs.saved.iter().enumerate() {
+                let active = self.disk.is_none() && on == Some(i);
+                let (place, whole) = (self.saved_place(saved), saved.whole());
+                let button = Nav {
+                    name: &saved.text,
+                    more: &place,
+                    whole: &whole,
+                    icon: saved.icon(),
+                    active,
+                };
+                if button.show(ui, y, step - 2., expanded).clicked() {
+                    chosen = Some(saved.query());
                 }
                 y += step;
+            }
+            if let Some(query) = chosen {
+                self.disk = None;
+                self.query = query;
+                self.focus = true;
             }
             ui.set_min_height(y - top + 4.);
         });
@@ -246,47 +262,94 @@ pub(super) fn nav_button(
     active: bool,
     expanded: bool,
 ) -> Response {
-    let r = if expanded {
-        rect(12., y, FULL - 24., height)
-    } else {
-        rect(10., y, 36., height)
-    };
-    let resp = ui
-        .interact(r, ui.auto_id_with("nav"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    ui.skip_ahead_auto_ids(1);
-    if resp.gained_focus() {
-        // At once: one Tab after another would stop a movement half way.
-        resp.scroll_to_me_animation(None, style::ScrollAnimation::none());
-    }
-    let p = ui.painter();
-    if active || resp.hovered() {
-        p.rect_filled(r, 8, if active { rgb(0xdfeeff) } else { rgb(0xecf0f5) });
-    }
-    symbol(
-        p,
-        pos2(if expanded { 34. } else { RAIL / 2. }, r.center().y),
-        19.,
-        if active { blue() } else { rgb(0x617087) },
+    let button = Nav {
+        name,
+        more: "",
+        whole: "",
         icon,
-    );
-    accessible(ui, &resp, name, Some(active));
-    if expanded {
-        clipped(
-            p,
-            pos2(54., r.center().y),
-            FULL - 78.,
+        active,
+    };
+    button.show(ui, y, height, expanded)
+}
+
+/// A row of the sidebar.
+struct Nav<'a> {
+    name: &'a str,
+    // Smaller, after the name.
+    more: &'a str,
+    // All there is to tell, when pointed at. The name where empty.
+    whole: &'a str,
+    icon: Icon,
+    active: bool,
+}
+
+impl Nav<'_> {
+    fn show(self, ui: &mut Ui, y: f32, height: f32, expanded: bool) -> Response {
+        let Self {
             name,
-            if active {
-                bold(14.)
-            } else {
-                FontId::proportional(14.)
-            },
-            if active { blue() } else { text_color() },
+            more,
+            whole,
+            icon,
+            active,
+        } = self;
+        let r = if expanded {
+            rect(12., y, FULL - 24., height)
+        } else {
+            rect(10., y, 36., height)
+        };
+        let resp = ui
+            .interact(r, ui.auto_id_with("nav"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        ui.skip_ahead_auto_ids(1);
+        if resp.gained_focus() {
+            // At once: one Tab after another would stop a movement half way.
+            resp.scroll_to_me_animation(None, style::ScrollAnimation::none());
+        }
+        let p = ui.painter();
+        if active || resp.hovered() {
+            p.rect_filled(r, 8, if active { rgb(0xdfeeff) } else { rgb(0xecf0f5) });
+        }
+        symbol(
+            p,
+            pos2(if expanded { 34. } else { RAIL / 2. }, r.center().y),
+            19.,
+            if active { blue() } else { rgb(0x617087) },
+            icon,
         );
-        resp
-    } else {
-        resp.on_hover_text(name)
+        accessible(ui, &resp, name, Some(active));
+        if !whole.is_empty() {
+            let about = whole.replace('\n', ", ");
+            ui.ctx()
+                .accesskit_node_builder(resp.id, |n| n.set_description(about));
+        }
+        if !expanded {
+            return resp.on_hover_text(if whole.is_empty() { name } else { whole });
+        }
+        let font = if active {
+            bold(14.)
+        } else {
+            FontId::proportional(14.)
+        };
+        let color = if active { blue() } else { text_color() };
+        let room = FULL - 78.;
+        let mut wide = room;
+        if !more.is_empty() {
+            // Each gets what the other leaves, and half at the least.
+            const GAP: f32 = 7.;
+            let small = FontId::proportional(12.);
+            let size = |text: &str, font| p.layout_no_wrap(text.into(), font, color).size().x;
+            let least = size(more, small.clone()).min((room - GAP) / 2.);
+            wide = size(name, font.clone()).min(room - GAP - least) + 1.;
+            let at = pos2(54. + wide + GAP, r.center().y + 0.5);
+            let faint = if active { blue() } else { muted() };
+            clipped(p, at, room - wide - GAP, more, small, faint);
+        }
+        clipped(p, pos2(54., r.center().y), wide, name, font, color);
+        if whole.is_empty() {
+            resp
+        } else {
+            resp.on_hover_text(whole)
+        }
     }
 }
 
@@ -301,7 +364,7 @@ fn sidebar_defaults_and_snap() {
     let restored: preferences::Preferences =
         serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
     assert!(restored.sidebar_expanded);
-    assert_eq!(restored.saved, ["invoice"]);
+    assert_eq!(restored.saved, [saved::Saved::from("invoice".to_owned())]);
     assert_eq!(restored.theme, "Dark");
 }
 

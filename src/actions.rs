@@ -344,6 +344,9 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, from: From) -> Option<
         };
         entry(ui, "Preview", key, Action::Preview);
         entry(ui, REVEAL, REVEAL_KEY, Action::Reveal);
+        if folder {
+            entry(ui, "Search in this folder", "", Action::Within);
+        }
         if folder && !inside {
             entry(ui, "Disk usage", &format!("{MOD} U"), Action::Usage);
         }
@@ -736,7 +739,12 @@ impl App {
         }
         let by_name = matches!(
             action,
-            Action::Copy | Action::CopyNames | Action::Rename | Action::Usage | Action::Duplicates
+            Action::Copy
+                | Action::CopyNames
+                | Action::Rename
+                | Action::Within
+                | Action::Usage
+                | Action::Duplicates
         );
         if !by_name && !self.all_reachable(&paths) {
             return;
@@ -814,6 +822,7 @@ impl App {
                 });
                 self.show_row(ctx);
             }
+            Action::Within => self.search_in(ctx, paths[0].clone()),
             Action::Usage => self.show_usage(ctx, Some(paths[0].clone())),
             Action::Duplicates => self.show_duplicates(ctx, Some(paths[0].clone())),
             Action::Trash => {
@@ -961,6 +970,7 @@ impl App {
             Ok(to) if to == renaming.path => {}
             Ok(to) => {
                 self.notify(format!("Renamed to {}", quoted(&to)));
+                self.follow_name(&renaming.path, &to);
                 if still {
                     self.renamed = Some((renaming.path, to));
                 }

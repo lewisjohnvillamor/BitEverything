@@ -34,6 +34,7 @@ enum Way {
     Tips,
     Settings,
     Clear,
+    Everywhere,
     Drive,
 }
 
@@ -92,6 +93,9 @@ fn an_empty_page_tells_where_was_searched() {
 impl App {
     /// Which places are searched, unless a whole drive is among them.
     pub(super) fn only_searched(&self) -> Option<String> {
+        if let Some(name) = self.scope_name() {
+            return Some(only_searched(&[&name]));
+        }
         let roots = &self.config.roots;
         if roots.is_empty() || roots.iter().any(|r| r.parent().is_none()) {
             return None;
@@ -197,12 +201,17 @@ impl App {
         if self.results.hits.is_empty() {
             let problem = self.results.problem.is_some();
             let left = self.pictures_left().map(|s| s.to_string());
-            let filter = self.query.kind.is_some() || self.query.scope.is_some();
+            let scoped = self.query.scope.is_some();
+            let filter = self.query.kind.is_some() || scoped;
+            let nowhere = problem || self.config.roots.is_empty();
+            let gone = self.scope_gone().filter(|_| !nowhere);
             let (title, sub): (_, String) = if problem {
                 (
                     "Check your search",
                     "The line under the search box says what to change.".into(),
                 )
+            } else if let Some(gone) = gone {
+                gone.says(&self.scope_name().unwrap_or_default())
             } else if self.loading || self.results.snapshot.scanning {
                 (
                     "Indexing folders…",
@@ -222,6 +231,14 @@ impl App {
                 (
                     "No files indexed",
                     "Check your locations and folder permissions in Settings.".into(),
+                )
+            } else if let Some(name) = self.scope_name()
+                && self.query.text.trim().is_empty()
+                && self.query.kind.is_none()
+            {
+                (
+                    "Nothing in this folder",
+                    format!("The index has no files or folders in {name}."),
                 )
             } else {
                 let places = self.only_searched();
@@ -244,34 +261,48 @@ impl App {
             let mut y = center.y + 21. + about.size().y;
             p.galley(center + vec2(0., 21.), about, muted());
             let busy = self.loading || self.results.snapshot.scanning || self.results.partial;
-            if busy && !problem {
+            if busy && !problem && gone.is_none() {
                 return;
             }
             y += 34.;
             let ways = if problem {
                 [Some(Way::Tips), None]
+            } else if let Some(gone) = gone {
+                let settings = gone.settings().then_some(Way::Settings);
+                [Some(Way::Everywhere), settings]
             } else if self.results.snapshot.count == 0 {
                 [Some(Way::Settings), None]
             } else {
-                let drive = title == "No matches" && self.only_searched().is_some();
-                [filter.then_some(Way::Clear), drive.then_some(Way::Drive)]
+                let drive = title == "No matches" && !scoped && self.only_searched().is_some();
+                let clear = match self.query.kind {
+                    None if scoped => Some(Way::Everywhere),
+                    kind => kind.map(|_| Way::Clear),
+                };
+                [clear, drive.then_some(Way::Drive)]
             };
             let ways: Vec<_> = ways.into_iter().flatten().collect();
-            let wide = ways.len() as f32 * 143. - 8.;
+            // As wide as the longest of their words needs.
+            let each = if matches!(ways.first(), Some(Way::Everywhere)) {
+                160.
+            } else {
+                135.
+            };
+            let wide = ways.len() as f32 * (each + 8.) - 8.;
             for (i, way) in ways.into_iter().enumerate() {
-                let x = center.x - wide / 2. + i as f32 * 143.;
+                let x = center.x - wide / 2. + i as f32 * (each + 8.);
                 let mut button = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(rect(x, y - 16., 135., 32.))
+                        .max_rect(rect(x, y - 16., each, 32.))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 let text = match way {
                     Way::Tips => "Search tips",
                     Way::Settings => "Open settings",
                     Way::Clear => "Clear filters",
+                    Way::Everywhere => "Search everywhere",
                     Way::Drive => "Add a drive",
                 };
-                if !action_sized(&mut button, text, i == 0, 135.).clicked() {
+                if !action_sized(&mut button, text, i == 0, each).clicked() {
                     continue;
                 }
                 match way {
@@ -279,6 +310,10 @@ impl App {
                     Way::Settings => self.settings(ui.ctx()),
                     Way::Clear => {
                         (self.query.kind, self.query.scope) = (None, None);
+                        self.focus = true;
+                    }
+                    Way::Everywhere => {
+                        self.query.scope = None;
                         self.focus = true;
                     }
                     Way::Drive => self.settings_at_locations(ui.ctx()),
