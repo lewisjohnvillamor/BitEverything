@@ -1,3 +1,30 @@
+biteverything (1.3.0) unstable; urgency=medium
+
+  * Your last 5 searches are listed below the empty search box, also after a
+    restart. They stay on your computer. Take one off, clear them all, or turn
+    this off in Settings.
+  * A kind such as Videos, or a folder, can be saved as a search without words.
+  * A saved or recent search in a folder goes with that folder when it is
+    renamed or moved on the same drive, also outside the app. On most USB
+    sticks and many network drives folders cannot be followed.
+  * On Windows and Linux, the preview shows photos as pictures and documents as
+    the text in them, and Left and Right go to the file before or after. On
+    Linux the pictures are JPEG, PNG and BMP.
+  * Typing mistakes in folder names are put right too: atals/readme finds the
+    readme in the folder Atlas.
+  * When a drive is back, the folders of the results on screen and those that
+    changed last are checked first. The footer names the drive until all of it
+    was checked.
+  * Quick search opened from the full window names the kind and the folder it
+    is limited to. Click one to take it off.
+  * An installer and a ZIP for Windows on ARM. They were tested automatically
+    on Windows 11, but nobody has seen the window on an ARM laptop yet. It
+    needs OpenGL. If the app does not open, install Microsoft's free OpenCL,
+    OpenGL and Vulkan Compatibility Pack from the Store.
+  * On Windows, the app no longer needs the Microsoft Visual C++ runtime.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sat, 26 Dec 2026 18:00:00 +0000
+
 biteverything (1.2.0) unstable; urgency=medium
 
   * Find duplicate files in a folder or everywhere, compared byte for byte,

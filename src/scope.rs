@@ -157,24 +157,37 @@ impl App {
             self.follow.later = to.map(|to| (from, to)).or(later);
             self.follow_scope();
         }
-        let follow = |all: &mut [saved::Saved]| {
+        type Same = fn(&saved::Saved, &saved::Saved) -> bool;
+        let follow = |all: &mut Vec<saved::Saved>, same: Same| {
             let mut any = false;
             for place in all.iter_mut().filter_map(|s| s.place.as_mut()) {
                 if let Some(new) = now(place) {
                     (*place, any) = (new, true);
                 }
             }
+            // One in a folder that had this name before is the same search now.
+            if any {
+                let mut kept: Vec<saved::Saved> = vec![];
+                for saved in all.drain(..) {
+                    if !kept.iter().any(|s| same(s, &saved)) {
+                        kept.push(saved);
+                    }
+                }
+                *all = kept;
+            }
             any
         };
-        if let Some(rested) = &mut self.recent.rested {
-            follow(std::slice::from_mut(rested));
+        if let Some(place) = self.recent.rested.as_mut().and_then(|r| r.place.as_mut())
+            && let Some(new) = now(place)
+        {
+            *place = new;
         }
         let mut recent = self.recent.all.clone();
-        if follow(&mut recent) {
+        if follow(&mut recent, recent::same) {
             self.set_recent(recent);
         }
         let mut saved = self.prefs.saved.clone();
-        if follow(&mut saved)
+        if follow(&mut saved, saved::Saved::alike)
             && let Err(e) = self.save_searches(saved)
         {
             self.warn(format!(

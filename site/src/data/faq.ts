@@ -14,7 +14,7 @@ export const HOME_FAQ: Faq[] = [
   },
   {
     q: "Which operating systems does it run on?",
-    a: "Windows 10 and 11 (installer or portable ZIP) and Linux on x64 and ARM64 (AppImage, .deb, .rpm or tarball). macOS on Apple silicon and Intel is a preview, not yet notarized by Apple. Windows users can also get it from the Microsoft Store.",
+    a: "Windows 10 and 11 (installer or portable ZIP) and Linux (AppImage, .deb, .rpm or tarball), both on x64 and ARM64. The Windows version for ARM64 is new and was tested automatically, but not yet on a real ARM laptop. macOS on Apple silicon and Intel is a preview, not yet notarized by Apple. Windows users can also get it from the Microsoft Store.",
   },
   {
     q: "How does it index a whole drive so fast?",
@@ -31,6 +31,14 @@ export const HOME_FAQ: Faq[] = [
   {
     q: "Can it find words in screenshots and photos?",
     a: "Yes, if you turn on Read words in pictures in Settings and pick the folders. It is off at first. Each picture is read once, on your computer, with the text recognition of Windows or macOS, or with tesseract on Linux. The words are saved on your computer in a file that is not encrypted, and Forget deletes them.",
+  },
+  {
+    q: "Does it remember what I searched for?",
+    a: "Your last 5 searches, so that you can go back to them from the empty search box. They are in a file on your computer that is not encrypted, without what was found or when. Take one off, clear them all, or turn Recent searches off in Settings, which deletes the file.",
+  },
+  {
+    q: "Can it show a file without opening it?",
+    a: "Yes, select it and press Space. On Windows and Linux, photos show as pictures, and PDF, Word, Excel and other documents as the text in them, without their layout. Windows shows the kinds of picture it can read itself, Linux JPEG, PNG and BMP. A Mac uses Quick Look.",
   },
   {
     q: "Can it find duplicate files?",

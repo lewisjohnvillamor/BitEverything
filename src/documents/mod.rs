@@ -115,7 +115,7 @@ pub fn text(
         Format::Pdf => pdf::text(&source, scratch, out),
         Format::Rtf => rtf::text(&source, out),
         Format::Ole => ole::text(&source, scratch, out),
-        Format::Mail => mail::text(&source, out),
+        Format::Mail => mail::text(&source, false, out),
         Format::Html => xml::html(&source, out),
     }
 }
@@ -152,26 +152,28 @@ pub fn beginning(
     if !known(extension) {
         return None;
     }
+    // What is read of these has more in it than text. A search does not mind,
+    // but nobody could read it.
+    if matches!(extension, "pages" | "numbers" | "key") {
+        return None;
+    }
     let format = format(extension, file)?;
     let len = file.metadata().map_or(0, |m| m.len());
     let mut held = Tidy::default();
     let read = || {
-        text(
-            format,
-            file,
-            len,
-            &mut Scratch::default(),
-            cancel,
-            &mut |piece| {
-                held.push(piece);
-                // One more tells that there is more.
-                if held.out.len() > most + 4 {
-                    Err(Stop::Enough)
-                } else {
-                    Ok(())
-                }
-            },
-        )
+        let out: Out = &mut |piece| {
+            held.push(piece);
+            // One more tells that there is more.
+            if held.out.len() > most + 4 {
+                Err(Stop::Enough)
+            } else {
+                Ok(())
+            }
+        };
+        match format {
+            Format::Mail => mail::text(&Source::new(file, len, cancel), true, out),
+            _ => text(format, file, len, &mut Scratch::default(), cancel, out),
+        }
     };
     // A document can be anything. Should one ever trip up the reader, it is a
     // file that could not be read.
@@ -390,6 +392,14 @@ mod tests {
         // What is no document is shown as the text it is.
         assert_eq!(begins("html", "<p>a", 9), None);
         assert_eq!(begins("key", "-----BEGIN", 9), None);
+        // Nor what would be signs between the words.
+        assert_eq!(begins("pages", "PK\u{3}\u{4} and more", 9), None);
+        // Of a mail what matters, by name, and not how it came here.
+        let mail = "Received: by 2002:a05 with SMTP\nDKIM-Signature: v=1;\n b=Ab9\n\
+            from: =?utf-8?Q?J=C3=BCrgen?= <j@x.org>\nTo: ana@x.org\nSubject: Tax\n\
+            MIME-Version: 1.0\nContent-Type: text/plain\n\nHello";
+        let shown = "From: J\u{fc}rgen <j@x.org>\nTo: ana@x.org\nSubject: Tax\nHello";
+        assert_eq!(begins("eml", mail, 1000), text(shown, false));
         std::fs::remove_file(&path).unwrap();
     }
 

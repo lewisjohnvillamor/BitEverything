@@ -1090,6 +1090,97 @@ fn the_keys_go_from_one_preview_to_the_next() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn the_button_for_the_next_file_stays_below_the_pointer() {
+    let mut desk = Desk::new("beneath", &["a.png", "b.txt", "c.txt"]);
+    let ctx = desk.ctx.clone();
+    for size in [
+        vec2(1080., 720.),
+        vec2(1366., 768.),
+        vec2(1440., 850.),
+        vec2(1920., 1000.),
+        vec2(2560., 1400.),
+    ] {
+        desk.size = size;
+        desk.app.unpick();
+        desk.app.action(&ctx, Action::Preview);
+        let next = desk.still("Next file");
+        for row in 1..3 {
+            desk.click(next);
+            desk.until(|app| app.previewing.is_none());
+            let path = desk.app.results.path(row);
+            assert!(
+                matches!(&desk.app.dialog, Some(Dialog::Preview(p, _)) if *p == path),
+                "{size}, row {row}"
+            );
+            assert_eq!(desk.still("Next file"), next, "{size}, row {row}");
+        }
+        desk.app.dialog = None;
+        desk.frame(vec![]);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_keys_go_on_from_a_preview_whose_file_left_the_list() {
+    let all = ["b.sh", "c.sh", "d.sh", "e.sh"];
+    let mut desk = Desk::new("adrift", &all);
+    desk.app.query.sort = Sort::Name;
+    desk.until(|app| !app.waiting);
+    let ctx = desk.ctx.clone();
+    let shown = |desk: &Desk| match &desk.app.dialog {
+        Some(Dialog::Preview(path, _)) => actions::name(path),
+        other => panic!("{other:?}"),
+    };
+    // The files in the list change while one is on show.
+    let change = |desk: &mut Desk, names: &[&str]| {
+        for name in names {
+            std::fs::write(desk.folder.join(name), "1").unwrap();
+        }
+        desk.names = names.iter().map(|n| n.to_string()).collect();
+        desk.index();
+        desk.until(|app| !app.waiting && app.results.total == names.len());
+    };
+    desk.app.action(&ctx, Action::Preview);
+    desk.press(Key::ArrowRight);
+    assert_eq!(shown(&desk), "c.sh");
+    change(&mut desk, &["b.sh", "d.sh", "e.sh"]);
+    assert_eq!(shown(&desk), "c.sh");
+    assert!(desk.told("Next file").is_some());
+    // The one now in its place, and on from there.
+    for (key, name) in [
+        (Key::ArrowRight, "d.sh"),
+        (Key::ArrowRight, "e.sh"),
+        (Key::ArrowLeft, "d.sh"),
+        (Key::ArrowLeft, "b.sh"),
+    ] {
+        desk.press(key);
+        assert_eq!(shown(&desk), name);
+    }
+    // The first row, never picked, while results still come in: another file
+    // is above it then.
+    for (left, name) in [
+        (&["a.sh", "b.sh", "c.sh"][..], "c.sh"),
+        // And where it is gone altogether.
+        (&["c.sh", "d.sh"], "c.sh"),
+    ] {
+        desk.app.dialog = None;
+        desk.app.unpick();
+        desk.app.row_focus = false;
+        change(&mut desk, &all);
+        desk.app.action(&ctx, Action::Preview);
+        assert_eq!(shown(&desk), "b.sh");
+        assert!(!desk.app.selection.chosen());
+        desk.app.row_focus = false;
+        desk.app.results.partial = true;
+        change(&mut desk, left);
+        assert_eq!(desk.app.selected, 0);
+        desk.press(Key::ArrowRight);
+        assert_eq!(shown(&desk), name);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn up_and_down_go_past_a_picture_that_cannot_be_shown() {
     let mut desk = Desk::new("past", &["a.png", "b.png", "c.png"]);
     let ctx = desk.ctx.clone();
@@ -2581,6 +2672,157 @@ fn a_recent_search_is_had_back_by_keys_and_by_pointer() {
     assert_eq!(desk.app.query.text, "tax");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_search_box_has_the_keys_once_it_is_gone_to() {
+    if at_home("the_search_box_has_the_keys_once_it_is_gone_to").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("box", &["a.sh", "b.sh"]);
+    desk.app.prefs.recent_searches = true;
+    desk.app.set_recent(vec!["tax".to_owned().into()]);
+    let title = "Recent searches";
+    let find = Event::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    for escape in [false, true] {
+        // Another each time, as twice on one opens it.
+        desk.click(desk.row(usize::from(escape)));
+        assert!(desk.app.row_focus && desk.painted(title).is_none());
+        if escape {
+            desk.press(Key::Escape);
+        } else {
+            desk.frame(vec![find.clone()]);
+            assert!(desk.painted(title).is_some());
+            desk.press(Key::Escape);
+        }
+        settled(&mut desk);
+        assert!(!desk.app.row_focus);
+        // Neither key is for the row clicked before.
+        desk.press(Key::Delete);
+        assert!(desk.app.dialog.is_none(), "{:?}", desk.app.dialog);
+        desk.frame(vec![stroke(Key::Space), Event::Text(" ".into())]);
+        assert!(desk.app.dialog.is_none(), "{:?}", desk.app.dialog);
+        assert_eq!(desk.app.query.text, " ");
+        desk.app.query = Query::default();
+        settled(&mut desk);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn down_brings_recent_searches_again_the_next_time_quick_search_is_called() {
+    let name = "down_brings_recent_searches_again_the_next_time_quick_search_is_called";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("again", &["a.sh", "b.sh"]);
+    let called = Arc::new(AtomicBool::new(false));
+    desk.app.called = Some(called.clone());
+    desk.app.prefs.recent_searches = true;
+    desk.app.set_recent(vec!["tax".to_owned().into()]);
+    desk.size = vec2(500., 310.);
+    let title = "Recent searches";
+    // Put away by Escape, and by going past its last row.
+    for keys in [&[Key::Escape][..], &[Key::ArrowDown]] {
+        called.store(true, Ordering::Release);
+        settled(&mut desk);
+        desk.press(Key::ArrowDown);
+        assert!(desk.painted(title).is_some());
+        for key in keys {
+            desk.press(*key);
+        }
+        assert!(desk.painted(title).is_none());
+        desk.press(Key::Escape);
+        desk.minimized = true;
+        desk.frame(vec![]);
+        desk.minimized = false;
+    }
+    called.store(true, Ordering::Release);
+    settled(&mut desk);
+    desk.press(Key::ArrowDown);
+    assert!(desk.painted(title).is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_is_listed_once_when_its_folder_takes_the_name_of_another() {
+    let name = "a_search_is_listed_once_when_its_folder_takes_the_name_of_another";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("twice", &["a.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let [site, new] = ["Site", "Site new"].map(|n| desk.folder.join(n));
+    let tax = |place: &Path| saved::Saved {
+        place: Some(place.to_owned()),
+        ..saved::Saved::from("tax".to_owned())
+    };
+    let other = saved::Saved::from("tax".to_owned());
+    let all = vec![tax(&new), other.clone(), tax(&site)];
+    desk.app.set_recent(all.clone());
+    desk.app.save_searches(all).unwrap();
+    desk.app.follow_name(&new, &site);
+    let once = [tax(&site), other];
+    assert!(desk.app.recent.all == once && desk.app.prefs.saved == once);
+    desk.app.finish_recent();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recent_searches_that_cannot_be_deleted_are_not_said_to_be_off() {
+    let name = "recent_searches_that_cannot_be_deleted_are_not_said_to_be_off";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("held", &["a.sh"]);
+    let ctx = desk.ctx.clone();
+    desk.app.prefs.recent_searches = true;
+    desk.app.prefs.save().unwrap();
+    // A folder in its place cannot be deleted, as a file that is held.
+    let file = preferences::local("recent.json").unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    desk.app.settings(&ctx);
+    desk.app.options.recent_searches = false;
+    let why = desk.app.save_options(&ctx).unwrap_err();
+    assert!(
+        why.starts_with("Could not delete recent searches."),
+        "{why}"
+    );
+    let on = |desk: &Desk| {
+        let saved = file.with_file_name("preferences.json");
+        let saved = std::fs::read_to_string(saved).unwrap();
+        assert_eq!(
+            saved.contains("\"recent_searches\": true"),
+            desk.app.prefs.recent_searches
+        );
+        desk.app.prefs.recent_searches
+    };
+    assert!(on(&desk));
+    // It can be once nothing is in the way, and what is said is so.
+    std::fs::remove_dir_all(&file).unwrap();
+    desk.app.set_recent(vec!["tax".to_owned().into()]);
+    desk.app.save_options(&ctx).unwrap();
+    assert!(!on(&desk) && !file.exists());
+    desk.app.finish_recent();
+    // Where the preferences cannot be saved after that, the searches stay.
+    desk.app.prefs.recent_searches = true;
+    desk.app.set_recent(vec!["tax".to_owned().into()]);
+    desk.until(|_| file.exists());
+    let saved = file.with_file_name("preferences.json");
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::create_dir_all(saved.join("in the way")).unwrap();
+    desk.app.options.recent_searches = false;
+    assert!(desk.app.save_options(&ctx).is_err());
+    desk.until(|_| file.exists());
+    assert_eq!(recent(&desk), ["tax"]);
+    desk.app.finish_recent();
+}
+
 #[test]
 fn quick_search_names_the_kind_it_is_limited_to() {
     let mut desk = Desk::new("kind", &[]);
@@ -2849,6 +3091,7 @@ fn a_folder_found_elsewhere_does_not_close_disk_usage() {
         &[("Reports", &["tax.sh"]), ("Papers", &["tax.sh"])],
     );
     let [from, to, on] = ["Reports", "Papers", "Third"].map(|n| desk.folder.join(n));
+    std::fs::create_dir_all(&to).unwrap();
     let Some(mark) = biteverything::moves::mark(&to) else {
         println!("behind: folders cannot be told apart here");
         return;

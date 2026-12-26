@@ -147,6 +147,7 @@ fn begin(program: &Path, room: [u32; 2]) -> io::Result<Running> {
     {
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        machine::step_off(&mut command);
     }
     #[cfg(unix)]
     {
@@ -175,7 +176,9 @@ fn begin(program: &Path, room: [u32; 2]) -> io::Result<Running> {
 
 /// The picture in `file`, no larger than `room`, unpacked by `program`, which
 /// has to call `serve` when its first argument is `ASK`. Holds on to `pass`
-/// only while the file is read. Given up soon after `stop` says.
+/// only while the file is read. Given up soon after `stop` says, but not
+/// before a disk that does not answer lets go of the file: the caller counts
+/// how many wait for it.
 pub fn look(
     program: &Path,
     mut file: File,
@@ -209,17 +212,23 @@ pub fn look(
             let _ = tx.send(answer(&mut output, room));
         }
     });
-    begun.ok()?;
+    let reader = begun.ok()?;
     let mut fed = None;
-    while !stop() && fed.is_none_or(|at: Instant| at.elapsed() < LONGEST) {
+    let photo = loop {
+        if stop() || fed.is_some_and(|at: Instant| at.elapsed() >= LONGEST) {
+            break None;
+        }
         match rx.recv_timeout(STEP) {
             Ok(None) if fed.is_none() => fed = Some(Instant::now()),
-            Ok(photo) => return photo,
+            Ok(photo) => break photo,
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Disconnected) => break None,
         }
-    }
-    None
+    };
+    // Without the helper there is only the disk left to wait for.
+    drop(running);
+    let _ = reader.join();
+    photo
 }
 
 /// The largest size of the same shape that fits in `room`, never larger than

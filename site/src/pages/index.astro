@@ -28,6 +28,7 @@ const groups: Group[] = [
       { term: "Starts where it left off", text: "On Windows, the NTFS change journal catches up at launch." },
       { term: "Low-memory mode", text: "179 million entries in 45 MB of its own memory." },
       { term: "Lets go of USB drives", text: "On Windows, eject one while the app runs." },
+      { term: "Checks a returned drive in order", text: "First the folders of your results and those that changed last." },
     ],
   },
   {
@@ -38,8 +39,10 @@ const groups: Group[] = [
       { term: "`regex:` patterns", text: "With its own engine." },
       { term: "`content:` search", text: "Inside documents and text, only when you ask." },
       { term: "Ignores accents", text: "`resume` finds résumé." },
-      { term: "Forgives typing mistakes", text: "If nothing matches, `invocie` finds invoice." },
+      { term: "Forgives typing mistakes", text: "If nothing matches, `invocie` finds invoice. Folder names count too." },
+      { term: "Your last 5 searches", text: "Below the empty search box, until you clear them or turn it off." },
       { term: "One place at a time", text: "Pick a folder under Locations." },
+      { term: "Saved searches keep up", text: "They follow a folder renamed or moved on the same drive." },
     ],
   },
   {
@@ -47,6 +50,7 @@ const groups: Group[] = [
     icon: "keyboard",
     items: [
       { term: "Quick search", text: "Ctrl+Shift+Space over any app (Cmd on a Mac). On Wayland, bind `biteverything --quick`." },
+      { term: "Preview with Space", text: "Photos as pictures, documents as their text. Quick Look on a Mac." },
       { term: "`bite` on the command line", text: "", code: "bite invoice ext:pdf" },
       { term: "Find duplicates", text: "Compares every byte. One copy always stays." },
       { term: "Says what has a file open", text: "On Windows, when it cannot be renamed or moved." },
@@ -103,7 +107,7 @@ const [searching, indexing, everyDay, privacy] = [groups[1], groups[0], groups[2
       </div>
       <div class="lg:col-start-1 lg:row-start-2 lg:pt-4">
         <ul class="border-t pt-4 text-sm" aria-label="Systems">
-          <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11</li>
+          <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11, x64 and ARM64</li>
           <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="terminal" size={18} class="text-muted-foreground" />Linux, x64 and ARM64</li>
           <li class="flex min-h-11 items-center gap-2.5 sm:min-h-8"><Icon name="laptop" size={18} class="text-muted-foreground" /><a class="link" href="/download/#macos">macOS preview</a></li>
         </ul>
@@ -233,7 +237,7 @@ const [searching, indexing, everyDay, privacy] = [groups[1], groups[0], groups[2
     </div>
     <nav aria-label="Downloads by system" class="mt-6 border-t pt-2">
       <ul class="flex flex-wrap gap-x-8">
-        <li><a href="/download/#windows" class="link inline-flex min-h-11 items-center gap-2"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11</a></li>
+        <li><a href="/download/#windows" class="link inline-flex min-h-11 items-center gap-2"><Icon name="monitor" size={18} class="text-muted-foreground" />Windows 10 and 11, x64 and ARM64</a></li>
         <li><a href="/download/#linux" class="link inline-flex min-h-11 items-center gap-2"><Icon name="terminal" size={18} class="text-muted-foreground" />Linux, x64 and ARM64</a></li>
         <li><a href="/download/#macos" class="link inline-flex min-h-11 items-center gap-2"><Icon name="laptop" size={18} class="text-muted-foreground" />macOS preview</a></li>
       </ul>

@@ -10,7 +10,7 @@ A release is built by [.github/workflows/release.yml](../.github/workflows/relea
    - `packaging/linux/io.github.lewisjohnvillamor.BitEverything.metainfo.xml`: a `<release>` at the top of the list, with the day and a sentence or two. Linux app stores show it.
    - `site/src/config.ts`: `APP_VERSION`, which the website shows.
 
-   If `docs/privacy.md` changed since the last release, set its **Effective** date to the day of the release. For 1.2.0 it did. Nothing checks this.
+   If `docs/privacy.md` changed since the last release, set its **Effective** date to the day of the release. For 1.3.0 it did. Nothing checks this.
 2. Commit and push to `main`.
 3. Run [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) by hand on that commit with **pictures** ticked, and wait for it to pass. The Release workflow does not test reading the words in pictures, on Windows, on macOS or from inside the Store package. Run [Flatpak](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/flatpak.yml) and [AUR packages](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/aur.yml) by hand on the same commit too. The Release workflow does not wait for either.
 4. Tag that commit and push the tag:

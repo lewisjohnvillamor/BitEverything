@@ -263,6 +263,7 @@ impl Helper {
                 &mut command,
                 CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS,
             );
+            machine::step_off(&mut command);
         }
         #[cfg(unix)]
         command.current_dir("/");
