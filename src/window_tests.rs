@@ -2358,3 +2358,107 @@ fn quick_search_names_the_kind_it_is_limited_to() {
     desk.until(|app| !app.waiting);
     assert!(desk.painted("Only").is_none());
 }
+
+// A slow frame can have the words and the key after them at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn keys_after_words_in_one_frame_are_for_the_files_and_not_the_list() {
+    if at_home("keys_after_words_in_one_frame_are_for_the_files_and_not_the_list").is_none() {
+        return;
+    }
+    let mut desk = Desk::new("hasty", &["tax 1.sh", "tax 2.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let ctx = desk.ctx.clone();
+    for quick in [false, true] {
+        for open in [true, false] {
+            desk.app.switch_mode(&ctx, quick);
+            desk.app.query = Query::default();
+            desk.app.set_recent(vec!["old".to_owned().into()]);
+            settled(&mut desk);
+            if open {
+                desk.app.open_recent();
+                desk.frame(vec![]);
+                assert!(desk.painted("Recent searches").is_some());
+            }
+            desk.frame(vec![Event::Text("tax".into()), stroke(Key::ArrowDown)]);
+            desk.frame(vec![lift(Key::ArrowDown)]);
+            settled(&mut desk);
+            assert!(desk.painted("Recent searches").is_none());
+            assert_eq!(desk.app.query.text, "tax", "{quick} {open}");
+            desk.app.query = Query::default();
+            desk.app.focus = true;
+            settled(&mut desk);
+            if open {
+                desk.app.open_recent();
+                desk.frame(vec![]);
+                assert!(desk.painted("Recent searches").is_some());
+            }
+            desk.frame(vec![Event::Text("tax".into()), stroke(Key::Enter)]);
+            desk.until(|app| !app.waiting && app.held_back.is_none());
+            assert!(desk.asked().is_some(), "{quick} {open}");
+            desk.app.dialog = None;
+            desk.frame(vec![lift(Key::Enter)]);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_left_on_screen_is_there_after_a_crash() {
+    let name = "a_search_left_on_screen_is_there_after_a_crash";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("crash", &["tax 2025.sh", "invoice.sh"]);
+    desk.app.prefs.recent_searches = true;
+    let file = platform::config().unwrap().with_file_name("recent.json");
+    let kept = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    rest_on(&mut desk, "tax");
+    desk.until(|_| kept(&file).contains("\"tax\""));
+    // The list has it only once it is known to be whole.
+    assert_eq!(recent(&desk), [""; 0]);
+    // Words that were only a part of others leave the file again.
+    desk.app.query.text = "tax 2025".into();
+    desk.until(|_| !file.exists());
+    rest_on(&mut desk, "tax 2025");
+    desk.until(|_| kept(&file).contains("\"tax 2025\""));
+    // Some taken away again, it is still the one looked for.
+    desk.app.query.text = "tax 20".into();
+    desk.frame(vec![]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(kept(&file).contains("\"tax 2025\""));
+    // Off, nothing is written.
+    desk.app.prefs.recent_searches = false;
+    desk.app.settle_recent();
+    desk.until(|_| !file.exists());
+    rest_on(&mut desk, "invoice");
+    desk.frame(vec![]);
+    desk.app.finish_recent();
+    assert!(!file.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_is_kept_as_the_window_is_put_away_and_not_for_the_time_it_is() {
+    let name = "a_search_is_kept_as_the_window_is_put_away_and_not_for_the_time_it_is";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = Desk::new("away", &["tax.sh", "invoice.sh"]);
+    desk.app.prefs.recent_searches = true;
+    rest_on(&mut desk, "tax");
+    desk.minimized = true;
+    desk.frame(vec![]);
+    assert_eq!(recent(&desk), ["tax"]);
+    desk.minimized = false;
+    // Looked at for no time at all, and then put away for long.
+    desk.app.query.text = "inv".into();
+    settled(&mut desk);
+    desk.minimized = true;
+    desk.frame(vec![]);
+    desk.frame(vec![]);
+    assert!(desk.app.recent.since.is_none());
+    desk.minimized = false;
+    desk.press(Key::Escape);
+    assert_eq!(recent(&desk), ["tax"]);
+}

@@ -32,6 +32,10 @@ pub(super) struct Recent {
     /// The newest first.
     pub all: Vec<Saved>,
     writer: Option<Writer>,
+    // What the file has, or will once it is written: `all`, and before them
+    // the search on screen once that rested, in case the app does not live to
+    // see it done with.
+    written: Vec<Saved>,
     /// Since when the search on screen is as it is, unless it is done with.
     pub since: Option<Instant>,
     // One that rested, of which it is not yet known whether more is to come.
@@ -68,10 +72,12 @@ fn worth(saved: &Saved) -> bool {
         && saved.place.as_ref().is_none_or(|p| p.to_str().is_some())
 }
 
-/// Whether both are one search. Capitals make no difference to what is found.
+/// Whether both are one search. Capitals make no difference to what is found,
+/// but for a pattern: \D is not \d.
 fn same(a: &Saved, b: &Saved) -> bool {
     let text = |s: &Saved| s.text.to_lowercase();
-    (a.kind, &a.place) == (b.kind, &b.place) && text(a) == text(b)
+    (a.kind, &a.place) == (b.kind, &b.place)
+        && (a.text == b.text || text(a) == text(b) && !text(a).contains("regex:"))
 }
 
 /// Put `new` first in `all`, once, and let go of the oldest.
@@ -214,6 +220,7 @@ impl App {
         }
         if let Ok(path) = file() {
             let (all, told) = load(&path);
+            self.recent.written.clone_from(&all);
             self.recent.all = all;
             if let Some(told) = told {
                 self.warn(told);
@@ -223,7 +230,11 @@ impl App {
 
     /// Have these as the recent searches, here and in the file.
     pub(super) fn set_recent(&mut self, all: Vec<Saved>) {
-        self.recent.all = all;
+        self.recent.all.clone_from(&all);
+        self.write_recent(all);
+    }
+
+    fn write_recent(&mut self, all: Vec<Saved>) {
         let path = match file() {
             Ok(path) => path,
             Err(e) => return self.warn(format!("Could not save recent searches. {e}")),
@@ -238,7 +249,29 @@ impl App {
             })
         });
         if let Some(tx) = &writer.tx {
-            let _ = tx.send(self.recent.all.clone());
+            let _ = tx.send(all.clone());
+        }
+        self.recent.written = all;
+    }
+
+    /// Have the search on screen in the file once it rested, and out of it when
+    /// it was only a part of another. Called with every frame.
+    pub(super) fn hold_recent(&mut self, ctx: &Context) {
+        if !self.prefs.recent_searches || preferences::unread() {
+            return;
+        }
+        // Put away, a search does not grow old.
+        let since = *self.recent.since.get_or_insert_with(Instant::now);
+        let left = REST.saturating_sub(since.elapsed());
+        if !left.is_zero() && !self.asked.text.is_empty() {
+            ctx.request_repaint_after(left);
+        }
+        let mut all = self.recent.all.clone();
+        if let Some(now) = self.at_rest().or_else(|| self.recent.rested.clone()) {
+            put_first(&mut all, now);
+        }
+        if all != self.recent.written {
+            self.write_recent(all);
         }
     }
 
@@ -272,7 +305,8 @@ impl App {
     fn at_rest(&self) -> Option<Saved> {
         let long = self.recent.since.is_some_and(|s| s.elapsed() >= REST);
         let found = !self.waiting && self.results.total > 0 && self.results.corrected.is_none();
-        Some(Saved::of(&self.asked)).filter(|s| long && found && worth(s))
+        let now = (long && found).then(|| Saved::of(&self.asked));
+        now.filter(worth)
     }
 
     /// The search on screen is about to be another.
@@ -310,6 +344,9 @@ impl App {
     /// Wait until the last of it is written.
     pub(super) fn finish_recent(&mut self) {
         self.leave_recent();
+        if self.prefs.recent_searches && self.recent.written != self.recent.all {
+            self.write_recent(self.recent.all.clone());
+        }
         self.recent.writer = None;
     }
 
@@ -333,8 +370,13 @@ impl App {
     }
 
     /// The keys that are for the list: Down from the empty box goes to it, and
-    /// from its last row on to the files.
-    pub(super) fn recent_keys(&mut self, ctx: &Context, editor: Id) {
+    /// from its last row on to the files. None is where words came `early`, in
+    /// the same frame, as the box is not empty then.
+    pub(super) fn recent_keys(&mut self, ctx: &Context, editor: Id, early: bool) {
+        if early {
+            self.recent.open = false;
+            return;
+        }
         let key = |code| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, code));
         let focused = ctx.memory(|m| m.focused());
         if !self.recent.open {
@@ -602,6 +644,12 @@ mod tests {
         };
         put_first(&mut all, images);
         assert_eq!(words(&all), ["d", "d", "f", "e", "c"]);
+        // Capitals tell two patterns apart: one is digits, one all but them.
+        let mut patterns = vec![];
+        for text in [r"regex:^\d+$", r"regex:^\D+$", r"regex:^\D+$"] {
+            put_first(&mut patterns, text.to_owned().into());
+        }
+        assert_eq!(words(&patterns), [r"regex:^\D+$", r"regex:^\d+$"]);
         let kept = all.clone();
         for text in ["", "  ", "a\u{7}b", &"x".repeat(LONGEST + 1)] {
             put_first(&mut all, text.to_owned().into());

@@ -777,7 +777,7 @@ impl App {
         }
         let editor = Id::new(if self.quick { "quick" } else { "search" });
         let early = self.typed_before(ctx, editor);
-        self.recent_keys(ctx, editor);
+        self.recent_keys(ctx, editor, early);
         let cmd = Modifiers::COMMAND;
         if key(cmd, Key::B) && !self.quick {
             self.set_sidebar(!self.prefs.sidebar_expanded);
@@ -1555,6 +1555,9 @@ impl eframe::App for App {
         let first = std::mem::take(&mut self.initial);
         let away = out_of_sight(ctx);
         self.worker.show(!away);
+        if away {
+            self.leave_recent();
+        }
         self.begin_offer(ctx, !away && !first);
         // Moving in the text typed gives the keys back to the search box.
         let typing = [
@@ -1634,6 +1637,9 @@ impl eframe::App for App {
                 // A filter chosen below the search box.
                 self.ask();
                 self.catch_up(ctx);
+                if !away {
+                    self.hold_recent(ctx);
+                }
 
                 // The window cannot be seen when the app starts at sign-in.
                 self.messages(ui, w, h, !away && !first);
