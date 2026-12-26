@@ -533,7 +533,7 @@ impl App {
             }
             got => {
                 disk.areas.clear();
-                let scanning = self.loading || (snapshot.scanning && !snapshot.restored);
+                let scanning = self.first_scan();
                 let nowhere = self.config.roots.is_empty();
                 let empty = !scanning && (nowhere || snapshot.count == 0);
                 // A blink before the first answer is not worth a word.

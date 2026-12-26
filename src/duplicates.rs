@@ -163,8 +163,8 @@ impl Duplicates {
         !self.groups.is_empty()
     }
 
-    // Look for them all anew.
-    fn again(&mut self) {
+    /// Look for them all anew.
+    pub(super) fn again(&mut self) {
         self.work = None;
         self.state = State::Waiting;
         self.groups.clear();
@@ -418,9 +418,11 @@ impl App {
         if !from_usage {
             self.show_usage(ctx, at.clone());
         }
+        let scanning = self.first_scan();
         if let Some(disk) = &mut self.disk {
-            // What was found here before is still good.
-            let kept = disk.kept.take().filter(|k| k.at == at);
+            // What was found here before is still good, but not beside an
+            // index that lacks what is still to be read.
+            let kept = disk.kept.take().filter(|k| k.at == at && !scanning);
             disk.duplicates = Some(match kept {
                 Some(mut kept) => {
                     kept.catch_up(&self.results.snapshot);
@@ -543,7 +545,7 @@ impl App {
     pub(super) fn duplicates_view(&mut self, ui: &mut Ui, view: &mut Duplicates, w: f32, h: f32) {
         let ctx = ui.ctx().clone();
         let snapshot = self.results.snapshot.clone();
-        let scanning = self.loading || (snapshot.scanning && !snapshot.restored);
+        let scanning = self.first_scan();
         if view.state == State::Waiting && !scanning {
             let least = SIZES.iter().find(|s| s.0 == view.least);
             let least = least.map_or(SIZES[0].1, |s| s.1);

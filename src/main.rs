@@ -496,11 +496,19 @@ impl App {
         self.worker = Worker::new(window, album, config, query, keep, low, fresh, before);
         #[cfg(windows)]
         tray::before_the_end(last(&self.worker, &self.album));
+        self.forget_results();
+    }
+
+    /// Show nothing of what the indexer before had until the new one tells.
+    fn forget_results(&mut self) {
         self.asked = self.query.clone();
         self.results = Results::default();
-        // They are to be looked for anew, too.
+        // Duplicates are to be looked for anew, too.
         if let Some(disk) = &mut self.disk {
             disk.kept = None;
+            if let Some(view) = &mut disk.duplicates {
+                view.again();
+            }
         }
         (self.longer, self.held, self.unread) = (None, None, None);
         self.unpick();
@@ -552,6 +560,12 @@ impl App {
                 self.pick_all();
             }
         }
+    }
+
+    /// Whether the index cannot tell yet what there is.
+    fn first_scan(&self) -> bool {
+        let snapshot = &self.results.snapshot;
+        self.loading || (snapshot.scanning && !snapshot.restored)
     }
 
     /// How many files that came or changed are still to be read. Where one

@@ -146,8 +146,8 @@ impl Desk {
         }
     }
 
-    // Where words are painted that need not be told of, the topmost if several are.
-    fn painted(&mut self, text: &str) -> Option<Rect> {
+    // All that a frame paints, the topmost last.
+    fn shapes(&mut self) -> Vec<Shape> {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             ..Default::default()
@@ -156,8 +156,13 @@ impl Desk {
         let shown = self.ctx.run(input, |ctx| {
             app.update(ctx, &mut eframe::Frame::_new_kittest());
         });
-        shown.shapes.iter().rev().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == text => Some(s.shape.visual_bounding_rect()),
+        shown.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    // Where words are painted that need not be told of, the topmost if several are.
+    fn painted(&mut self, text: &str) -> Option<Rect> {
+        self.shapes().iter().rev().find_map(|s| match s {
+            Shape::Text(t) if t.galley.text() == text => Some(s.visual_bounding_rect()),
             _ => None,
         })
     }
@@ -360,8 +365,8 @@ fn the_search_tips_are_as_wide_as_they_are_set_to() {
 }
 
 #[test]
-fn quick_search_writes_a_folder_as_the_list_does() {
-    let mut desk = Desk::new("homely", &["a.sh"]);
+fn quick_search_shows_a_file_as_the_list_does() {
+    let mut desk = Desk::new("homely", &["a.pdf"]);
     desk.app.home = desk.folder.parent().map(Path::to_owned);
     let folder = desk.folder.file_name().unwrap().to_str().unwrap();
     let short = Path::new("~").join(folder).display().to_string();
@@ -369,6 +374,10 @@ fn quick_search_writes_a_folder_as_the_list_does() {
         desk.app.quick = quick;
         desk.frame(vec![]);
         assert!(desk.painted(&short).is_some(), "quick: {quick}");
+        // The band on the icon of a PDF.
+        let red = rgb(0xe94b4e);
+        let band = |s: &Shape| matches!(s, Shape::Rect(r) if r.fill == red);
+        assert!(desk.shapes().iter().any(band), "quick: {quick}");
     }
 }
 
@@ -1140,6 +1149,39 @@ fn escape_is_for_what_is_selected_before_it_leaves() {
     desk.app.close_usage();
     desk.app.show_usage(&ctx, None);
     assert!(desk.app.disk.as_ref().unwrap().kept.is_none());
+}
+
+#[test]
+fn duplicates_are_looked_for_anew_after_a_refresh() {
+    let mut desk = duplicates("refresh", &[("a.sh", 1, 9), ("b.sh", 1, 5)]);
+    let (ctx, index) = (desk.ctx.clone(), desk.app.results.snapshot.clone());
+    let found = "1 group, up to 1.0 MB can be freed";
+    desk.app.show_usage(&ctx, None);
+    desk.app.show_duplicates(&ctx, None);
+    // The view is left before the new index tells anything, or stays open.
+    for leave in [true, false] {
+        wait_for(&mut desk, found);
+        // As Refresh does, but not with the saved index of who runs this.
+        desk.app.worker = Worker::bare(desk.app.window.clone());
+        desk.app.forget_results();
+        if leave {
+            desk.press(Key::Escape);
+            assert!(desk.app.disk.as_ref().unwrap().duplicates.is_none());
+            desk.app.show_duplicates(&ctx, None);
+        }
+        assert!(desk.told(found).is_none(), "leave: {leave}");
+        desk.app.worker.index(index.clone());
+    }
+    wait_for(&mut desk, found);
+    // Nor is what was kept held against an index that is half read.
+    desk.press(Key::Escape);
+    let mut half = Snapshot::from_dirs(vec![]);
+    half.scanning = true;
+    desk.app.worker.index(Arc::new(half));
+    desk.until(|app| app.results.snapshot.scanning);
+    desk.app.show_duplicates(&ctx, None);
+    desk.app.worker.index(index);
+    wait_for(&mut desk, found);
 }
 
 #[test]
