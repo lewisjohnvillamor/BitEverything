@@ -550,7 +550,7 @@ fn of_programs(path: &Path) -> bool {
         "anaconda3",
     ];
     // What a Mac shows as one item, and is a folder of files.
-    const WHOLE: [&str; 25] = [
+    const WHOLE: [&str; 30] = [
         ".app",
         ".framework",
         ".bundle",
@@ -572,8 +572,14 @@ fn of_programs(path: &Path) -> bool {
         ".sparsebundle",
         ".backupbundle",
         ".pvm",
+        ".macvm",
         ".vmwarevm",
         ".utm",
+        // Sound plug-ins, films of a disc and builds kept by Xcode.
+        ".component",
+        ".vst3",
+        ".dvdmedia",
+        ".xcarchive",
         // Documents that are folders.
         ".rtfd",
         ".pages",
@@ -1153,6 +1159,11 @@ mod tests {
             ("/home/me/Music/Song.logicx/Media/Audio Files", true),
             ("/home/me/Music/Song.band/Media", true),
             ("/home/me/Backup.sparsebundle/bands", true),
+            ("/home/me/Parallels/macOS.macvm/Disk", true),
+            ("/home/me/Movies/Disc.dvdmedia/VIDEO_TS", true),
+            ("/home/me/Downloads/Synth.component/Contents", true),
+            ("/home/me/Downloads/Synth.vst3/Contents", true),
+            ("/home/me/Builds/App.xcarchive/Products", true),
             ("/srv/games/SteamLibrary/steamapps/common", true),
             ("/home/me/.config/tent", true),
             // Emptied by the system.
