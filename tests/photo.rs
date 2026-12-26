@@ -56,6 +56,16 @@ fn a_small_picture_stays_as_large_as_it_is() {
 }
 
 #[test]
+fn what_cannot_be_seen_gives_no_color_to_what_can() {
+    // Columns of red, and of green that is not there at all.
+    let photo = with(include_bytes!("data/see-through.png"), [16, 16]).unwrap();
+    assert_eq!(photo.size, [16, 16]);
+    for pixel in photo.rgba.chunks(4).filter(|p| p[3] > 0) {
+        assert!(pixel[0] > 240 && pixel[1] < 15, "{pixel:?}");
+    }
+}
+
+#[test]
 fn what_is_no_picture_is_none() {
     assert_eq!(with(b"", [50, 50]), None);
     assert_eq!(with(b"no picture at all", [50, 50]), None);

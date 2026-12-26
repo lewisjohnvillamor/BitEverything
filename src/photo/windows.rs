@@ -15,6 +15,9 @@ const FACTORY: GUID = GUID::from_u128(0xcacaf262_9370_4615_a13b_9f5539da4c0a);
 const IMAGING_FACTORY: GUID = GUID::from_u128(0xec5ec8a9_c395_4314_9c77_54d7a935ff70);
 const BGR: GUID = GUID::from_u128(0x6fddc324_4e03_4bfe_b185_3d77768dc90c);
 const BGRA: GUID = GUID::from_u128(0x6fddc324_4e03_4bfe_b185_3d77768dc90f);
+// The same with colors multiplied by how opaque they are, so that what cannot
+// be seen gives no color to what is beside it when made smaller.
+const PBGRA: GUID = GUID::from_u128(0x6fddc324_4e03_4bfe_b185_3d77768dc910);
 
 // Where each function is in the table of its interface. Three of IUnknown
 // come first.
@@ -86,9 +89,12 @@ pub fn read(bytes: Vec<u8>, room: [u32; 2]) -> Option<Photo> {
         // A photo is made smaller first, as its reader then unpacks less of
         // it. Others may have a palette, which cannot be mixed.
         let small = if is(&frame, &BGR) {
-            converted(&factory, &scaled(&factory, &frame, of, size)?)?
+            converted(&factory, &scaled(&factory, &frame, of, size)?, &BGRA)?
+        } else if size == of {
+            converted(&factory, &frame, &BGRA)?
         } else {
-            scaled(&factory, &converted(&factory, &frame)?, of, size)?
+            let whole = converted(&factory, &frame, &PBGRA)?;
+            converted(&factory, &scaled(&factory, &whole, of, size)?, &BGRA)?
         };
         let mut now = [0; 2];
         let [width, height] = &mut now;
@@ -126,11 +132,11 @@ unsafe fn is(source: &Object, format: &GUID) -> bool {
     }
 }
 
-/// `source` in the form it is shown in.
+/// `source` with its pixels in another form.
 ///
 /// # Safety
 /// They have to be an IWICImagingFactory and an IWICBitmapSource.
-unsafe fn converted(factory: &Object, source: &Object) -> Option<Object> {
+unsafe fn converted(factory: &Object, source: &Object, format: &GUID) -> Option<Object> {
     // The source, the form, how to mix colors, a palette, how opaque a color
     // of it has to be, and which one.
     type Initialize =
@@ -140,7 +146,7 @@ unsafe fn converted(factory: &Object, source: &Object) -> Option<Object> {
         ok(made.slot::<Initialize>(at::INITIALIZE)(
             made.raw(),
             source.raw(),
-            &BGRA,
+            format,
             0,
             std::ptr::null_mut(),
             0.,
