@@ -16,6 +16,8 @@ pub struct Preferences {
     pub hotkey: String,
     /// Only their words are written here. See src/saved.rs.
     pub saved: Vec<Saved>,
+    /// Keep the last few searches. Off deletes them. See src/recent.rs.
+    pub recent_searches: bool,
     pub startup: bool,
     /// Closing the window hides it and the app keeps running: on Linux while
     /// a global shortcut is set, on Windows in the tray. Off quits on close.
@@ -56,6 +58,7 @@ impl Default for Preferences {
             }
             .into(),
             saved: vec![],
+            recent_searches: true,
             startup: false,
             keep_running: true,
             theme: "System".into(),
@@ -441,6 +444,8 @@ mod tests {
         assert_eq!(words(&prefs), ["ext:pdf", "tax 2025"]);
         assert!(!prefs.keep_running && prefs.remember_opened);
         assert!(!prefs.search_inside && !prefs.search_pictures);
+        // The one that is on, for who had none before.
+        assert!(prefs.recent_searches);
         assert_eq!((prefs.openings, prefs.offers), (0, 0));
         assert!(prefs.read_pictures.is_none() && prefs.reading().is_none());
         // Nothing of what was there changes when it is written again.

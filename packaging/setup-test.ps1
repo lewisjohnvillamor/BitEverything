@@ -87,8 +87,18 @@ try {
     Start-Sleep 5
     if (-not (Get-Copy $app)) { throw 'The app did not stay running after the update' }
 
+    # The recent searches go with the app, the settings beside them stay.
+    $config = Join-Path $env:APPDATA 'BitEverything\BitEverything\config'
+    $recent = Join-Path $config 'recent.json'
+    $stays = Join-Path $config 'setup-test.json'
+    New-Item -ItemType Directory -Force $config | Out-Null
+    Set-Content -Encoding ascii $recent '[{"text":"tax"}]'
+    Set-Content -Encoding ascii $stays '{}'
     Uninstall-Copy
     if (Get-Copy $app) { throw 'The app still runs after it was removed' }
+    if (Test-Path $recent) { throw 'The recent searches were left behind' }
+    if (-not (Test-Path $stays)) { throw 'The settings were removed' }
+    Remove-Item $stays
 
     # Setup and its removal leave the other copy alone.
     Start-Process $other '--tray'

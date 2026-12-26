@@ -59,7 +59,7 @@ fn after(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 impl App {
     /// Look for something else, in this folder and all beneath it only.
     pub(super) fn search_in(&mut self, ctx: &Context, folder: PathBuf) {
-        // The quick window has no label to take the place off with.
+        // The full window has the room to look through a folder.
         if self.quick {
             self.switch_mode(ctx, false);
         }
@@ -131,14 +131,23 @@ impl App {
         if let Some(new) = self.query.scope.as_ref().and_then(|p| after(p, from, to)) {
             self.query.scope = Some(new);
         }
-        let mut saved = self.prefs.saved.clone();
-        let mut any = false;
-        for place in saved.iter_mut().filter_map(|s| s.place.as_mut()) {
-            if let Some(new) = after(place, from, to) {
-                (*place, any) = (new, true);
+        let follow = |all: &mut [saved::Saved]| {
+            let mut any = false;
+            for place in all.iter_mut().filter_map(|s| s.place.as_mut()) {
+                if let Some(new) = after(place, from, to) {
+                    (*place, any) = (new, true);
+                }
             }
+            any
+        };
+        let mut recent = self.recent.all.clone();
+        if follow(&mut recent) {
+            self.set_recent(recent);
         }
-        if any && let Err(e) = self.save_searches(saved) {
+        let mut saved = self.prefs.saved.clone();
+        if follow(&mut saved)
+            && let Err(e) = self.save_searches(saved)
+        {
             self.warn(format!(
                 "Saved searches still have the old name of this folder. {e}"
             ));

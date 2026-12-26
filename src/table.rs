@@ -472,6 +472,7 @@ impl App {
         if let Some((a, path)) = button
             && !self.waiting
         {
+            self.searched();
             self.act(ui.ctx(), a, vec![path]);
         }
         if next {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::saved::Saved;
 
 /// A number of these, which are named in the plural.
 pub fn counted(n: usize, what: &str) -> String {
@@ -78,6 +79,42 @@ impl App {
             self.full_size = size;
         }
     }
+    // The room the kind and the place take below the search box.
+    fn quick_filters(&self) -> f32 {
+        let any = self.query.kind.is_some() || self.query.scope.is_some();
+        if any { 32. } else { 0. }
+    }
+
+    /// The room above the list for all there is to say of the search.
+    pub fn quick_top(&self) -> f32 {
+        self.quick_filters() + self.note_height()
+    }
+
+    // The kind and the place kept from the full window, as files elsewhere
+    // would be missed without a word of it. A click takes one off.
+    fn quick_chips(&mut self, ui: &mut Ui, w: f32) {
+        const Y: f32 = 88.;
+        let (font, end) = (FontId::proportional(12.), w - 20.);
+        let at = pos2(57., Y);
+        let only = (ui.painter()).text(at, Align2::LEFT_CENTER, "Only", font, muted());
+        let mut start = only.right() + 8.;
+        let kind = Saved::of(&self.query).kind_name();
+        let place =
+            (self.query.scope.as_ref()).map(|p| (self.place_name(p), p.display().to_string()));
+        if let Some(name) = kind
+            && chip(ui, &mut start, name, None, end, Y)
+        {
+            self.query.kind = None;
+            self.focus = true;
+        }
+        if let Some((name, whole)) = place
+            && chip(ui, &mut start, &name, Some(&whole), end, Y)
+        {
+            self.query.scope = None;
+            self.focus = true;
+        }
+    }
+
     pub fn quick_panel(&mut self, ui: &mut Ui) {
         let w = ui.available_width();
         let h = ui.available_height();
@@ -96,7 +133,7 @@ impl App {
             .accesskit_node_builder(edit.id, |n| n.set_label("Quick search"));
         self.ask();
         if self.focus {
-            edit.request_focus();
+            recent::keys_to(ui.ctx(), edit.id);
             if let Some(mut s) = TextEdit::load_state(ui.ctx(), edit.id) {
                 s.cursor.set_char_range(Some(text::CCursorRange::two(
                     text::CCursor::new(0),
@@ -113,7 +150,12 @@ impl App {
             self.switch_mode(ui.ctx(), false);
         }
         p.hline(0. ..=w, 67., Stroke::new(1_f32, line()));
-        let lower = self.note_height();
+        let filters = self.quick_filters();
+        if filters > 0. {
+            self.quick_chips(ui, w);
+        }
+        self.recent_list(ui, &edit, rect(12., 12., w - 24., 52.));
+        let lower = self.quick_top();
         let area = rect(8., 75. + lower, w - 16., h - 120. - lower);
         let mut body = ui.new_child(UiBuilder::new().max_rect(area));
         body.spacing_mut().item_spacing.y = 0.;
@@ -196,12 +238,12 @@ impl App {
         if let Some(problem) = &self.results.problem {
             note(
                 ui,
-                rect(57., 78., w - 77., 20.),
+                rect(57., 78. + filters, w - 77., 20.),
                 [problem, problem],
                 warning(),
             );
         } else if let Some([short, whole]) = self.corrected() {
-            let line = rect(55., 74., w - 75., 20.);
+            let line = rect(55., 74. + filters, w - 75., 20.);
             note(ui, line, [&short, &whole], ink());
         } else if self.results.hits.is_empty() {
             let waits = self.loading
@@ -247,15 +289,11 @@ impl App {
         } else {
             "results"
         };
-        let mut text = if self.selection.len() > 1 {
+        let text = if self.selection.len() > 1 {
             self.picked_text()
         } else {
             counted(self.results.total, status)
         };
-        // There is no label for it here, and files elsewhere would be missed.
-        if let Some(name) = self.scope_name() {
-            text += &format!("  ·  only in {name}");
-        }
         let font = || FontId::proportional(12.);
         let whole = p.layout_no_wrap(text.clone(), font(), muted()).size().x;
         clipped(&p, pos2(20., h - 19.), w - 40., &text, font(), muted());
