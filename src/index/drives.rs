@@ -994,3 +994,66 @@ fn an_eject_refused_during_a_long_read_loses_no_folder() {
         until("a later change", || held(&now(), &drive) == disk(&drive));
     });
 }
+
+// A large slow drive is back for the second time, so comparing all of it rests.
+// What changed where files were changing lately, right at the top, or in the
+// results on screen shows before that comparison has even begun.
+#[test]
+fn what_changed_last_is_looked_at_first_on_a_drive_that_is_back() {
+    const FOLDERS: usize = 800;
+    let tmp = Temp::new("bit-slow-bit-bare-bit-undated-first-");
+    let [drive, away] = ["drive", "away"].map(|name| tmp.0.join(name));
+    grow(&drive, FOLDERS);
+    // All of it is old but for one folder deep down.
+    let old = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
+    for (path, size) in disk(&drive) {
+        if size.is_some() && !path.ends_with("13/670/file.txt") {
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(old).unwrap();
+        }
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let all = folders(&drive);
+    indexed(std::slice::from_ref(&drive), |now| {
+        until("the scan", || !now().scanning);
+        let leave = || {
+            shift(&drive, &away);
+            until("its going", || now().find(&drive).is_none());
+        };
+        leave();
+        shift(&away, &drive);
+        until("the first return", || {
+            now().find(&drive).is_some() && !now().scanning
+        });
+        leave();
+        let made = ["13/670/made.txt", "new/deep/a.txt"];
+        fs::create_dir_all(away.join("new/deep")).unwrap();
+        for name in made {
+            fs::write(away.join(name), "12").unwrap();
+        }
+        for name in ["5/260/shown.txt", "9/470/hidden.txt"] {
+            fs::write(away.join(name), "12").unwrap();
+        }
+        counted(&drive);
+        shift(&away, &drive);
+        let took = until("what was made", || {
+            let shown = held(&now(), &drive);
+            made.iter()
+                .all(|name| shown.contains_key(&drive.join(name)))
+        });
+        let (looks, _) = counted(&drive);
+        eprintln!("right after {took:.1?} and {looks} looks of {all}");
+        assert!(looks < all / 4, "{looks} looks of {all}");
+        // An old folder in the middle, which nothing tells of but the results.
+        assert_eq!(now().checking, [drive.as_path()]);
+        now().look_first([drive.join("5/260/file.txt")].into_iter());
+        until("the folder on screen", || {
+            let row = drive.join("5/260/shown.txt");
+            held(&now(), &drive).contains_key(&row)
+        });
+        let looks = looks + counted(&drive).0;
+        assert!(looks < all / 4, "{looks} looks of {all} for the results");
+        until("the rest of it", || held(&now(), &drive) == disk(&drive));
+        until("its end", || now().checking.is_empty());
+    });
+}
