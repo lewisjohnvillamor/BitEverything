@@ -1,6 +1,6 @@
 # BitEverything privacy policy
 
-Effective 22 December 2026. Lewis Software Solutions publishes BitEverything. This policy covers the app for computers. The Android app keeps other things and has [a policy of its own](https://biteverything.pages.dev/privacy/android/).
+Effective 26 December 2026. Lewis Software Solutions publishes BitEverything. This policy covers the app for computers. The Android app keeps other things and has [a policy of its own](https://biteverything.pages.dev/privacy/android/).
 
 ## What the app reads
 
