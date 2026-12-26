@@ -365,6 +365,14 @@ jobs:
             test "$status" -eq 124'
       - name: Exercise desktop platform tests
         run: cargo test --locked --release --bin biteverything -- --nocapture
+      # The preview's pictures belong to the desktop app, so the first tests
+      # above, which are of the engine alone, leave them out.
+      - name: Test the pictures of the preview
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          cargo test --locked --release --lib photo
+          cargo test --locked --release --test photo
       - name: Check native macOS quick search window
         if: runner.os == 'macOS'
         run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"

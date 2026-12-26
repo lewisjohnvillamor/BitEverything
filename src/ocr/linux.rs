@@ -180,7 +180,10 @@ fn run(
     // Only plain system calls are made between the fork and the start.
     unsafe {
         child.pre_exec(|| {
-            limits();
+            // A little more time than the app gives it, which tells late from
+            // crashed.
+            last_in_line();
+            bounds(super::LONGEST + Duration::from_secs(5), 1536 << 20);
             Ok(())
         });
     }
@@ -235,11 +238,18 @@ fn run(
     Ok(String::from_utf8_lossy(&ended).into_owned())
 }
 
-/// Puts the process about to start last in line, and bounds what it takes.
-/// The time it may use ends it even where the app is no longer there to.
-fn limits() {
+fn last_in_line() {
     unsafe extern "C" {
         fn nice(by: i32) -> i32;
+    }
+    // SAFETY: a plain system call.
+    unsafe { nice(19) };
+}
+
+/// Bounds what the process about to start takes, in time of the processor and
+/// bytes of memory. The time ends it even where the app is no longer there to.
+pub(crate) fn bounds(longest: Duration, memory: u64) {
+    unsafe extern "C" {
         // The two numbers are the limit and the most it may be raised to.
         fn setrlimit(what: i32, limit: *const [std::ffi::c_ulong; 2]) -> i32;
     }
@@ -253,18 +263,18 @@ fn limits() {
     const RLIMIT_CORE: i32 = 4;
     #[cfg(target_os = "linux")]
     const RLIMIT_AS: i32 = 9;
-    // A little more than the app gives it, which tells late from crashed.
-    let seconds = super::LONGEST.as_secs() as std::ffi::c_ulong + 5;
+    #[cfg(not(target_os = "linux"))]
+    let _ = memory;
+    let seconds = longest.as_secs() as std::ffi::c_ulong;
     // SAFETY: plain system calls, with a limit that lives through the call.
     unsafe {
         // Ends with the thread that waits for it, and so with the app.
         #[cfg(target_os = "linux")]
         prctl(PR_SET_PDEATHSIG, SIGKILL as std::ffi::c_ulong);
-        nice(19);
         setrlimit(RLIMIT_CPU, &[seconds; 2]);
         setrlimit(RLIMIT_CORE, &[0; 2]);
         #[cfg(target_os = "linux")]
-        setrlimit(RLIMIT_AS, &[1536 << 20; 2]);
+        setrlimit(RLIMIT_AS, &[memory as std::ffi::c_ulong; 2]);
     }
 }
 

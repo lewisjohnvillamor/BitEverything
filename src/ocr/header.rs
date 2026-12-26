@@ -39,13 +39,13 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<Picture, Refused> {
         .read_to_end(&mut head)
         .map_err(|_| super::UNREADABLE)?;
     let kind = kind(&head).ok_or(Refused::Picture("Not a kind of picture that can be read."))?;
-    let mut turned = false;
+    let mut way = 1;
     let (width, height) = match kind {
         Kind::Png => png(&head),
         Kind::Gif => Some((u16le(&head, 6)?, u16le(&head, 8)?)),
         Kind::Bmp => bmp(&head),
         Kind::Webp => webp(&head),
-        Kind::Jpeg => jpeg(file, &mut turned),
+        Kind::Jpeg => jpeg(file, &mut way),
         Kind::Tiff => tiff(file, 0).map(|t| (t.width, t.height)),
         Kind::Heif => heif(file),
     }
@@ -58,8 +58,18 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<Picture, Refused> {
         kind,
         width,
         height,
-        turned,
+        turned: way > 1,
     })
+}
+
+/// Which way up a JPEG is, 1 being as stored.
+#[cfg(all(windows, feature = "desktop"))]
+pub fn way(jpeg_file: &[u8]) -> Option<u32> {
+    let mut way = 1;
+    let jpeg_file = jpeg_file
+        .starts_with(&[0xff, 0xd8, 0xff])
+        .then_some(jpeg_file)?;
+    jpeg(&mut std::io::Cursor::new(jpeg_file), &mut way).map(|_| way)
 }
 
 fn kind(head: &[u8]) -> Option<Kind> {
@@ -138,7 +148,7 @@ fn take<const N: usize>(file: &mut impl Read) -> Option<[u8; N]> {
 }
 
 /// Steps from part to part up to the one with the size.
-fn jpeg(file: &mut (impl Read + Seek), turned: &mut bool) -> Option<(u32, u32)> {
+fn jpeg(file: &mut (impl Read + Seek), way: &mut u32) -> Option<(u32, u32)> {
     file.seek(SeekFrom::Start(2)).ok()?;
     // Far more parts than any camera writes, and an end to a made-up file.
     for _ in 0..2000 {
@@ -167,7 +177,7 @@ fn jpeg(file: &mut (impl Read + Seek), turned: &mut bool) -> Option<(u32, u32)> 
                 let start = file.stream_position().ok()?;
                 // What the camera noted is a small TIFF of its own.
                 if mark == 0xe1 && long >= 16 && take(file)? == *b"Exif\0\0" {
-                    *turned |= tiff(file, start + 6).is_some_and(|t| t.way > 1);
+                    *way = tiff(file, start + 6).map_or(*way, |t| t.way.max(*way));
                 }
                 let next = start + u64::from(long.saturating_sub(2));
                 file.seek(SeekFrom::Start(next)).ok()?;

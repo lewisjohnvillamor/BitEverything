@@ -129,7 +129,8 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Ctrl + Shift + Space (Mac: Cmd + Shift + Space) | Quick search from any app (on Wayland, bind `biteverything --quick`) |
 | Enter / Shift + Enter | Open / show in folder |
 | Mac: Return or Cmd + O / Cmd + Return | Open / show in Finder |
-| Space or F3 | Preview |
+| Space or F3 | Preview: photos as pictures, documents as their text (Mac: Quick Look) |
+| Left / Right in a preview | The file before / after (Windows and Linux) |
 | Ctrl/Cmd + Shift + C | Copy the full path |
 | Ctrl/Cmd + click, Shift + click, Shift + arrows | Select several |
 | Ctrl/Cmd + A | Select all, after selecting a row |

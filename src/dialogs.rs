@@ -76,7 +76,7 @@ fn keys_after(dialog: &Dialog, picked: bool, usage: bool) -> Keys {
 }
 
 /// Scroll what is only there to be read with the keys that do so elsewhere.
-fn scroll_keys(ui: &Ui) {
+pub(super) fn scroll_keys(ui: &Ui) {
     // A little of what was read stays in view.
     let page = ui.clip_rect().height() * 0.9;
     let all = 1e6;
@@ -244,16 +244,17 @@ impl App {
             return;
         };
         let mut close = false;
+        let mut step = None;
         // Each kind keeps its own size, so a small one before it does not
         // squeeze the next.
         let kind = std::mem::discriminant(&dialog);
         let modal = Modal::new(Id::new("dialog").with(kind))
             .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                let wide: f32 = if matches!(dialog, Dialog::Settings) {
-                    600.
-                } else {
-                    450.
+                let wide: f32 = match &dialog {
+                    Dialog::Settings => 600.,
+                    Dialog::Preview(path, _) => preview::wide(ctx.screen_rect().size(), path),
+                    _ => 450.,
                 };
                 // With large text the narrowest window is narrower than that.
                 ui.set_width(wide.min(ctx.screen_rect().width() - 80.));
@@ -267,29 +268,28 @@ impl App {
                         actions::question("Move", paths, &format!(" to the {}", trash::TRASH))
                     }
                 };
+                let steps = self.has_steps(&dialog);
                 ui.horizontal(|ui| {
                     // A long name goes on a second line and not under Close.
                     ui.scope(|ui| {
-                        ui.set_max_width(ui.available_width() - 40.);
+                        let buttons = if steps { 112. } else { 40. };
+                        ui.set_max_width(ui.available_width() - buttons);
                         ui.add(Label::new(RichText::new(head).font(bold(20.)).color(ink())).wrap());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let r = ui.allocate_space(vec2(28., 28.)).1;
                         close = icon_button(ui, r, Icon::Close, "Close").clicked();
+                        if steps {
+                            step = preview::step_buttons(ui);
+                        }
                     });
                 });
                 match &dialog {
-                    Dialog::Preview(path, text) => {
-                        ui.label(path.display().to_string());
-                        ui.separator();
-                        let height = (ctx.screen_rect().height() - 185.).max(80.);
-                        ScrollArea::vertical()
-                            .max_height(height)
-                            .min_scrolled_height(height)
-                            .show(ui, |ui| {
-                                scroll_keys(ui);
-                                ui.add(Label::new(RichText::new(text).monospace()).wrap());
-                            });
+                    Dialog::Preview(path, seen) => {
+                        if steps {
+                            step = step.or(preview::step_keys(ui, path));
+                        }
+                        preview::show(ui, path, seen);
                     }
                     Dialog::Open(paths) => close |= self.open_dialog(ctx, ui, paths),
                     Dialog::Trash(paths, folders) => {
@@ -318,7 +318,13 @@ impl App {
             });
         if !close && !modal.should_close() {
             self.dialog = Some(dialog);
+            if let Some(down) = step {
+                self.preview_next(ctx, down);
+            }
             return;
+        }
+        if let Dialog::Preview(_, seen) = &dialog {
+            preview::closed(seen);
         }
         let keys = keys_after(&dialog, !self.selection.is_empty(), self.disk.is_some());
         self.row_focus = keys == Keys::Rows;
@@ -393,6 +399,11 @@ impl App {
             (format!("{MOD} U"), "Disk usage and duplicates"),
             (format!("{MOD} D"), "Save or remove a query"),
             ("Space or F3".into(), "Preview after selecting a row"),
+            #[cfg(not(target_os = "macos"))]
+            (
+                "Left and Right".into(),
+                "In a preview, the file before or after",
+            ),
             (format!("{MOD} K"), "Focus search"),
             ("↑   ↓".into(), "Select a result"),
             (OPEN_KEY.into(), "Open selected item"),
@@ -959,40 +970,6 @@ pub(super) fn folder_entry(
 }
 
 impl App {
-    /// Show how a file begins. It is read away from the window, as a disk that
-    /// sleeps or has gone can take long to answer.
-    pub fn preview(&mut self, ctx: &Context, path: PathBuf) {
-        let (send, text) = mpsc::channel();
-        let (file, ctx) = (path.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = send.send(previewed(&file, biteverything::online_only));
-            ctx.request_repaint();
-        });
-        // Most files are read before the window is drawn.
-        let early = text.recv_timeout(WAIT);
-        self.previewing = early.is_err().then_some(text);
-        if let Some(text) = early.unwrap_or_else(|_| Some("Reading…".into())) {
-            self.dialog = Some(Dialog::Preview(path, text));
-        }
-    }
-
-    /// Take in the text of the file being previewed, if someone still waits
-    /// for it.
-    pub(super) fn hear_preview(&mut self) {
-        let Some(Dialog::Preview(_, shown)) = &mut self.dialog else {
-            self.previewing = None;
-            return;
-        };
-        let Some(text) = self.previewing.as_ref().and_then(|p| p.try_recv().ok()) else {
-            return;
-        };
-        self.previewing = None;
-        match text {
-            Some(text) => *shown = text,
-            None => self.dialog = None,
-        }
-    }
-
     // Put the shortcut, sign-in and both files to what is chosen. What went
     // through before something failed is put back, so that what is in force is
     // what the files say.
@@ -1098,72 +1075,6 @@ fn shortcut_about(problem: Option<&str>) -> String {
     }
 }
 
-/// How the file at `path` begins, or why that is not shown. None where the
-/// system shows it in a window of its own.
-fn previewed(path: &Path, online_only: impl Fn(&std::fs::Metadata) -> bool) -> Option<String> {
-    use std::io::Read;
-    let none = "No text preview available";
-    // Kept until it is read, as an eject of its drive waits for that.
-    let Some(_pass) = biteverything::eject::pass(path) else {
-        return Some(none.into());
-    };
-    let meta = path.symlink_metadata();
-    if let Ok(m) = &meta
-        && online_only(m)
-    {
-        // Reading it would download it.
-        let size = platform::bytes(m.len());
-        let why = "This file is only online. Open it to download it.";
-        return Some(format!("{size}   ·   {why}"));
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(mut child) = std::process::Command::new("qlmanage")
-        .arg("-p")
-        .arg(path)
-        .spawn()
-    {
-        std::thread::spawn(move || child.wait());
-        return None;
-    }
-    let Some(m) = meta.ok().filter(std::fs::Metadata::is_file) else {
-        return Some(none.into());
-    };
-    let mut data = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(16385).read_to_end(&mut data));
-    if read.is_err() || data.contains(&0) {
-        return Some(format!("{}   ·   {none}", platform::bytes(m.len())));
-    }
-    let more = data.len() > 16384;
-    data.truncate(16384);
-    let mut text = String::from_utf8_lossy(&data).into_owned();
-    if more {
-        text.push_str("\n…")
-    }
-    Some(text)
-}
-
-#[test]
-fn a_file_that_is_only_online_is_not_read_for_a_preview() {
-    let file = std::env::temp_dir().join(format!("bit-preview-{}.txt", std::process::id()));
-    std::fs::write(&file, "secret").unwrap();
-    let told = previewed(&file, |_| true).unwrap();
-    assert!(told.contains("only online") && !told.contains("secret"));
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(previewed(&file, |_| false).unwrap(), "secret");
-    // As Windows marks a file that is kept elsewhere.
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::*;
-        let name: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
-        // The name is NUL terminated and outlives the call.
-        assert!(unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_OFFLINE) } != 0);
-        let told = previewed(&file, biteverything::online_only).unwrap();
-        assert!(told.contains("only online"), "{told}");
-    }
-    std::fs::remove_file(&file).unwrap();
-}
-
 // What could not be done, and why. A message of the app's own says both.
 fn failure(what: &str, e: &std::io::Error) -> String {
     match e.raw_os_error() {
@@ -1176,7 +1087,7 @@ fn failure(what: &str, e: &std::io::Error) -> String {
 fn the_keyboard_goes_where_it_is_of_use_after_a_dialog() {
     let paths = || vec![PathBuf::from("/a")];
     let of_rows = [
-        Dialog::Preview("/a".into(), String::new()),
+        Dialog::Preview("/a".into(), "".into()),
         Dialog::Open(paths()),
         Dialog::Trash(paths(), false),
     ];
