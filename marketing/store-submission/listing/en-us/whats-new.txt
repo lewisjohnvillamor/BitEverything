@@ -2,5 +2,6 @@ New in 1.2
 
 • Find duplicates, in Disk usage or a folder's menu, lists files that hold the same, compared byte for byte. Move the copies you select to the Recycle Bin. One of each always stays.
 • Typing mistakes are put right when nothing matches: invocie finds invoice. A line under the search box says what was changed.
+• Search in one folder from its menu. Saved searches keep their kind, place and sort order.
 • A USB drive that BitEverything searches can be ejected while the app runs. Its files stay in the index for when it is back.
 • When a file cannot be renamed or moved because it is open, the app names the program that has it open, if Windows knows.

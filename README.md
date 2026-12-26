@@ -42,6 +42,8 @@ You can always [build from source](#build-from-source).
 - Text inside files with `content:`: plain text and code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, saved mail and web pages, with accented letters in any case. No copy or index of what files hold is kept. [What it reads and what it does not](docs/desktop.md#searching-inside-files).
 - Two switches in the footer, both off at first. **Inside files** has plain words looked for in documents, text and code too, listed after the names. **Pictures** does the same with the words in screenshots, scans and photos, in the folders you pick in Settings. They are read on your computer with what Windows and macOS have built in, or with `tesseract` on Linux, and those words are saved there. [How the switches work](docs/desktop.md#the-switches-in-the-footer).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
+- **Search in this folder**, in the menu of any folder, looks only in it and all beneath it. [How it works](docs/desktop.md#searching-in-one-folder).
+- Saved searches at the side keep their words, kind, place and sort order.
 - Find duplicate files in a folder or everywhere, compared byte for byte, and move the copies you select to the trash. One of each always stays. [How it decides](docs/desktop.md#duplicate-files).
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
@@ -136,7 +138,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Ctrl/Cmd + U | Disk usage, of the selected folder or of everything |
 | Ctrl/Cmd + I | Inside files on or off |
 | Ctrl/Cmd + P | Pictures on or off |
-| Ctrl/Cmd + D | Save or remove the current search |
+| Ctrl/Cmd + D | Save or remove the current search, with its kind, place and sort order |
 | Ctrl/Cmd + R | Rebuild the index |
 | Esc | Clear the query, then the filters |
 

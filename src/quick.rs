@@ -208,10 +208,14 @@ impl App {
                 || self.results.partial
                 || self.unread() > 0
                 || self.pictures_left().is_some();
-            if let Some(places) = self.only_searched().filter(|_| !waits) {
+            let gone = self.scope_says().map(|(_, why)| why);
+            let places = || self.only_searched().filter(|_| !waits);
+            if let Some(about) = gone.or_else(places) {
                 let font = FontId::proportional(13.);
-                let below = area.center() + vec2(0., 24.);
-                p.text(below, Align2::CENTER_CENTER, places, font, muted());
+                let mut job = text::LayoutJob::simple(about, font, muted(), area.width() - 24.);
+                job.halign = Align::Center;
+                let about = p.layout_job(job);
+                p.galley(area.center() + vec2(0., 16.), about, muted());
             }
             p.text(
                 area.center(),

@@ -1395,3 +1395,292 @@ fn enter_before_close_matches_are_seen_opens_none() {
     desk.press(Key::Enter);
     assert!(desk.asked().unwrap().ends_with("invoice.sh"));
 }
+
+// The folder of the test with others in it, and what each of those holds.
+fn shelves(desk: &mut Desk, folders: &[(&str, &[&str])]) {
+    let mut top = Directory::new(Arc::from(&*desk.folder));
+    let mut all = vec![];
+    for (name, files) in folders {
+        top.push(name, true, 0, 1);
+        let mut dir = Directory::new(Arc::from(&*desk.folder.join(name)));
+        for file in *files {
+            dir.push(file, false, 10, 1);
+        }
+        all.push(dir);
+    }
+    all.insert(0, top);
+    let total = all.iter().map(|d| d.entries.len()).sum::<usize>();
+    let index = Arc::new(Snapshot::from_dirs(all));
+    desk.app.worker.index(index);
+    desk.until(|app| !app.waiting && app.results.snapshot.count == total);
+}
+
+fn rows(desk: &Desk) -> Vec<String> {
+    let results = &desk.app.results;
+    let all = (0..results.hits.len()).map(|i| actions::name(&results.path(i)));
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    all
+}
+
+fn type_in(desk: &mut Desk, text: &str) {
+    desk.frame(vec![Event::Text(text.into())]);
+    desk.until(|app| !app.waiting);
+}
+
+fn choose(desk: &mut Desk, at: Pos2, entry: &str) {
+    desk.click_with(PointerButton::Secondary, at);
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    let entry = desk.painted(entry).unwrap().center();
+    desk.click(entry);
+}
+
+#[test]
+fn a_search_is_limited_to_the_folder_chosen_in_its_menu() {
+    let mut desk = Desk::new("within", &[]);
+    let folders: [(&str, &[&str]); 2] = [("Reports", &["tax.sh", "plan.sh"]), ("Old", &["tax.sh"])];
+    shelves(&mut desk, &folders);
+    let reports = desk.folder.join("Reports");
+    // Found among folders only, which its files are not.
+    desk.app.query.kind = Some(Kind::Folder);
+    type_in(&mut desk, "rep");
+    desk.until(|app| app.results.total == 1);
+    let row = desk.row(0);
+    choose(&mut desk, row, "Search in this folder");
+    desk.until(|app| !app.waiting && app.asked.scope.is_some());
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&reports));
+    assert_eq!((&*desk.app.query.text, desk.app.query.kind), ("", None));
+    assert_eq!(rows(&desk), ["plan.sh", "tax.sh"]);
+    // What is typed next goes in the box.
+    type_in(&mut desk, "tax");
+    assert_eq!(desk.app.query.text, "tax");
+    assert_eq!(rows(&desk), ["tax.sh"]);
+    let chip = desk.told("Remove Reports filter").unwrap();
+    assert_eq!(chip.description(), reports.to_str());
+    let chip = desk.find("Remove Reports filter").unwrap();
+    desk.click(chip);
+    desk.until(|app| !app.waiting && app.asked.scope.is_none());
+    assert_eq!(rows(&desk), ["tax.sh", "tax.sh"]);
+
+    // From disk usage, which it leaves.
+    let ctx = desk.ctx.clone();
+    desk.app.show_usage(&ctx, None);
+    let name = "Reports, 20 B, 67% of everything";
+    wait_for(&mut desk, name);
+    let area = desk.still(name);
+    choose(&mut desk, area, "Search in this folder");
+    desk.until(|app| !app.waiting && app.asked.scope.is_some());
+    assert!(desk.app.disk.is_none());
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&reports));
+    // The quick window would not show where it searches.
+    let ctx = desk.ctx.clone();
+    desk.app.switch_mode(&ctx, true);
+    desk.app.act(&ctx, Action::Within, vec![reports]);
+    assert!(!desk.app.quick);
+}
+
+#[test]
+fn a_folder_that_is_gone_is_said_to_be() {
+    let mut desk = Desk::new("gone", &[]);
+    shelves(&mut desk, &[("Reports", &["tax.sh"]), ("Empty", &[])]);
+    let ctx = desk.ctx.clone();
+    let reports = desk.folder.join("Reports");
+    desk.app.search_in(&ctx, reports.clone());
+    desk.until(|app| !app.waiting && app.results.total == 1);
+    // Renamed by another program.
+    shelves(&mut desk, &[("Papers", &["tax.sh"]), ("Empty", &[])]);
+    desk.until(|app| app.results.total == 0);
+    let about = "“Reports” was renamed, moved or deleted, or is left out of the index.";
+    assert!(desk.painted("This folder is not there").is_some() && desk.painted(about).is_some());
+    let status = format!("0 results. {about}");
+    assert!(desk.told(&status).is_some());
+    // The quick window says it too.
+    desk.app.switch_mode(&ctx, true);
+    assert!(desk.painted(about).is_some());
+    desk.app.switch_mode(&ctx, false);
+    let button = desk.still("Search everywhere");
+    desk.click(button);
+    assert_eq!(desk.app.query.scope, None);
+    desk.until(|app| !app.waiting && app.results.total == 3);
+    // There, but with nothing in it.
+    desk.app.search_in(&ctx, desk.folder.join("Empty"));
+    desk.until(|app| !app.waiting && app.results.total == 0);
+    assert!(desk.painted("Nothing in this folder").is_some());
+    assert!(desk.find("Search everywhere").is_some() && desk.find("Add a drive").is_none());
+    type_in(&mut desk, "tax");
+    let only = "Only “Empty” is searched. Try a shorter name or remove a filter.";
+    assert!(desk.painted(only).is_some());
+    // Listed by its parent and not read.
+    let mut top = Directory::new(Arc::from(&*desk.folder));
+    top.push("Reports", true, 0, 1);
+    let index = Arc::new(Snapshot::from_dirs(vec![top]));
+    desk.app.query.scope = Some(reports.clone());
+    desk.app.worker.index(index);
+    desk.until(|app| app.scope_gone() == Some(scope::Gone::Shut));
+    // Left out, or in no location, as after a change in Settings.
+    desk.app.config.excluded = vec![reports];
+    assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Excluded));
+    let edges = ["Search everywhere", "Open settings"].map(|b| desk.told(b).unwrap());
+    let [left, right] = edges.map(|n| n.bounds().unwrap());
+    assert!(left.x1 < right.x0, "{left:?} {right:?}");
+    desk.app.config.excluded.clear();
+    desk.app.config.roots = vec!["/elsewhere".into()];
+    assert!(desk.find("Open settings").is_some());
+    desk.app.settle_scope();
+    assert_eq!(desk.app.query.scope, None);
+    assert!(warned(
+        &desk,
+        "“Reports” is in none of your search locations"
+    ));
+}
+
+#[test]
+fn both_filters_can_be_removed_in_the_smallest_window() {
+    let mut desk = Desk::new("chips", &["a.sh"]);
+    desk.size = place::SMALLEST;
+    desk.app.query.kind = Some(Kind::Document);
+    desk.app.query.scope = Some(desk.folder.join("Reports of the year 2026"));
+    desk.app.query.text = "zebra".into();
+    for open in [false, true] {
+        desk.app.prefs.sidebar_expanded = open;
+        for _ in 0..3 {
+            desk.frame(vec![]);
+        }
+        let mut last = 0.;
+        for name in ["Documents", "Reports of the year 2026"] {
+            let chip = desk.told(&format!("Remove {name} filter")).expect(name);
+            let r = chip.bounds().unwrap();
+            assert!(r.x0 >= last && r.x1 - r.x0 > 80., "{open} {name} {r:?}");
+            last = r.x1;
+        }
+        let export = desk.told("Export all results");
+        let edge = export.map_or(f64::from(desk.size.x), |n| n.bounds().unwrap().x0);
+        assert!(!open || last <= edge, "{last} {edge}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn saved_searches_come_back_with_their_kind_place_and_order() {
+    let name = "saved_searches_come_back_with_their_kind_place_and_order";
+    let Some(home) = at_home(name) else { return };
+    let mut desk = Desk::new("saved", &[]);
+    shelves(&mut desk, &[("Reports", &["tax.sh"]), ("Old", &["tax.sh"])]);
+    desk.app.prefs.sidebar_expanded = true;
+    let file = platform::config()
+        .unwrap()
+        .with_file_name("preferences.json");
+    assert!(file.starts_with(&home));
+    let (reports, old) = (desk.folder.join("Reports"), desk.folder.join("Old"));
+    let find = |scope: Option<&PathBuf>, kind| Query {
+        text: "tax".into(),
+        scope: scope.cloned(),
+        kind,
+        ..Query::default()
+    };
+    let by_size = Query {
+        sort: Sort::Size,
+        descending: true,
+        ..find(Some(&reports), None)
+    };
+    let all = [
+        find(None, None),
+        find(Some(&reports), None),
+        find(Some(&old), None),
+        find(None, Some(Kind::Image)),
+    ];
+    for query in &all {
+        desk.app.query = query.clone();
+        let button = desk.find("Save search").unwrap();
+        desk.click(button);
+        assert!(desk.find("Unsave search").is_some());
+    }
+    assert_eq!(desk.app.prefs.saved.len(), 4);
+    // The same in another order is not a fifth.
+    desk.app.query = by_size.clone();
+    let button = desk.find("Save this order").unwrap();
+    desk.click(button);
+    assert_eq!(desk.app.prefs.saved.len(), 4);
+
+    // As the next launch, and as an older version reads them.
+    let words = |bytes: &[u8]| {
+        let old: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        old["saved"].clone()
+    };
+    let four = serde_json::json!(["tax", "tax", "tax", "tax"]);
+    assert_eq!(words(&std::fs::read(&file).unwrap()), four);
+    let (prefs, told) = preferences::Preferences::load();
+    assert!(told.is_none() && prefs.saved == desk.app.prefs.saved);
+    // The older one changes a setting and writes only what it knows.
+    let mut other = prefs.clone();
+    other.theme = "Dark".into();
+    other.save().unwrap();
+    let (prefs, _) = preferences::Preferences::load();
+    assert!(prefs.theme == "Dark" && prefs.saved == desk.app.prefs.saved);
+
+    // How they differ is there to be seen, and the rest when pointed at.
+    let seen = texts(&mut desk);
+    assert!(
+        seen.contains("\nReports\n") && seen.contains("\nOld\n"),
+        "{seen}"
+    );
+    let saved = desk.app.prefs.saved[1].clone();
+    let whole = format!("tax\nIn {}\nSorted by: Largest first", reports.display());
+    assert_eq!(saved.whole(), whole);
+    // A click brings all of it back.
+    desk.app.query = Query::default();
+    desk.frame(vec![]);
+    // The sidebar is painted before the list, which has the folder too.
+    let place = desk.shapes().iter().find_map(|s| match s {
+        Shape::Text(t) if t.galley.text() == "Reports" => Some(s.visual_bounding_rect()),
+        _ => None,
+    });
+    desk.click(place.unwrap().center());
+    assert!(desk.app.query == by_size);
+
+    // A new name given here goes for its saved searches as well.
+    let new = desk.folder.join("Papers");
+    std::fs::create_dir(&reports).unwrap();
+    std::fs::rename(&reports, &new).unwrap();
+    desk.app.follow_name(&reports, &new);
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&new));
+    assert_eq!(desk.app.prefs.saved[1].place.as_ref(), Some(&new));
+    assert_eq!(
+        preferences::Preferences::load().0.saved,
+        desk.app.prefs.saved
+    );
+
+    // Refresh keeps the place, and so does saving Settings.
+    desk.until(|app| !app.waiting);
+    std::fs::write(new.join("tax.sh"), "1").unwrap();
+    desk.app.restart(true);
+    assert_eq!(desk.app.query.scope.as_ref(), Some(&new));
+    desk.until(|app| !app.waiting && !app.results.snapshot.scanning && app.results.total == 1);
+    // Renamed elsewhere, while it is searched.
+    std::fs::rename(&new, desk.folder.join("Else")).unwrap();
+    desk.until(|app| app.scope_gone() == Some(scope::Gone::Missing) && app.results.total == 0);
+    // Back again, it is searched again.
+    std::fs::rename(desk.folder.join("Else"), &new).unwrap();
+    desk.until(|app| app.scope_gone().is_none() && app.results.total == 1);
+    // As a drive that goes, and comes back.
+    let away = desk.folder.with_extension("away");
+    std::fs::rename(&desk.folder, &away).unwrap();
+    desk.until(|app| app.scope_gone() == Some(scope::Gone::Away) && app.results.total == 0);
+    std::fs::rename(&away, &desk.folder).unwrap();
+    desk.until(|app| app.scope_gone().is_none() && app.results.total == 1);
+    // A location taken off takes the place with it.
+    desk.app.config.roots = vec![home.join("nothing")];
+    desk.app.restart(false);
+    assert_eq!(desk.app.query.scope, None);
+    desk.app.worker.finish();
+
+    // Removed one by one, the last in the file is the one with words alone.
+    for i in [3, 2, 1] {
+        desk.app.query = desk.app.prefs.saved[i].query();
+        desk.app.bookmark();
+        assert_eq!(desk.app.prefs.saved.len(), i);
+    }
+    assert!(!file.with_file_name("searches.json").exists());
+}

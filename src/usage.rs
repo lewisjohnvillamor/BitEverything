@@ -600,6 +600,8 @@ impl App {
                 self.disk = Some(disk);
                 return self.show_duplicates(&ctx, at);
             }
+            // The view is left for the list.
+            Some(Wish::Act(Action::Within, path)) => return self.search_in(&ctx, path),
             Some(Wish::Act(action, path)) => {
                 disk.chosen = Some(path.clone());
                 self.act(&ctx, action, vec![path]);
