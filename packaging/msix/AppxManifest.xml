@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Microsoft Store package. Identity values come from Partner Center,
-     Product management, Product identity. VERSION is filled in by msix.ps1. -->
+     Product management, Product identity. msix.ps1 fills in the version and
+     the processor. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -13,7 +14,7 @@
     Name="LewisSoftwareSolutions.BitEverything"
     Publisher="CN=E16D5EE4-AF4F-4DC4-B312-F27852D941B1"
     Version="VERSION"
-    ProcessorArchitecture="x64" />
+    ProcessorArchitecture="ARCHITECTURE" />
   <Properties>
     <DisplayName>BitEverything</DisplayName>
     <PublisherDisplayName>Lewis Software Solutions</PublisherDisplayName>

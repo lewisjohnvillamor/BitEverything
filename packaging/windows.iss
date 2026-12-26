@@ -1,13 +1,21 @@
+; Version and Arch, x64 or arm64, come from windows.ps1. The one for ARM64 has
+; the same AppId, so it takes the place of an x64 copy and keeps its settings.
+#if Arch == "arm64"
+  #define Allowed "arm64"
+#else
+  #define Allowed "x64compatible"
+#endif
+
 [Setup]
 AppId=BitEverything
 AppName=BitEverything
 AppVersion={#Version}
 DefaultDirName={localappdata}\Programs\BitEverything
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Allowed}
+ArchitecturesInstallIn64BitMode={#Allowed}
 OutputDir=..\dist
-OutputBaseFilename=BitEverything-{#Version}-Windows-x64-Setup
+OutputBaseFilename=BitEverything-{#Version}-Windows-{#Arch}-Setup
 UninstallDisplayIcon={app}\BitEverything.exe
 SetupIconFile=..\assets\icon.ico
 Compression=lzma2

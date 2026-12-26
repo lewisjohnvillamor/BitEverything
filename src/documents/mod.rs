@@ -16,6 +16,7 @@ use std::{
     cell::Cell,
     fs::File,
     io::{ErrorKind, Read, Seek, SeekFrom},
+    panic::{AssertUnwindSafe, catch_unwind},
     time::{Duration, Instant},
 };
 
@@ -116,6 +117,113 @@ pub fn text(
         Format::Ole => ole::text(&source, scratch, out),
         Format::Mail => mail::text(&source, out),
         Format::Html => xml::html(&source, out),
+    }
+}
+
+/// How a document begins.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Beginning {
+    /// Up to so many bytes of its text, and whether that is not all of it.
+    Text(String, bool),
+    /// It was read and there is none, as in one that was scanned.
+    Empty,
+    /// Damaged, locked with a password, too much work, or given up.
+    Unreadable,
+}
+
+/// Opens a regular file to look at it, never a link, pipe or device, and tells
+/// what it is now.
+pub fn open(path: &std::path::Path) -> Option<(File, std::fs::Metadata)> {
+    let file = crate::system::open_plain(path).ok()?;
+    let now = file.metadata().ok().filter(|m| m.is_file())?;
+    Some((file, now))
+}
+
+/// The first `most` bytes of the text in `file`, if it is a document, to be
+/// looked at. Blank lines and spaces are kept to one. Given up when `cancel`
+/// says.
+pub fn beginning(
+    extension: &str,
+    file: &File,
+    most: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Beginning> {
+    // A web page is as readable as the text it is.
+    if !known(extension) {
+        return None;
+    }
+    let format = format(extension, file)?;
+    let len = file.metadata().map_or(0, |m| m.len());
+    let mut held = Tidy::default();
+    let read = || {
+        text(
+            format,
+            file,
+            len,
+            &mut Scratch::default(),
+            cancel,
+            &mut |piece| {
+                held.push(piece);
+                // One more tells that there is more.
+                if held.out.len() > most + 4 {
+                    Err(Stop::Enough)
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    };
+    // A document can be anything. Should one ever trip up the reader, it is a
+    // file that could not be read.
+    let end = catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Stop::Unreadable));
+    let more = held.out.len() > most || end.is_err();
+    held.out.truncate(most);
+    let text = String::from_utf8_lossy(whole(&held.out));
+    let text = text.trim_end();
+    Some(match end {
+        _ if !text.is_empty() => Beginning::Text(text.to_owned(), more),
+        Ok(()) => Beginning::Empty,
+        Err(_) => Beginning::Unreadable,
+    })
+}
+
+/// Text without a letter cut off at its end.
+pub fn whole(text: &[u8]) -> &[u8] {
+    match std::str::from_utf8(text) {
+        Err(e) if e.error_len().is_none() => &text[..e.valid_up_to()],
+        _ => text,
+    }
+}
+
+/// Text with at most one blank line and one space in a row.
+#[derive(Default)]
+struct Tidy {
+    out: Vec<u8>,
+}
+
+impl Tidy {
+    fn push(&mut self, piece: &[u8]) {
+        for &byte in piece {
+            let kept = match byte {
+                b'\n' => {
+                    while self.out.last() == Some(&b' ') {
+                        self.out.pop();
+                    }
+                    !self.out.is_empty() && !self.out.ends_with(b"\n\n")
+                }
+                b' ' | b'\t' => {
+                    if !matches!(self.out.last(), None | Some(b' ' | b'\n')) {
+                        self.out.push(b' ');
+                    }
+                    false
+                }
+                0..0x20 | 0x7f => false,
+                _ => true,
+            };
+            if kept {
+                self.out.push(byte);
+            }
+        }
     }
 }
 
@@ -254,6 +362,35 @@ mod tests {
         assert_eq!(source.spend(0), Ok(()));
         source.begun -= LONGER * 50;
         assert_eq!(source.spend(0), Err(Stop::Spent));
+    }
+
+    #[test]
+    fn a_document_begins_with_its_text() {
+        let path = std::env::temp_dir().join(format!("bit-begins-{}", std::process::id()));
+        let begins = |extension: &str, data: &str, most| {
+            std::fs::write(&path, data).unwrap();
+            let file = File::open(&path).unwrap();
+            beginning(extension, &file, most, &|| false)
+        };
+        let text = |text: &str, more| Some(Beginning::Text(text.into(), more));
+        let rtf =
+            "{\\rtf1 Dear   Ana,\\par\\par\\par\\par your \\u233?t\\u233? is \\tab here\\par}";
+        let whole = "Dear Ana,\nyour été is\nhere";
+        assert_eq!(begins("rtf", rtf, 1000), text(whole, false));
+        // Cut inside a letter.
+        assert_eq!(begins("doc", rtf, 16), text("Dear Ana,\nyour", true));
+        assert_eq!(begins("rtf", "{\\rtf1 }", 9), Some(Beginning::Empty));
+        let broken = begins("docx", "PK\u{3}\u{4} and nothing else", 9);
+        assert_eq!(broken, Some(Beginning::Unreadable));
+        // Given up, as when its drive is ejected, which says nothing of the
+        // text in it.
+        std::fs::write(&path, rtf).unwrap();
+        let given_up = beginning("rtf", &File::open(&path).unwrap(), 9, &|| true);
+        assert_eq!(given_up, Some(Beginning::Unreadable));
+        // What is no document is shown as the text it is.
+        assert_eq!(begins("html", "<p>a", 9), None);
+        assert_eq!(begins("key", "-----BEGIN", 9), None);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// How reading `data` ends, and the text in it.

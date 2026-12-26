@@ -2,7 +2,7 @@
 //! unpacks and reads them is another process, so a picture that crashes it
 //! costs that picture and not the app.
 mod helper;
-mod machine;
+pub(crate) mod machine;
 mod reader;
 mod shelf;
 pub mod words;

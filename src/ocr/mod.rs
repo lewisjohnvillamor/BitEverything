@@ -16,6 +16,13 @@ mod system;
 #[path = "windows.rs"]
 mod system;
 
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use header::way;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub(crate) use system::bounds;
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use system::{Object, This, memory};
+
 use std::{
     fs::File,
     io::Cursor,

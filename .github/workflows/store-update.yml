@@ -48,17 +48,20 @@ jobs:
           state=$(gh api "repos/$REPO/releases/tags/$TAG" --jq '"\(.draft) \(.prerelease)"' 2>/dev/null) ||
             fail "There is no published release $TAG. Publish its draft under Releases first."
           [ "$state" = "false false" ] || fail "Release $TAG is a draft or a pre-release."
+          # Releases up to 1.2.0 have no ARM64 package to build.
+          gh api "repos/$REPO/contents/packaging/msix-bundle.ps1?ref=$TAG" --silent 2>/dev/null ||
+            fail "$TAG is from before the packages for ARM64. Send a newer release, or upload this one by hand."
           rules=$(gh api "repos/$REPO/environments/store" --jq '[.protection_rules[]?.type] | join(" ")' 2>/dev/null) ||
             fail "The GitHub environment named store does not exist yet. See docs/store-updates.md."
           [[ " $rules " == *" required_reviewers "* ]] ||
             fail "The GitHub environment named store has no required reviewer. See docs/store-updates.md."
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-  # The Store package is never attached to a release, so it is built again from
-  # the release's tag with the same scripts, installed, started and put through
-  # the Windows App Certification Kit. No secret reaches this job.
+  # The Store packages are never attached to a release, so they are built again
+  # from the release's tag with the same scripts, installed, started and put
+  # through the Windows App Certification Kit. No secret reaches this job.
   package:
-    name: Build and certify the package
+    name: Build and certify the packages
     needs: check
     uses: ./.github/workflows/store-check.yml
     with:
@@ -94,5 +97,5 @@ jobs:
           STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
         run: |
           $version = $env:TAG.Substring(1)
-          ./packaging/store-update.ps1 -Package "dist/BitEverything-$version.0-x64.msixupload" `
+          ./packaging/store-update.ps1 -Package "dist/BitEverything-$version.0.msixupload" `
             -Version $version -Mode $env:MODE -WhatsNew $env:NOTES

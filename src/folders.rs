@@ -19,8 +19,8 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    cmp::Ordering,
-    collections::{BTreeMap, HashMap},
+    cmp::{Ordering, Reverse},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
@@ -1698,6 +1698,56 @@ impl Folders {
         }
     }
 
+    /// The folders at or beneath `root` that most likely changed while it was
+    /// away: itself, and `most` each of the folders in it that changed last,
+    /// of those with the newest file, and of those whose list changed last.
+    /// Never more than one folder in thirty, so that a drive that does not stay
+    /// long gets on with the rest. Times after `now`, in seconds, are no
+    /// guide. Call it after `stale`.
+    pub fn foremost(&self, root: &Path, most: usize, now: i64) -> Vec<PathBuf> {
+        let Some(top) = self.get(root) else {
+            return vec![];
+        };
+        let held: usize = self.runs.iter().map(|run| run.subtree_of(root).len()).sum();
+        let most = most.min(held / 100);
+        let time = |e: &Entry| Some(e.modified()).filter(|&t| t <= now).unwrap_or(0);
+        let mut near: Vec<_> = (top.entries.iter())
+            .filter(|e| e.kind() == Kind::Folder)
+            .map(|e| (Reverse(time(e)), root.join(&*top.name(e))))
+            .collect();
+        near.sort_unstable();
+        near.truncate(most);
+        let (mut files, mut lists) = (BinaryHeap::new(), BinaryHeap::new());
+        let keep = |heap: &mut BinaryHeap<_>, at| {
+            heap.push(Reverse(at));
+            if heap.len() > most {
+                heap.pop();
+            }
+        };
+        for (r, run) in self.runs.iter().enumerate() {
+            for o in run.subtree_of(root).filter(|&o| !run.dead(o)) {
+                let (b, i) = run.locate(o);
+                let all = run.blocks[b].entries(i).iter();
+                let newest = all.filter(|e| e.kind() != Kind::Folder).map(time).max();
+                keep(&mut files, (newest.unwrap_or(0), r, o));
+                // One without a time changed just as it was read.
+                let list = Some(run.blocks[b].stamp(i)).filter(|&t| t != 0);
+                keep(&mut lists, (list.unwrap_or(i64::MAX), r, o));
+            }
+        }
+        let path = |Reverse((_, r, o)): Reverse<(i64, usize, usize)>| {
+            let run: &Run = &self.runs[r];
+            let (b, i) = run.locate(o);
+            run.blocks[b].path(i)
+        };
+        let mut all = vec![root.to_owned()];
+        all.extend(near.into_iter().map(|n| n.1));
+        all.extend(files.into_iter().chain(lists).map(path));
+        let mut seen = HashSet::new();
+        all.retain(|path| seen.insert(path.clone()));
+        all
+    }
+
     /// The folders at or beneath `roots` that a listing names and that are
     /// not held themselves.
     pub fn unheld(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -2772,6 +2822,39 @@ mod frozen_marks {
         let order = folders.disk_order(u64::MAX, &["/r".into()]);
         assert!(!folders.fresh_at(order[0]), "frozen copy still fresh");
         assert!(folders.disk_order(u64::MAX, &["/s".into()]).is_empty());
+    }
+
+    #[test]
+    fn what_changed_last_comes_first() {
+        let mut dirs = Folders::default();
+        // Folder i has the list of time i and a file that is older the higher i.
+        for i in 0..300_i64 {
+            let mut dir = Directory::new(Arc::from(Path::new(&format!("/d/{i:03}"))));
+            dir.push("a", false, 1, 1000 - i);
+            (dir.id, dir.stamp) = (i as u64, i + 1);
+            dirs.insert(Arc::new(dir));
+        }
+        // One has a file from the future, which is no guide.
+        let mut odd = Directory::new(Arc::from(Path::new("/d/050")));
+        odd.push("a", false, 1, 9000);
+        odd.stamp = 1;
+        dirs.insert(Arc::new(odd));
+        let mut top = Directory::new(Arc::from(Path::new("/d")));
+        for i in 0..300 {
+            let time = if i == 40 { 1500 } else { i };
+            top.push(&format!("{i:03}"), true, 0, time);
+        }
+        top.stamp = 1;
+        dirs.insert(Arc::new(top));
+        dirs.stale(&["/d".into()]);
+        let mut first = dirs.foremost(Path::new("/d"), 2, 2000);
+        assert_eq!(first[0], Path::new("/d"));
+        first.sort();
+        // Two by the time the top has for them, two by their files and two by
+        // their own time, which are the same as one of the first.
+        let wanted = ["/d", "/d/000", "/d/001", "/d/040", "/d/298", "/d/299"];
+        assert_eq!(first, wanted.map(PathBuf::from));
+        assert!(dirs.foremost(Path::new("/e"), 2, 2000).is_empty());
     }
 
     #[test]

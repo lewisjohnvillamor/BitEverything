@@ -105,10 +105,11 @@ fn what_is_not_a_plain_word_stays_as_typed() {
         ("in\"vocie\"", None),
         ("invocie*", None),
         ("regex:invocie", None),
+        // No folder there is like it.
         ("path:invocie", None),
         ("content:invocie", None),
         ("invocie content:pdf", None),
-        ("a/invocie", None),
+        ("a/invocie", Some("a/invoice")),
         ("invocie|raedme", None),
         ("invocie:pdf", None),
         ("!invoice !readme !raedme", None),
@@ -336,4 +337,231 @@ fn a_pasted_text_is_not_compared_with_every_name() {
     let query = q(&"many words that were pasted ".repeat(20));
     assert!(query.corrected(data, ask).is_none());
     assert_eq!(asked.into_inner(), 0);
+}
+
+#[test]
+fn a_mistyped_folder_finds_it_and_what_is_in_it() {
+    let data = data(&[
+        ("/home", &["Atlas", "Summer Trips", "TaxReports"]),
+        ("/home/Atlas", &["readme.md", "Drafts"]),
+        ("/home/Atlas/Drafts", &["plan 2025.odt", "plan 2026.odt"]),
+        ("/home/Summer Trips", &["map.png"]),
+        ("/home/TaxReports", &["2026.pdf"]),
+    ]);
+    for (text, want, total) in [
+        // The folder itself, by its name.
+        ("atals", "atlas", 1),
+        ("folder:atals", "folder:atlas", 1),
+        // One word in the path and one in the name, either or both wrong.
+        ("atals readme", "atlas readme", 1),
+        ("atlas raedme", "atlas readme", 1),
+        ("atals raedme", "atlas readme", 1),
+        ("raedme atals", "readme atlas", 1),
+        ("atals plan 2026", "atlas plan 2026", 1),
+        ("atals ext:odt plan", "atlas ext:odt plan", 2),
+        ("atals plan -2026", "atlas plan -2026", 1),
+        ("reprots 2026", "reports 2026", 1),
+        ("atals home", "atlas home", 1),
+        // Filters by path.
+        ("path:atals", "path:atlas", 4),
+        ("path:atals plan", "path:atlas plan", 2),
+        ("path:atals ext:md", "path:atlas ext:md", 1),
+        ("path:atlas/drfats", "path:atlas/drafts", 2),
+        ("folder:path:atals", "folder:path:atlas", 1),
+        // Paths.
+        ("atals/", "atlas/", 5),
+        ("atals/readme", "atlas/readme", 1),
+        ("atlas/raedme", "atlas/readme", 1),
+        ("/home/atals/drfats/plan", "/home/atlas/drafts/plan", 2),
+        ("atals/drafts/", "atlas/drafts/", 3),
+        ("atals/*.md", "atlas/*.md", 1),
+        ("atals/ plan", "atlas/ plan", 2),
+        ("summer tirps/map", "summer trips/map", 1),
+        ("file:atals/readme", "file:atlas/readme", 1),
+    ] {
+        let found = found(&q(text), &data).unwrap_or_else(|| panic!("{text}"));
+        assert!(found.loose, "{text}");
+        let corrected = found.corrected.unwrap();
+        assert_eq!((&*corrected.typed, &*corrected.shown), (text, want));
+        assert_eq!(found.total, total, "{text}");
+    }
+    for text in [
+        // Nothing there has the rest.
+        "atals zebra",
+        "atals/map",
+        "path:atals map",
+        "path:atals ext:pdf",
+        "raedme/atlas",
+        // A file is no folder.
+        "raedme/",
+        // As typed.
+        "path:\"atals\"",
+        "\"atals\" readme",
+        "path:atals|path:drfats",
+        "path:atals content:plan",
+        "readme -path:/home !path:atals",
+        "path:hoem2026",
+    ] {
+        assert!(found(&q(text), &data).is_none(), "{text}");
+    }
+}
+
+#[test]
+fn a_right_word_in_a_path_is_not_changed() {
+    let data = data(&[
+        ("/planet", &["report.txt", "planed.txt"]),
+        ("/planer", &["old.txt"]),
+        ("/planer/old", &["x.txt"]),
+    ]);
+    // Of a location itself no name tells.
+    for text in ["path:planet old", "planet/old", "planet planed old"] {
+        assert!(found(&q(text), &data).is_none(), "{text}");
+    }
+    let found = found(&q("planer reprot"), &data);
+    assert!(found.is_none());
+}
+
+#[test]
+fn names_come_before_folders_and_fewer_mistakes_before_that() {
+    let shown = |text: &str, data| found(&q(text), &data).unwrap().corrected.unwrap().shown;
+    let both = data(&[
+        ("/planes", &["report 1", "report 2", "report 3"]),
+        ("/b", &["planet report"]),
+    ]);
+    assert_eq!(shown("planek report", both), "planet report");
+    let near = data(&[
+        ("/presentation", &["report 1"]),
+        ("/b", &["presentations report"]),
+    ]);
+    assert_eq!(shown("presentatino report", near), "presentation report");
+}
+
+#[test]
+fn a_folder_put_right_keeps_to_the_place_and_kind() {
+    let data = data(&[
+        ("/a/Invoices", &["report.pdf", "report.png"]),
+        ("/a/Invoices/old", &["report.pdf"]),
+        ("/b/invoicer", &["report.pdf"]),
+    ]);
+    let ask = |text: &str, kind, scope: &str| {
+        let query = Query {
+            kind,
+            scope: Some(scope.into()),
+            ..q(text)
+        };
+        let found = found(&query, &data)?;
+        Some((found.corrected.unwrap().shown, found.total))
+    };
+    let some = |text: &str, total| Some((text.to_owned(), total));
+    assert_eq!(
+        ask("invocies report", None, "/a"),
+        some("invoices report", 3)
+    );
+    // The place is in such a folder itself.
+    let place = "/a/Invoices/old";
+    assert_eq!(ask("path:invocies", None, place), some("path:invoices", 1));
+    assert_eq!(
+        ask("invocies report", None, place),
+        some("invoices report", 1)
+    );
+    let image = Some(Kind::Image);
+    assert_eq!(ask("path:invocies", image, "/a"), some("path:invoices", 1));
+    assert_eq!(ask("path:invocies", image, "/b"), None);
+    // Another program is told nothing of folders outside its own.
+    let query = Query {
+        within: vec!["/b".into()],
+        ..q("path:invocies")
+    };
+    assert!(found(&query, &data).is_none());
+}
+
+#[test]
+fn folders_are_compared_as_the_index_folds_them() {
+    let data = data(&[
+        ("/a/Résumés", &["brief.pdf"]),
+        ("/a/Договор", &["copy.pdf"]),
+        ("/a/MyInvoiceList", &["seven.pdf"]),
+    ]);
+    for (text, want) in [
+        ("resmué brief", "résumé brief"),
+        ("path:resmués", "path:résumés"),
+        ("договро/copy", "договор/copy"),
+        ("invocie seven", "invoice seven"),
+    ] {
+        let found = found(&q(text), &data).unwrap();
+        assert_eq!(found.corrected.unwrap().shown, want, "{text}");
+    }
+}
+
+#[test]
+fn many_words_leave_a_path_as_typed() {
+    let name = "one1 alpha bravo charlie delta echoes foxtrot hotel india juliet kilos limas mikes";
+    let data = data(&[("/home/atlas", &[name])]);
+    let words = name.replace("alpha", "alhpa");
+    let shown = |text: &str| Some(found(&q(text), &data)?.corrected.unwrap().shown);
+    assert_eq!(
+        shown(&format!("path:atlas {words}")),
+        Some(format!("path:atlas {name}"))
+    );
+    assert_eq!(shown(&format!("path:atals {words}")), None);
+    let long = "/a".repeat(1000);
+    assert_eq!(shown(&format!("{long}/atals")), None);
+}
+
+// What is told instead finds something, whatever is typed, and is the same
+// however the folders lie in the index.
+#[test]
+fn whatever_is_shown_instead_finds_something() {
+    let folders = [
+        "Atlas",
+        "atlas maps",
+        "Drafts",
+        "Rapport",
+        "Résumé",
+        "a",
+        "2026",
+    ];
+    let mut dirs = vec![("/".to_owned(), vec!["Atlas", "home"])];
+    for a in folders {
+        for b in folders {
+            dirs.push((
+                format!("/home/{a}/{b}"),
+                vec!["plan.odt", "map 1.png", "Atlas"],
+            ));
+        }
+    }
+    let dirs: Vec<(&str, &[&str])> = dirs.iter().map(|(p, n)| (&**p, &**n)).collect();
+    let data = data(&dirs);
+    let words = [
+        "atals", "drfats", "rappor", "resmué", "map", "plna", "2026", "atlas",
+    ];
+    let mut changed = 0;
+    for a in words {
+        for b in words {
+            for text in [
+                format!("{a} {b}"),
+                format!("{a}/{b}"),
+                format!("/{a}/{b}/"),
+                format!("path:{a} {b}"),
+                format!("path:{a}/{b} plan"),
+                format!("{a}/ {b}"),
+                format!("//{a}//{b}"),
+                format!("path:/ {a}/*{b}"),
+            ] {
+                let query = q(&text);
+                if query.search(data.clone(), || false).unwrap().total > 0 {
+                    continue;
+                }
+                let Some(found) = query.corrected(data.clone(), || false) else {
+                    continue;
+                };
+                changed += 1;
+                assert!(found.total > 0 && found.total == found.hits.len(), "{text}");
+                let shown = found.corrected.unwrap().shown;
+                let again = query.search_as(&shown, data.clone(), || false).unwrap();
+                assert_eq!(again.total, found.total, "{text}: {shown}");
+            }
+        }
+    }
+    assert!(changed > 100, "{changed}");
 }

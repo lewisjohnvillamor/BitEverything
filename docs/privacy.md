@@ -1,10 +1,10 @@
 # BitEverything privacy policy
 
-Effective 22 December 2026. Lewis Software Solutions publishes BitEverything. This policy covers the app for computers. The Android app keeps other things and has [a policy of its own](https://biteverything.pages.dev/privacy/android/).
+Effective 26 December 2026. Lewis Software Solutions publishes BitEverything. This policy covers the app for computers. The Android app keeps other things and has [a policy of its own](https://biteverything.pages.dev/privacy/android/).
 
 ## What the app reads
 
-BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, when a search includes a `content:` term, when you look for duplicates, or when you turn on **Inside files** or **Read words in pictures**, which are both off at first. This all happens on this computer.
+BitEverything reads the names, sizes and modification dates of files and folders in the locations you choose, so that you can search them. It reads a file's contents only when you ask for a preview of that file, when a search includes a `content:` term, when you look for duplicates, or when you turn on **Inside files** or **Read words in pictures**, which are both off at first. A preview is shown and not saved. This all happens on this computer.
 
 With a `content:` term it reads regular files under 64 MiB that match the rest of that search, documents such as PDF and Word files and saved mail among them, and keeps nothing it read.
 

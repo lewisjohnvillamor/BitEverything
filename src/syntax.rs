@@ -419,8 +419,25 @@ struct Parser {
     words: Words,
     // Whether there was a `|` between two terms.
     either: bool,
-    // Where the plain words are, outside of groups.
-    plain: Vec<Range<usize>>,
+    // Where the plain words and the texts of paths are, outside of groups.
+    typed: Vec<Typed>,
+}
+
+/// Text in a query that stands for itself, and where that is, in characters.
+pub(crate) struct Typed {
+    pub at: Range<usize>,
+    pub place: Place,
+}
+
+/// What such text is looked for in.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    // Names, and close matches have it in the folder's path.
+    Name,
+    // The path of the folder only.
+    Path,
+    // That and the name after it, as of a word with a slash.
+    Whole,
 }
 
 /// The terms of a query, all of which have to agree, or what is wrong with
@@ -469,12 +486,12 @@ pub(crate) fn parse_loose(text: &str, folders: bool) -> Option<(Vec<Finder<'stat
     (!parser.either && !any(&rest, &other)).then_some((words, rest))
 }
 
-/// Where the plain words of a query are, in characters. None where it has
-/// alternatives or some term reads files.
-pub(crate) fn plain_words(text: &str, folders: bool) -> Option<Vec<Range<usize>>> {
+/// The plain words of a query and its texts of paths, in the order they stand.
+/// None where it has alternatives or some term reads files.
+pub(crate) fn typed(text: &str, folders: bool) -> Option<Vec<Typed>> {
     let (terms, parser) = read(text, folders, Words::Names).ok()?;
     let reads = any(&terms, &|f| matches!(f, Field::Content(_)));
-    (!parser.either && !reads).then_some(parser.plain)
+    (!parser.either && !reads).then_some(parser.typed)
 }
 
 // Words left out are of names alone. So is one too short to tell a file by,
@@ -501,7 +518,7 @@ fn read(text: &str, folders: bool, words: Words) -> Result<(Vec<Term>, Parser), 
         depth: 0,
         words,
         either: false,
-        plain: vec![],
+        typed: vec![],
     };
     let mut all = Expr::All(parser.all(End::Text)?);
     all.weigh(folders);
@@ -730,8 +747,10 @@ impl Parser {
         let found = term(word, words)?;
         // In quotes it has more characters in the text than letters.
         if !turned && self.depth == 0 && word.len() == self.at - from {
-            self.plain
-                .extend(plain_from(word).map(|at| from + at..self.at));
+            self.typed.extend(text_in(word).map(|(at, place)| Typed {
+                at: from + at.start..from + at.end,
+                place,
+            }));
         }
         Ok(found.map(|e| match turned {
             true => Expr::Not(Box::new(e)),
@@ -758,15 +777,35 @@ fn filter(word: &[Letter]) -> Option<(String, &[Letter])> {
     Some((name.to_ascii_lowercase(), &word[end + 1..]))
 }
 
-// Where in a word its text begins, after file: or folder:, if that is only
-// text.
-fn plain_from(word: &[Letter]) -> Option<usize> {
+// Where in a word its text is, after file:, folder: or path:, if that is only
+// text, and what it is looked for in.
+fn text_in(word: &[Letter]) -> Option<(Range<usize>, Place)> {
     let text = match filter(word) {
         Some((name, rest)) if kind(&name) => rest,
         _ => word,
     };
-    let special = |l: &Letter| matches!(l.0, ':' | '*' | '?') || slash(&l.0);
-    (!text.is_empty() && !text.iter().any(special)).then_some(word.len() - text.len())
+    let from = word.len() - text.len();
+    if let Some((name, rest)) = filter(text)
+        && name == "path"
+    {
+        let from = word.len() - rest.len();
+        return (!rest.is_empty()).then_some((from..word.len(), Place::Path));
+    }
+    let sign = |l: &Letter| matches!(l.0, '*' | '?');
+    // A letter and a colon is a drive, where a slash comes after them.
+    let colon = text.iter().rposition(|l| l.0 == ':');
+    let Some(last) = text.iter().rposition(|l| slash(&l.0)) else {
+        let plain = !text.is_empty() && colon.is_none() && !text.iter().any(sign);
+        return plain.then_some((from..word.len(), Place::Name));
+    };
+    if colon.is_some_and(|at| at != 1) || text[..last].iter().any(sign) {
+        return None;
+    }
+    // A pattern is for a name, and what stands before it for the folder.
+    Some(match text[last..].iter().any(sign) {
+        true => (from..from + last + 1, Place::Path),
+        false => (from..word.len(), Place::Whole),
+    })
 }
 
 // Whether what follows is a pattern, in which `|` and brackets have a

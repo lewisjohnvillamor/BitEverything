@@ -974,6 +974,10 @@ mod tests {
         assert_eq!((near.total, near.close), (1, true));
         assert_eq!(near.corrected.as_deref(), Some("readme"));
         assert_eq!(ask("raedme", false).total, 0);
+        // The folder it is in counts as well.
+        let folder = ask("atals readme", true);
+        assert_eq!((folder.total, folder.close), (1, true));
+        assert_eq!(folder.corrected.as_deref(), Some("atlas readme"));
         let found = ask("readme", true);
         assert_eq!((found.total, found.close), (1, false));
         let none = ask("atlas budget", true);

@@ -1,13 +1,20 @@
 //! What was meant where nothing has what was typed: words with a mistake or
-//! two in them are changed to the nearest ones that names have. Words left
-//! out or in quotes, filters, patterns, paths and numbers stay as they are.
+//! two in them are changed to the nearest ones that names have, or folders
+//! where the search looks at paths. Words left out or in quotes, other
+//! filters, patterns and numbers stay as they are.
+mod above;
+
 use crate::{
-    folders::Folder,
-    index::{Kind, MASK, Snapshot, canonical, fold, is_mark},
-    search::{Corrected, Query, Rest, Results, starts_word},
-    syntax, system,
+    folders::{Block, Folder, Needs},
+    index::{Entry, Kind, MASK, Snapshot, canonical, fold, is_mark},
+    search::{Corrected, Query, Rest, Results, holding, starts_word},
+    syntax::{self, Place},
+    system,
 };
+use above::Trail;
+use memchr::memmem::Finder;
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::HashMap,
     ops::Range,
@@ -28,6 +35,9 @@ const WRONG: usize = 4;
 /// How many words are compared with those of every name. More is a pasted
 /// text.
 const WORDS: usize = 12;
+/// How many folders the texts of paths may name to be compared with those of
+/// every path.
+const PARTS: usize = 32;
 /// How many queries are tried, best first. The first finds what it was made
 /// from, unless a name is read another way there.
 const TRIES: usize = 4;
@@ -44,6 +54,14 @@ fn letter(c: char) -> bool {
 // A bit for each letter a word has, some of which share one.
 fn bit(c: char) -> u32 {
     1 << (c as u32 & 31)
+}
+
+// The same for all of a name, or every bit where it has others than ASCII.
+fn bits(name: &str) -> u32 {
+    let (bits, any) = name
+        .bytes()
+        .fold((0, 0), |(bits, any), b| (bits | 1 << (b & 31), any | b));
+    if any.is_ascii() { bits } else { !0 }
 }
 
 struct Word {
@@ -71,13 +89,18 @@ impl Word {
         })
     }
 
+    // Whether something with these bits can have a word near enough. Letters it
+    // has and the other has not are mistakes.
+    fn may_be_in(&self, bits: u32) -> bool {
+        (self.bits & !bits).count_ones() as usize <= self.most
+    }
+
     // What a word of a name is to this one, if that takes few enough mistakes:
     // the word itself, or else without the s of a plural. With any beginning
     // of a longer word, one in four words of five letters that are in no name
     // was changed to one, and mostly to no word at all.
     fn near<'a>(&self, run: &Run<'a>) -> Option<Near<'a>> {
-        // Letters it has and the other has not are mistakes.
-        if (self.bits & !run.bits).count_ones() as usize > self.most
+        if !self.may_be_in(run.bits)
             || run.len + self.most < self.letters.len()
             || run.len > self.letters.len() + self.most + 1
         {
@@ -231,18 +254,115 @@ enum Piece {
     Word(usize),
 }
 
+// Text of the query without a slash in it.
+struct Part {
+    pieces: Vec<Piece>,
+    // All of it, as the index folds it.
+    text: Finder<'static>,
+    // Of its bytes, as `bits` has them of a name.
+    bits: u32,
+    // Whether a name has to begin and to end with it, as it does where a slash
+    // stands before it or after.
+    begins: bool,
+    ends: bool,
+}
+
+// A plain word of the query or the text of a path, of which a slash parts the
+// parts.
+struct Term {
+    parts: Vec<Part>,
+    place: Place,
+    // Whether it ends in a slash.
+    closed: bool,
+}
+
+impl Part {
+    // What it takes for a name with these near words to have it. One it has
+    // as typed stays, inside another word as well, as `voice` is in invoice.
+    // `has` are the bits of the name.
+    fn fit(&self, name: &str, has: u32, words: &[Word], best: &[Option<Near>]) -> Option<Fit> {
+        if self.bits & !has == 0 && self.holds(name, &self.text) {
+            return Some(Fit::default());
+        }
+        if best.is_empty() {
+            return None;
+        }
+        let (mut fit, mut text) = (Fit::default(), String::new());
+        for piece in &self.pieces {
+            text += match piece {
+                Piece::Text(text) => text,
+                Piece::Word(i) if name.contains(&words[*i].text) => &words[*i].text,
+                Piece::Word(i) => {
+                    let near = best[*i].as_ref()?;
+                    fit.mistakes += near.mistakes;
+                    fit.first += usize::from(near.first);
+                    fit.ones += usize::from(near.one);
+                    fit.changes.push((*i, near.text.to_owned()));
+                    near.text
+                }
+            };
+        }
+        (!fit.changes.is_empty() && self.holds(name, &Finder::new(&text))).then_some(fit)
+    }
+
+    fn holds(&self, name: &str, text: &Finder<'_>) -> bool {
+        let (name, find, text) = (name.as_bytes(), text, text.needle());
+        match (self.begins, self.ends) {
+            (false, false) => find.find(name).is_some(),
+            (true, false) => name.starts_with(text),
+            (false, true) => name.ends_with(text),
+            (true, true) => name == text,
+        }
+    }
+}
+
+// The words to change for a name or a path to have some text, and how good
+// that is. The best comes first, and that without any before all.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Fit {
+    mistakes: usize,
+    // How many first letters are others.
+    first: usize,
+    // Of how many words a name has more than one.
+    ones: usize,
+    changes: Vec<(usize, String)>,
+}
+
+impl Fit {
+    fn cost(&self) -> [usize; 3] {
+        [self.mistakes, self.first, self.ones]
+    }
+
+    fn add(&mut self, other: &Fit) {
+        self.mistakes += other.mistakes;
+        self.first += other.first;
+        self.ones += other.ones;
+        self.changes.extend_from_slice(&other.changes);
+    }
+}
+
 // What is to stand for each word, or none where it stays as typed, and how
 // good that is.
 type Ways = HashMap<Vec<Option<String>>, Way>;
 
 struct Way {
     mistakes: usize,
-    // How many first letters are others.
     first: usize,
-    // Of how many words a name has more than one, in the name of fewest.
+    // Whether some plain word is only in the folder's path.
+    above: bool,
+    // In the name of fewest.
     ones: usize,
     // How many names it finds.
     times: usize,
+}
+
+impl Way {
+    // The same words changed for other names.
+    fn join(&mut self, other: &Way) {
+        self.above &= other.above;
+        self.ones = self.ones.min(other.ones);
+        self.times += other.times;
+    }
 }
 
 fn add(ways: &mut Ways, texts: Vec<Option<String>>, way: Way) {
@@ -250,8 +370,7 @@ fn add(ways: &mut Ways, texts: Vec<Option<String>>, way: Way) {
         ways.insert(texts, way);
         return;
     };
-    all.ones = all.ones.min(way.ones);
-    all.times += way.times;
+    all.join(&way);
 }
 
 // What names say of the words typed: which of them begin a word of any name,
@@ -309,13 +428,19 @@ impl Query {
     }
 
     fn is_one_word(&self) -> bool {
-        let folders = self.kind == Some(Kind::Folder);
-        syntax::plain_words(&self.text, folders).is_some_and(|words| words.len() == 1)
+        let typed = syntax::typed(&self.text, self.kind == Some(Kind::Folder));
+        typed.is_some_and(|all| all.iter().filter(|t| t.place == Place::Name).count() == 1)
+    }
+
+    // Whether its close matches have some of the words in the folder's path.
+    fn reads_paths(&self) -> bool {
+        syntax::parse_loose(&self.text, self.kind == Some(Kind::Folder))
+            .is_some_and(|(words, _)| (2..=16).contains(&words.len()))
     }
 
     /// Search with the words changed that no name has to the nearest that
-    /// some name has. All else in the query holds as it is. None where that
-    /// finds nothing either.
+    /// some name has, or some folder in the path. All else in the query holds
+    /// as it is. None where that finds nothing either.
     pub fn corrected(
         &self,
         snapshot: Arc<Snapshot>,
@@ -327,13 +452,19 @@ impl Query {
             return None;
         }
         let typed: Vec<char> = self.text.chars().collect();
-        let plain = syntax::plain_words(&self.text, self.kind == Some(Kind::Folder))?;
-        let (words, terms) = words_typed(&typed, &plain);
+        let mut texts = syntax::typed(&self.text, self.kind == Some(Kind::Folder))?;
+        let (mut words, mut terms) = words_typed(&typed, &texts);
+        let paths = terms.iter().filter(|t| t.place != Place::Name);
+        if words.len() > WORDS || paths.map(|t| t.parts.len()).sum::<usize>() > PARTS {
+            // Those of names alone may be few enough.
+            texts.retain(|t| t.place == Place::Name);
+            (words, terms) = words_typed(&typed, &texts);
+        }
         if words.is_empty() || words.len() > WORDS {
             return None;
         }
         let mut rest = typed.clone();
-        plain.into_iter().for_each(|at| rest[at].fill(' '));
+        texts.into_iter().for_each(|t| rest[t.at].fill(' '));
         let rest = Rest::new(self, &rest.into_iter().collect::<String>(), &snapshot)?;
         let seen = near(self, &words, &terms, &rest, &snapshot, cancel)?;
         // A word that some name has is not wrong.
@@ -343,7 +474,14 @@ impl Query {
         };
         let mut ways: Vec<_> = seen.ways.iter().filter(|(t, _)| wrong(t)).collect();
         ways.sort_unstable_by_key(|(texts, w)| {
-            (w.mistakes, w.first, w.ones, Reverse(w.times), *texts)
+            (
+                w.mistakes,
+                w.first,
+                w.above,
+                w.ones,
+                Reverse(w.times),
+                *texts,
+            )
         });
         let with = |texts: &[Option<String>]| {
             let mut text = String::new();
@@ -363,8 +501,10 @@ impl Query {
             // Shown with the accents it has in the best of what it finds.
             if !found.hits.is_empty() {
                 let (folder, e) = found.row(0);
-                let name = folder.name(e);
-                let spelled = |text: &Option<String>| Some(spelled(&name, text.as_deref()?));
+                // Its name first, then the folders it is in.
+                let path = folder.path().join(&*folder.name(e));
+                let names: Vec<_> = path.iter().rev().map(|n| n.to_string_lossy()).collect();
+                let spelled = |text: &Option<String>| Some(spelled(&names, text.as_deref()?));
                 let shown = with(&texts.iter().map(spelled).collect::<Vec<_>>());
                 found.corrected.as_mut()?.shown = shown.trim().into();
             }
@@ -372,8 +512,9 @@ impl Query {
         })
     }
 
-    /// Search for `text`, which `corrected` chose, instead. None where that
-    /// finds nothing.
+    /// Search for `text`, which `corrected` chose, instead, or for its close
+    /// matches with some words in the folder's path. None where that finds
+    /// nothing.
     pub fn search_as(
         &self,
         text: &str,
@@ -388,7 +529,10 @@ impl Query {
             pictures: false,
             ..self.clone()
         };
-        let mut found = query.search(snapshot, cancel)?;
+        let mut found = query.search(snapshot.clone(), cancel)?;
+        if found.total == 0 && query.reads_paths() {
+            found = query.loosely(snapshot, cancel)?;
+        }
         found.loose = true;
         found.corrected = Some(Corrected {
             typed: self.text.trim().into(),
@@ -398,10 +542,12 @@ impl Query {
     }
 }
 
-// The folded word `text` with its accents, as a word in `name` begins with it,
-// or itself.
-fn spelled(name: &str, text: &str) -> String {
-    let mut runs = name.split(|c| !letter(c) && !is_mark(c));
+// The folded word `text` with its accents, as a word in one of `names` begins
+// with it, or itself.
+fn spelled(names: &[Cow<'_, str>], text: &str) -> String {
+    let mut runs = names
+        .iter()
+        .flat_map(|name| name.split(|c| !letter(c) && !is_mark(c)));
     let found = runs.find_map(|run| {
         // The most of it, or a mark at the end would be lost.
         let ends = run.char_indices().map(|(at, c)| at + c.len_utf8());
@@ -412,13 +558,13 @@ fn spelled(name: &str, text: &str) -> String {
 }
 
 // The words that may have mistakes in them, in the order they stand, and what
-// each plain term is made of.
-fn words_typed(typed: &[char], plain: &[Range<usize>]) -> (Vec<Word>, Vec<Vec<Piece>>) {
+// each text is made of.
+fn words_typed(typed: &[char], texts: &[syntax::Typed]) -> (Vec<Word>, Vec<Term>) {
     let mut words = vec![];
     let is_word = |c: char| letter(c) || is_mark(c);
-    let mut pieces = |term: &Range<usize>| {
-        let mut end = term.start;
-        let parts = typed[term.clone()].chunk_by(|a, b| is_word(*a) == is_word(*b));
+    let mut pieces = |part: Range<usize>| {
+        let mut end = part.start;
+        let parts = typed[part].chunk_by(|a, b| is_word(*a) == is_word(*b));
         let piece = |part: &[char]| {
             let at = end..end + part.len();
             end = at.end;
@@ -430,82 +576,66 @@ fn words_typed(typed: &[char], plain: &[Range<usize>]) -> (Vec<Word>, Vec<Vec<Pi
         };
         parts.map(piece).collect()
     };
-    let terms = plain.iter().map(&mut pieces).collect();
+    let slash = |at: &usize| std::path::is_separator(typed[*at]);
+    let term = |text: &syntax::Typed| {
+        let closed = text.at.len() > 1 && slash(&(text.at.end - 1));
+        let end = text.at.end - usize::from(closed);
+        let (mut parts, mut from) = (vec![], text.at.start);
+        loop {
+            let to = (from..end).find(slash).unwrap_or(end);
+            let text = fold(&typed[from..to].iter().collect::<String>());
+            parts.push(Part {
+                pieces: pieces(from..to),
+                bits: text.bytes().fold(0, |bits, b| bits | 1 << (b & 31)),
+                text: Finder::new(&text).into_owned(),
+                begins: !parts.is_empty(),
+                ends: to < end || closed,
+            });
+            if to == end {
+                break;
+            }
+            from = to + 1;
+        }
+        Term {
+            parts,
+            place: text.place,
+            closed,
+        }
+    };
+    let terms = texts.iter().map(term).collect();
     (words, terms)
 }
 
-// What there is in names for the words typed, in those that all else in the
-// query fits.
-fn near(
-    query: &Query,
-    words: &[Word],
-    terms: &[Vec<Piece>],
-    rest: &Rest,
-    data: &Snapshot,
-    cancel: &(dyn Fn() -> bool + Sync),
-) -> Option<Seen> {
-    let given_up = AtomicBool::new(false);
-    let none = || Seen {
-        known: vec![false; words.len()],
-        ways: Ways::new(),
-    };
-    let look = |shelves: &Range<usize>| {
-        let mut seen = none();
-        for shelf in shelves.clone() {
-            let block = &data.shelves[shelf].block;
-            let live = data.live(shelf, None);
-            let within = query.scope.as_deref().map(|s| data.live(shelf, Some(s)));
-            for i in live {
-                let within = within.as_ref().is_none_or(|w| w.binary_search(&i).is_ok());
-                let f = Folder { block, index: i };
-                let names = block.names.as_bytes();
-                let first = block.range(i).start;
-                let mut here = None;
-                for (n, e) in f.entries().iter().enumerate() {
-                    if n % 1024 == 0 && (given_up.load(Ordering::Relaxed) || cancel()) {
-                        given_up.store(true, Ordering::Relaxed);
-                        return seen;
-                    }
-                    // A word is known wherever it is, but what takes its
-                    // place has to be where it is looked for.
-                    let wanted = within && query.kind.is_none_or(|k| k == e.kind());
-                    let name = f.folded(e);
-                    let mut best: Vec<Option<Near>> = vec![];
-                    let starts = |at| e.case() == MASK && starts_word(names, e, at);
-                    runs(name, starts, |run| {
-                        for (i, word) in words.iter().enumerate() {
-                            if run.text.starts_with(&word.text) {
-                                seen.known[i] = true;
-                            } else if wanted && let Some(near) = word.near(&run) {
-                                best.resize_with(words.len(), || None);
-                                if best[i].as_ref().is_none_or(|b| near < *b) {
-                                    best[i] = Some(near);
-                                }
-                            }
-                        }
-                    });
-                    if !best.is_empty()
-                        && has_all(name, words, terms, &mut best)
-                        && rest.fits(
-                            *here.get_or_insert_with(|| rest.at(block, i)),
-                            block,
-                            first + n,
-                        )
-                    {
-                        let changed = || best.iter().flatten();
-                        let way = Way {
-                            mistakes: changed().map(|b| b.mistakes).sum(),
-                            first: changed().filter(|b| b.first).count(),
-                            ones: changed().filter(|b| b.one).count(),
-                            times: 1,
-                        };
-                        let text = |b: &Option<Near>| Some(b.as_ref()?.text.to_owned());
-                        add(&mut seen.ways, best.iter().map(text).collect(), way);
-                    }
-                }
+// Note what a run is to the words that no name has, where that is nearer than
+// what the name had before.
+fn nearest<'a>(best: &mut Vec<Option<Near<'a>>>, words: &[Word], wrong: &[usize], run: &Run<'a>) {
+    for i in wrong {
+        if let Some(near) = words[*i].near(run) {
+            best.resize_with(words.len(), || None);
+            if best[*i].as_ref().is_none_or(|b| near < *b) {
+                best[*i] = Some(near);
             }
         }
-        seen
+    }
+}
+
+// Do some work for every block at once, or say that it was given up.
+fn each_block<R: Send>(
+    data: &Snapshot,
+    cancel: &(dyn Fn() -> bool + Sync),
+    look: impl Fn(usize) -> R + Sync,
+) -> Option<Vec<R>> {
+    let given_up = AtomicBool::new(false);
+    let share = |shelves: &Range<usize>| -> Vec<R> {
+        let mut all = vec![];
+        for shelf in shelves.clone() {
+            if given_up.load(Ordering::Relaxed) || cancel() {
+                given_up.store(true, Ordering::Relaxed);
+                break;
+            }
+            all.push(look(shelf));
+        }
+        all
     };
     let threads = system::cores();
     let count = data.shelves.len();
@@ -514,8 +644,145 @@ fn near(
         .step_by(size)
         .map(|from| from..(from + size).min(count))
         .collect();
-    let mut all = none();
-    for part in system::spread(&shares, threads, look) {
+    let all = system::spread(&shares, threads, share);
+    (!given_up.into_inner()).then(|| all.into_iter().flatten().collect())
+}
+
+// Whether each word begins one in some name, wherever that is.
+fn known(words: &[Word], data: &Snapshot, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Vec<bool>> {
+    let all: Vec<_> = words
+        .iter()
+        .map(|word| {
+            let text = word.text.as_bytes();
+            let needs = Needs::of(std::iter::once(text));
+            (word, Finder::new(text), needs, AtomicBool::new(false))
+        })
+        .collect();
+    each_block(data, cancel, |shelf| {
+        let block = &data.shelves[shelf].block;
+        for (word, finder, needs, known) in &all {
+            if known.load(Ordering::Relaxed) || !needs.may_be_in(block) {
+                continue;
+            }
+            let mut live = None;
+            holding(block, 0..block.entries.len(), finder, |ei| {
+                if known.load(Ordering::Relaxed) {
+                    return;
+                }
+                let e = &block.entries[ei];
+                let start = e.start as usize;
+                let name = &block.names[start..start + e.len()];
+                runs(
+                    name,
+                    |at| capital(block, e, at),
+                    |run| {
+                        let mut live = || {
+                            let live = live.get_or_insert_with(|| data.live(shelf, None));
+                            live.binary_search(&block.holder(ei)).is_ok()
+                        };
+                        if run.text.starts_with(&word.text) && live() {
+                            known.store(true, Ordering::Relaxed);
+                        }
+                    },
+                );
+            });
+        }
+    })?;
+    Some(all.into_iter().map(|w| w.3.into_inner()).collect())
+}
+
+// Whether a capital starts a word there, between two letters of a name.
+fn capital(block: &Block, e: &Entry, at: usize) -> bool {
+    e.case() == MASK && starts_word(block.names.as_bytes(), e, at)
+}
+
+// What there is in names for the words typed, in those that all else in the
+// query fits.
+fn near(
+    query: &Query,
+    words: &[Word],
+    terms: &[Term],
+    rest: &Rest,
+    data: &Snapshot,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<Seen> {
+    let known = known(words, data, cancel)?;
+    // Only these can be changed, so nothing else is compared.
+    let wrong: Vec<usize> = (0..words.len()).filter(|i| !known[*i]).collect();
+    if wrong.is_empty() {
+        return None;
+    }
+    let given_up = AtomicBool::new(false);
+    // Paths take time, and mostly no term is looked for there.
+    let loose = query.reads_paths();
+    let deep = loose || terms.iter().any(|t| t.place != Place::Name);
+    let look = |shelf: usize| {
+        let mut seen = Seen {
+            known: vec![false; words.len()],
+            ways: Ways::new(),
+        };
+        let block = &*data.shelves[shelf].block;
+        let mut trail = deep.then(|| Trail::new(block, words, &wrong, terms, loose));
+        for i in data.live(shelf, query.scope.as_deref()) {
+            if let Some(trail) = &mut trail {
+                trail.go_to(i);
+                trail.tell(&mut seen.known);
+            }
+            let changed = trail.as_ref().is_some_and(Trail::changes);
+            let f = Folder { block, index: i };
+            let first = block.range(i).start;
+            let mut here = None;
+            // The last way found here. All names may be found so because of
+            // the folder.
+            let mut last: Option<(Vec<Option<String>>, Way)> = None;
+            for (n, e) in f.entries().iter().enumerate() {
+                if n % 1024 == 0 && (given_up.load(Ordering::Relaxed) || cancel()) {
+                    given_up.store(true, Ordering::Relaxed);
+                    return seen;
+                }
+                if query.kind.is_some_and(|k| k != e.kind()) {
+                    continue;
+                }
+                let name = f.folded(e);
+                let mut best: Vec<Option<Near>> = vec![];
+                let has = bits(name);
+                if wrong.iter().any(|i| words[*i].may_be_in(has)) {
+                    let starts = |at| capital(block, e, at);
+                    runs(name, starts, |run| nearest(&mut best, words, &wrong, &run));
+                }
+                if best.is_empty() && !changed {
+                    continue;
+                }
+                let folder = e.kind() == Kind::Folder;
+                let Some((texts, way)) = has_all(name, folder, words, terms, &best, trail.as_ref())
+                else {
+                    continue;
+                };
+                let at = *here.get_or_insert_with(|| rest.at(block, i));
+                if !rest.fits(at, block, first + n) {
+                    continue;
+                }
+                match &mut last {
+                    Some((same, all)) if *same == texts => all.join(&way),
+                    _ => {
+                        if let Some((texts, way)) = last.replace((texts, way)) {
+                            add(&mut seen.ways, texts, way);
+                        }
+                    }
+                }
+            }
+            if let Some((texts, way)) = last {
+                add(&mut seen.ways, texts, way);
+            }
+        }
+        seen
+    };
+    let parts = each_block(data, cancel, look)?;
+    let mut all = Seen {
+        known,
+        ways: Ways::new(),
+    };
+    for part in parts {
         for (all, known) in all.known.iter_mut().zip(part.known) {
             *all |= known;
         }
@@ -526,22 +793,60 @@ fn near(
     (!given_up.into_inner()).then_some(all)
 }
 
-// Whether a name has all the terms with these words in them. One it has as
-// typed stays, inside another word as well, as `voice` is in invoice.
-fn has_all(name: &str, words: &[Word], terms: &[Vec<Piece>], best: &mut [Option<Near>]) -> bool {
-    for (word, best) in words.iter().zip(&mut *best) {
-        if name.contains(&word.text) {
-            *best = None;
-        } else if best.is_none() {
-            return false;
+// What to change for a name to have all the terms, some in the path of its
+// folder. Nothing where it has them as typed or some not at all.
+fn has_all(
+    name: &str,
+    folder: bool,
+    words: &[Word],
+    terms: &[Term],
+    best: &[Option<Near>],
+    trail: Option<&Trail>,
+) -> Option<(Vec<Option<String>>, Way)> {
+    let mut all = Fit::default();
+    let has = bits(name);
+    let (mut above, mut own) = (false, false);
+    for (t, term) in terms.iter().enumerate() {
+        let part = term.parts.last()?;
+        let here = match term.place {
+            Place::Path => None,
+            Place::Name => part.fit(name, has, words, best),
+            // Of a folder only, if a slash comes after it.
+            Place::Whole if term.closed && !folder => None,
+            Place::Whole => trail
+                .and_then(|trail| trail.head(t))
+                .cloned()
+                .and_then(|mut fit| {
+                    fit.add(&part.fit(name, has, words, best)?);
+                    Some(fit)
+                }),
+        };
+        let there = trail.and_then(|trail| trail.fit(t));
+        // The name first where both do as well.
+        if let Some(there) = there
+            && here.as_ref().is_none_or(|here| there.cost() < here.cost())
+        {
+            above |= term.place == Place::Name;
+            all.add(there);
+            continue;
         }
+        own = true;
+        all.add(&here?);
     }
-    best.iter().any(Option::is_some)
-        && terms.iter().all(|term| {
-            let pieces = term.iter().map(|piece| match piece {
-                Piece::Text(text) => text,
-                Piece::Word(i) => best[*i].as_ref().map_or(&*words[*i].text, |b| b.text),
-            });
-            name.contains(&pieces.collect::<String>())
-        })
+    // Close matches have at least one in the name.
+    if all.changes.is_empty() || above && !own {
+        return None;
+    }
+    let mut texts = vec![None; words.len()];
+    for (i, text) in all.changes {
+        texts[i] = Some(text);
+    }
+    let way = Way {
+        mistakes: all.mistakes,
+        first: all.first,
+        above,
+        ones: all.ones,
+        times: 1,
+    };
+    Some((texts, way))
 }

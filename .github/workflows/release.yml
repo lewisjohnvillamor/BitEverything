@@ -112,8 +112,8 @@ jobs:
           ls -l dist
           mkdir release
           # Built file, then the stable name that never changes between
-          # versions. The Microsoft Store package (.msix, .msixupload) is
-          # left out on purpose: it ships only through the Store.
+          # versions. The Microsoft Store packages (.msix, .msixupload) are
+          # left out on purpose: they ship only through the Store.
           while read -r built stable versioned; do
             if [ ! -f "dist/$built" ]; then
               echo "::error::Missing build output dist/$built"
@@ -124,6 +124,8 @@ jobs:
           done <<EOF
           BitEverything-$v-Windows-x64-Setup.exe BitEverything-windows-x64-setup.exe
           BitEverything-Windows-x64.zip BitEverything-windows-x64.zip BitEverything-$v-Windows-x64.zip
+          BitEverything-$v-Windows-arm64-Setup.exe BitEverything-windows-arm64-setup.exe
+          BitEverything-Windows-arm64.zip BitEverything-windows-arm64.zip BitEverything-$v-Windows-arm64.zip
           BitEverything-$v-macOS-arm64.dmg BitEverything-macos-arm64.dmg
           BitEverything-$v-macOS-x86_64.dmg BitEverything-macos-x64.dmg
           BitEverything-$v-macOS-arm64.zip BitEverything-macos-arm64.zip
@@ -138,7 +140,7 @@ jobs:
           BitEverything-$v-linux-arm64.tar.gz BitEverything-linux-arm64.tar.gz
           EOF
           for file in release/*; do
-            case "$file" in *.msix | *.msixupload)
+            case "$file" in *.msix | *.msixbundle | *.msixupload)
               echo "::error::The Store package must not be attached"
               exit 1 ;;
             esac

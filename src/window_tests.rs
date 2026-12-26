@@ -1015,20 +1015,21 @@ fn a_preview_shows_only_the_file_asked_for_last() {
     let mut desk = Desk::new("preview", &["a.sh"]);
     let ctx = desk.ctx.clone();
     let shown = |desk: &Desk| match &desk.app.dialog {
-        Some(Dialog::Preview(_, text)) => Some(text.clone()),
+        Some(Dialog::Preview(_, seen)) => Some(seen.clone()),
         _ => None,
     };
+    let one = Some("1".into());
     let file = desk.folder.join("a.sh");
     desk.app.preview(&ctx, file.clone());
     desk.until(|app| app.previewing.is_none());
-    assert_eq!(shown(&desk).as_deref(), Some("1"));
+    assert_eq!(shown(&desk), one);
     // A disk that is slow to answer, and another file meanwhile.
     let (slow, text) = mpsc::channel();
     desk.app.previewing = Some(text);
     desk.app.preview(&ctx, file);
     desk.until(|app| app.previewing.is_none());
     assert!(slow.send(Some("late".into())).is_err());
-    assert_eq!(shown(&desk).as_deref(), Some("1"));
+    assert_eq!(shown(&desk), one);
     // Closed before the answer.
     let (slow, text) = mpsc::channel();
     desk.app.previewing = Some(text);
@@ -1036,6 +1037,59 @@ fn a_preview_shows_only_the_file_asked_for_last() {
     desk.frame(vec![]);
     assert!(slow.send(Some("late".into())).is_err());
     assert_eq!(shown(&desk), None);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_keys_go_from_one_preview_to_the_next() {
+    let mut desk = Desk::new("steps", &["a.sh", "b.sh", "c.sh"]);
+    let ctx = desk.ctx.clone();
+    let shown = |desk: &Desk| match &desk.app.dialog {
+        Some(Dialog::Preview(path, _)) => path.file_name().unwrap().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    let names: Vec<_> = (0..3)
+        .map(|i| desk.app.results.path(i).file_name().unwrap().to_owned())
+        .collect();
+    desk.app.action(&ctx, Action::Preview);
+    for (key, row) in [
+        (Key::ArrowLeft, 0),
+        (Key::ArrowRight, 1),
+        (Key::ArrowRight, 2),
+        (Key::ArrowRight, 2),
+        // The text is short, so this has nothing to scroll and does nothing.
+        (Key::ArrowUp, 2),
+        (Key::ArrowLeft, 1),
+    ] {
+        desk.press(key);
+        assert_eq!((shown(&desk), desk.app.selected), (names[row].clone(), row));
+    }
+    let next = desk.still("Next file");
+    desk.click(next);
+    assert_eq!(shown(&desk), names[2]);
+    // One that is not the row the keys are at has none to go on to.
+    let path = desk.app.results.path(0);
+    desk.app.preview(&ctx, path);
+    desk.press(Key::ArrowRight);
+    assert_eq!(shown(&desk), names[0]);
+    assert!(desk.told("Next file").is_none());
+    // Escape closes it, and the row chosen last keeps the keys.
+    desk.press(Key::Escape);
+    assert!(desk.app.dialog.is_none() && desk.app.row_focus && desk.app.selected == 2);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn up_and_down_go_past_a_picture_that_cannot_be_shown() {
+    let mut desk = Desk::new("past", &["a.png", "b.png", "c.png"]);
+    let ctx = desk.ctx.clone();
+    desk.app.action(&ctx, Action::Preview);
+    // Also while the first is still being read.
+    for (key, row) in [(Key::ArrowDown, 1), (Key::ArrowDown, 2), (Key::ArrowUp, 1)] {
+        desk.press(key);
+        assert_eq!(desk.app.selected, row);
+        desk.until(|app| app.previewing.is_none());
+    }
 }
 
 #[test]
@@ -1245,7 +1299,7 @@ fn a_screen_reader_is_told_of_messages_and_choices() {
 fn what_is_there_to_be_read_scrolls_with_the_keys() {
     let mut desk = Desk::new("read", &["a.sh"]);
     let text: String = (0..300).map(|n| format!("Line {n}\n")).collect();
-    let preview = Dialog::Preview(desk.folder.join("a.sh"), text.clone());
+    let preview = Dialog::Preview(desk.folder.join("a.sh"), text.clone().into());
     for (dialog, first) in [
         (
             Dialog::Help,
@@ -1661,6 +1715,32 @@ fn a_typing_mistake_shows_what_was_meant_and_says_so() {
     desk.frame(vec![select, Event::Text("zebra".into())]);
     desk.until(|app| !app.waiting && app.results.total == 1);
     assert!(desk.told(line).is_none() && !desk.app.results.loose);
+}
+
+#[test]
+fn a_mistyped_folder_shows_what_is_in_it_and_says_so() {
+    let mut desk = Desk::new("folder-typo", &["zebra.sh"]);
+    let mut top = Directory::new(Arc::from(&*desk.folder));
+    top.push("Atlas", true, 0, 1);
+    let mut atlas = Directory::new(Arc::from(desk.folder.join("Atlas")));
+    atlas.push("readme.sh", false, 1, 1);
+    let index = Arc::new(Snapshot::from_dirs(vec![top, atlas]));
+    desk.app.worker.index(index);
+    for (text, want) in [
+        ("atals readme", "atlas readme"),
+        ("path:atals", "path:atlas"),
+        ("atals/readme", "atlas/readme"),
+    ] {
+        desk.app.query.text.clear();
+        desk.app.focus = true;
+        desk.frame(vec![]);
+        desk.frame(vec![Event::Text(text.into())]);
+        let shown = |app: &App| Some(app.results.corrected.as_ref()?.shown.clone());
+        desk.until(|app| !app.waiting && shown(app).as_deref() == Some(want));
+        assert_eq!(desk.app.results.total, 1, "{text}");
+        let line = format!("No matches for “{text}”. Showing “{want}”.");
+        assert!(desk.told(&line).is_some(), "{line}");
+    }
 }
 
 #[test]

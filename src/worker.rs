@@ -186,6 +186,9 @@ impl Tray {
     /// are not wanted any more. Returns whether the window has to be asked
     /// for a new frame to show them.
     fn put(&self, id: u64, results: Results, stale: impl Fn() -> bool) -> bool {
+        // Before anyone waits for this page.
+        let rows = (0..results.hits.len()).map(|i| results.path(i));
+        results.snapshot.look_first(rows);
         let mut page = self.page.lock().unwrap();
         if stale() {
             return false;

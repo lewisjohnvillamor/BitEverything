@@ -862,9 +862,21 @@ pub struct Snapshot {
     pub restored: bool,
     /// Change journal positions this state is exact for.
     pub cursors: Vec<Cursor>,
+    /// The locations that were away and are not compared with the disk since.
+    /// What another computer changed there may not show yet.
+    pub checking: Vec<PathBuf>,
     /// What each folder takes in all, once asked for.
     pub sizes: Arc<Sizes>,
+    pub(crate) shown: Arc<Shown>,
 }
+
+/// The folders of the results someone looks at, and how often that was told.
+/// Where a drive is back these are looked at before the rest of it.
+#[derive(Default)]
+pub(crate) struct Shown(Mutex<(u64, Vec<PathBuf>)>);
+
+// The most folders of the results that are told.
+const SHOWN: usize = 40;
 
 pub(crate) struct Shelf {
     pub(crate) block: Arc<Block>,
@@ -892,6 +904,25 @@ impl Snapshot {
             }
         }
         self.count = self.views.iter().map(View::count).sum();
+    }
+
+    /// Have the folders of the rows on screen looked at first, where they are
+    /// on a drive that is back and still to be compared. Costs nothing where
+    /// there is none.
+    pub fn look_first(&self, rows: impl Iterator<Item = PathBuf>) {
+        if self.checking.is_empty() {
+            return;
+        }
+        let mut folders: Vec<PathBuf> = (rows.take(SHOWN))
+            .filter_map(|row| row.parent().map(Path::to_owned))
+            .filter(|path| self.checking.iter().any(|root| path.starts_with(root)))
+            .collect();
+        folders.sort_unstable();
+        folders.dedup();
+        let mut shown = self.shown.0.lock().unwrap_or_else(|e| e.into_inner());
+        if shown.1 != folders {
+            *shown = (shown.0 + 1, folders);
+        }
     }
 
     /// A snapshot of these listings alone.
@@ -1056,6 +1087,8 @@ const SLICE: Duration = Duration::from_millis(20);
 const QUICK: u32 = 4;
 
 const PATIENCE: Duration = Duration::from_secs(3);
+// How many folders of each kind are looked at first on a drive that is back.
+const FOREMOST: usize = 24;
 // How often an idle index looks whether its locations are where they were.
 const LOOK: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 // How often folders without a watch are compared with the disk.
@@ -1468,6 +1501,7 @@ struct Part {
     unwatched: usize,
     restored: bool,
     cursors: Vec<Cursor>,
+    checking: Vec<PathBuf>,
     parked: View,
 }
 
@@ -1481,12 +1515,15 @@ struct Hub<F> {
     short: Arc<AtomicUsize>,
     // Folder totals, carried from one snapshot to the next.
     sizes: Arc<Sizes>,
+    // The folders of the results on screen.
+    shown: Arc<Shown>,
 }
 
 // What all volumes hold between them.
-fn together(parts: &[Part], sizes: &Arc<Sizes>) -> Arc<Snapshot> {
+fn together(parts: &[Part], sizes: &Arc<Sizes>, shown: &Arc<Shown>) -> Arc<Snapshot> {
     let mut all = Snapshot {
         sizes: sizes.clone(),
+        shown: shown.clone(),
         ..Snapshot::default()
     };
     for part in parts {
@@ -1500,6 +1537,7 @@ fn together(parts: &[Part], sizes: &Arc<Sizes>) -> Arc<Snapshot> {
         all.unwatched += part.unwatched;
         all.restored |= part.restored;
         all.cursors.extend(part.cursors.iter().cloned());
+        all.checking.extend(part.checking.iter().cloned());
     }
     all.assemble();
     all.restored &= all.scanning;
@@ -1511,7 +1549,7 @@ impl<F: Fn(Arc<Snapshot>)> Hub<F> {
         let mut state = self.state.lock().unwrap();
         state.2 += u64::from(part.touched);
         state.0[index] = part;
-        let all = together(&state.0, &self.sizes);
+        let all = together(&state.0, &self.sizes, &self.shown);
         state.1 = all.clone();
         (self.publish)(all);
     }
@@ -1551,6 +1589,8 @@ struct Shard<'a> {
     // The locations that are back and were not compared since. A launch is not
     // to go on from a position in the journal for these.
     unsure: HashSet<PathBuf>,
+    // How often the folders on screen were told when these last took them up.
+    shown: u64,
     // The locations that have been away, until when comparing each again
     // rests, and which volume was there when that was last begun.
     rests: HashMap<PathBuf, (Instant, Option<u64>)>,
@@ -1610,6 +1650,8 @@ struct Shard<'a> {
     // last published.
     unwatched: usize,
     skipped: usize,
+    // And of locations still to be compared.
+    checked: usize,
 }
 
 impl Shard<'_> {
@@ -1635,8 +1677,44 @@ impl Shard<'_> {
             unwatched: self.unwatched,
             restored: self.restored,
             cursors,
+            checking: self.checking().cloned().collect(),
             parked: self.dormant.view(),
         }
+    }
+
+    // The locations that are back and still to be compared.
+    fn checking(&self) -> impl Iterator<Item = &PathBuf> {
+        (self.roots.iter()).filter(|r| self.unsure.contains(*r) && self.tree.dirs.contains(r))
+    }
+
+    // These folders count as changed, though only a drive that was away says
+    // so. They are listed at once and in the time changes have, which all
+    // drives share, however often one comes and goes.
+    fn look_first(&mut self, folders: impl IntoIterator<Item = PathBuf>) {
+        let from = self.journal.map_or(0, |j| j.1);
+        for path in folders {
+            if self.tree.dirs.fresh(&path) == Some(false) {
+                self.changes.whole(&path, from);
+            }
+        }
+    }
+
+    // The same for the folders on screen, each time others are.
+    fn look_at_shown(&mut self, shown: &Shown) {
+        if self.unsure.is_empty() {
+            return;
+        }
+        let (told, folders) = {
+            let shown = shown.0.lock().unwrap_or_else(|e| e.into_inner());
+            if shown.0 == self.shown {
+                return;
+            }
+            shown.clone()
+        };
+        self.shown = told;
+        let here = |path: &PathBuf| self.checking().any(|root| path.starts_with(root));
+        let folders: Vec<_> = folders.into_iter().filter(here).collect();
+        self.look_first(folders);
     }
 
     // A location has gone away, as a drive does when unplugged. Set what
@@ -2218,6 +2296,17 @@ impl Shard<'_> {
         self.tree.dirs.stale(back);
         self.restored = true;
         self.guard(back);
+        // Comparing all of it can take long and may have to rest first. A
+        // journal tells of the folders that changed by itself.
+        self.shown = 0;
+        if from.is_none() {
+            let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(i64::MAX, |t| t.as_secs() as i64);
+            for root in back {
+                let first = self.tree.dirs.foremost(root, FOREMOST, now);
+                self.look_first(first);
+            }
+        }
         // A drive can go while its folders are being read. One that a listing
         // names and that was never read shows by no time and in no journal.
         for path in self.tree.dirs.unheld(back) {
@@ -2510,6 +2599,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         again: vec![],
         silent: HashMap::new(),
         unsure: HashSet::new(),
+        shown: 0,
         rests: HashMap::new(),
         bare,
         recheck: false,
@@ -2542,6 +2632,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         patrol_began: Instant::now(),
         unwatched: 0,
         skipped: 0,
+        checked: 0,
     };
     // How often folders without a watch are checked. `BIT_SWEEP` sets it in
     // seconds, for testing.
@@ -2804,10 +2895,11 @@ fn shard<F: Fn(Arc<Snapshot>)>(
         }
         // A change in how many folders go without a watch is news for the
         // footer, even when nothing else has changed.
-        // Nor when all that came or went is a name it cannot show.
-        let news = (s.unwatched(), s.tree.skipped());
-        if news != (s.unwatched, s.skipped) {
-            (s.unwatched, s.skipped) = news;
+        // Nor when all that came or went is a name it cannot show, or a drive
+        // that was away has been compared.
+        let news = (s.unwatched(), s.tree.skipped(), s.checking().count());
+        if news != (s.unwatched, s.skipped, s.checked) {
+            (s.unwatched, s.skipped, s.checked) = news;
             show = true;
         }
         // Publish before waiting, so restored results show at once and a
@@ -3009,6 +3101,7 @@ fn shard<F: Fn(Arc<Snapshot>)>(
                 }
             }
         }
+        s.look_at_shown(&hub.shown);
         if short.is_zero() {
             changed |= s.take_changes(width);
             if !waiting && !s.found.again.waiting.is_empty() {
@@ -3310,6 +3403,7 @@ pub fn run(
             watch_failed: false,
             unwatched: 0,
             restored: false,
+            checking: vec![],
             cursors: (saved.cursors.iter())
                 .filter(|c| group.roots.contains(&c.root))
                 .cloned()
@@ -3318,10 +3412,12 @@ pub fn run(
         })
         .collect();
     let sizes = Arc::default();
-    let first = together(&parts, &sizes);
+    let shown = Arc::default();
+    let first = together(&parts, &sizes, &shown);
     let hub = Hub {
         short: Arc::default(),
         sizes,
+        shown,
         saved: groups
             .iter()
             .map(|_| (AtomicU64::new(0), AtomicU64::new(0)))
