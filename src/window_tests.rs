@@ -101,6 +101,15 @@ impl Desk {
 
     // What a screen reader is told of what has this text.
     fn told(&mut self, text: &str) -> Option<accesskit::Node> {
+        self.node(|n| n.label().or(n.value()) == Some(text))
+    }
+
+    // The same by what is told of it beside its name.
+    fn described(&mut self, about: &str) -> Option<accesskit::Node> {
+        self.node(|n| n.description() == Some(about))
+    }
+
+    fn node(&mut self, is: impl Fn(&accesskit::Node) -> bool) -> Option<accesskit::Node> {
         self.ctx.enable_accesskit();
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -112,7 +121,7 @@ impl Desk {
         });
         let tree = shown.platform_output.accesskit_update.unwrap();
         let mut nodes = tree.nodes.into_iter().map(|n| n.1);
-        nodes.find(|n| n.label().or(n.value()) == Some(text))
+        nodes.find(is)
     }
 
     // Where a button or a message with this text is, if it is on screen.
@@ -1995,6 +2004,47 @@ fn saved_searches_that_look_the_same_show_where_they_differ() {
 }
 
 #[test]
+fn a_search_without_words_is_saved_by_its_kind_or_folder() {
+    let mut desk = Desk::new("bare", &["a.sh"]);
+    desk.app.prefs.sidebar_expanded = true;
+    // Nothing chosen and only spaces typed is nothing to save.
+    desk.app.query.text = "  ".into();
+    desk.app.query.sort = Sort::Size;
+    let button = desk.find("Save search").unwrap();
+    desk.click(button);
+    assert!(warned(
+        &desk,
+        "Type a search or choose a kind or folder to save it"
+    ));
+    assert!(desk.app.prefs.saved.is_empty());
+    // In the list each has a name.
+    let folder = desk.folder.join("Trips");
+    let saved = |kind, place| saved::Saved {
+        kind,
+        place,
+        ..Default::default()
+    };
+    desk.app.prefs.saved = vec![
+        saved(Some(Kind::Video), Some(folder.clone())),
+        saved(None, Some(folder.clone())),
+    ];
+    for expanded in [true, false] {
+        desk.app.prefs.sidebar_expanded = expanded;
+        for (name, kind) in [("Videos", Some(Kind::Video)), ("All files", None)] {
+            let about = format!("{name}, In {}", folder.display());
+            let node = desk.described(&about).expect(name);
+            assert_eq!(node.label(), Some(name));
+            let r = node.bounds().unwrap();
+            desk.app.query = Query::default();
+            desk.click(pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.));
+            assert!(desk.app.query == saved(kind, Some(folder.clone())).query());
+            let keep = desk.told("Unsave search");
+            assert!(keep.is_some(), "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_mount_point_without_its_drive_is_not_called_deleted() {
     let mut desk = Desk::new("mount", &["a.sh"]);
     let drive = desk.folder.join("drive");
@@ -2005,6 +2055,138 @@ fn a_mount_point_without_its_drive_is_not_called_deleted() {
     // With other things on it the folder itself is what is missing.
     shelves(&mut desk, &[("drive", &["tax.sh"])]);
     assert_eq!(desk.app.scope_gone(), Some(scope::Gone::Missing));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_renamed_or_moved_outside_the_app_is_followed() {
+    let name = "a_folder_renamed_or_moved_outside_the_app_is_followed";
+    let Some(home) = at_home(name) else { return };
+    let mut desk = Desk::new("follow", &[]);
+    let [old, new, deep] = ["Reports", "Papers", "Old/2025"].map(|n| desk.folder.join(n));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(old.join("May")).unwrap();
+    std::fs::write(old.join("May/tax.sh"), "1").unwrap();
+    if biteverything::moves::mark(&old).is_none() {
+        println!("follow: folders cannot be told apart here");
+        return;
+    }
+    let file = platform::config().unwrap().with_file_name("places.json");
+    assert!(file.starts_with(&home));
+    let ready = |app: &App| !app.waiting && !app.loading && !app.results.snapshot.scanning;
+    desk.app.restart(true);
+    desk.until(ready);
+    // Without words, one for the folder and one for another in it.
+    let within = |place: PathBuf| Query {
+        scope: Some(place),
+        ..Query::default()
+    };
+    desk.app.query = within(old.join("May"));
+    desk.app.bookmark();
+    desk.app.query = within(old.clone());
+    desk.app.bookmark();
+    desk.until(|app| app.results.total == 2);
+    let kept = |file: &Path, path: &Path| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.contains(&format!("{:?}", path.display().to_string()))
+    };
+    desk.until(|_| kept(&file, &old) && kept(&file, &old.join("May")));
+
+    // Another name, and the search on screen and the saved ones go with it.
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&new) && app.results.total == 2);
+    let places = |desk: &Desk| -> Vec<_> {
+        let saved = desk.app.prefs.saved.iter();
+        saved.map(|s| s.place.clone().unwrap()).collect()
+    };
+    assert_eq!(places(&desk), [new.join("May"), new.clone()]);
+    assert_eq!(
+        preferences::Preferences::load().0.saved,
+        desk.app.prefs.saved
+    );
+    let said = desk.app.messages.all();
+    assert!(said.iter().any(|m| m.0.contains("follow.")), "{said:?}");
+    desk.until(|_| kept(&file, &new) && !kept(&file, &old));
+
+    // Moved and renamed at once while the app does not run.
+    desk.app.worker.finish();
+    let there = deep.join("Archive");
+    std::fs::rename(&new, &there).unwrap();
+    // A folder of the old name is another one, and so is none of its own.
+    std::fs::create_dir_all(new.join("May")).unwrap();
+    std::fs::remove_dir(new.join("May")).unwrap();
+    std::fs::remove_dir(&new).unwrap();
+    desk.app.follow = Default::default();
+    desk.app.query = Query::default();
+    desk.app.restart(false);
+    desk.until(|app| app.prefs.saved[1].place.as_ref() == Some(&there));
+    assert_eq!(places(&desk), [there.join("May"), there.clone()]);
+
+    // With its drive away it stays where it is.
+    desk.app.query = desk.app.prefs.saved[1].query();
+    desk.until(|app| app.results.total == 2);
+    let away = desk.folder.with_extension("away");
+    std::fs::rename(&desk.folder, &away).unwrap();
+    desk.until(|app| app.scope_gone() == Some(scope::Gone::Away));
+    assert_eq!(places(&desk)[1], there);
+    std::fs::rename(&away, &desk.folder).unwrap();
+    desk.until(|app| app.scope_gone().is_none() && app.results.total == 2);
+
+    // In the trash it is gone, and said to be.
+    let bin = desk.folder.join(".Trash-1000/files");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::rename(&there, bin.join("Archive")).unwrap();
+    let begun = Instant::now();
+    desk.until(|app| {
+        app.scope_gone() == Some(scope::Gone::Missing) && begun.elapsed() > Duration::from_secs(3)
+    });
+    assert_eq!(places(&desk)[1], there);
+    assert!(texts(&mut desk).contains("This folder is not there"));
+    // Taken out again it is found, under any name.
+    std::fs::rename(bin.join("Archive"), &old).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&old) && app.results.total == 2);
+
+    // The system may give the drive another number at the next start. A new
+    // name given from then on is followed all the same.
+    desk.until(|_| kept(&file, &old) && kept(&file, &old.join("May")));
+    desk.app.worker.finish();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let other = text.replace("\"volume\": ", "\"volume\": 7");
+    assert_ne!(text, other);
+    std::fs::write(&file, other).unwrap();
+    desk.app.follow = Default::default();
+    desk.app.restart(false);
+    desk.until(ready);
+    let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    desk.until(|_| whole(&std::fs::read_to_string(&file).unwrap()) == whole(&text));
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&new) && app.results.total == 2);
+    desk.until(|_| kept(&file, &new) && kept(&file, &new.join("May")));
+    assert_eq!(places(&desk), [new.join("May"), new.clone()]);
+
+    // Preferences that could not be opened say nothing of the places.
+    let prefs = file.with_file_name("preferences.json");
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let saved = std::mem::take(&mut desk.app.prefs.saved);
+    assert!(preferences::Preferences::load().1.is_some() && preferences::unread());
+    desk.app.query = Query::default();
+    desk.app.follow = Default::default();
+    desk.frame(vec![]);
+    desk.until(ready);
+    desk.frame(vec![]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(kept(&file, &new));
+    desk.app.prefs.saved = saved;
+    desk.app.follow = Default::default();
+
+    // With no saved search of a folder there is no file either.
+    for _ in 0..2 {
+        desk.app.query = desk.app.prefs.saved[0].query();
+        desk.app.bookmark();
+    }
+    desk.until(|_| !file.exists());
+    desk.app.worker.finish();
 }
 
 #[cfg(target_os = "linux")]
@@ -2136,11 +2318,14 @@ fn saved_searches_come_back_with_their_kind_place_and_order() {
     desk.app.restart(true);
     assert_eq!(desk.app.query.scope.as_ref(), Some(&new));
     desk.until(|app| !app.waiting && !app.results.snapshot.scanning && app.results.total == 1);
-    // Renamed elsewhere, while it is searched.
-    std::fs::rename(&new, desk.folder.join("Else")).unwrap();
+    // Moved to another drive, which a copy stands for, while it is searched.
+    let copy = desk.folder.join("Else");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join("tax.sh"), "1").unwrap();
+    std::fs::remove_dir_all(&new).unwrap();
     desk.until(|app| app.scope_gone() == Some(scope::Gone::Missing) && app.results.total == 0);
     // Back again, it is searched again.
-    std::fs::rename(desk.folder.join("Else"), &new).unwrap();
+    std::fs::rename(&copy, &new).unwrap();
     desk.until(|app| app.scope_gone().is_none() && app.results.total == 1);
     // As a drive that goes, and comes back.
     let away = desk.folder.with_extension("away");

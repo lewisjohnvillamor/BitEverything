@@ -74,7 +74,11 @@ impl App {
 
     /// Why the folder searched cannot be, if there is one and it cannot.
     pub(super) fn scope_gone(&self) -> Option<Gone> {
-        let path = self.query.scope.as_ref()?;
+        self.place_gone(self.query.scope.as_ref()?)
+    }
+
+    /// The same of any place.
+    pub(super) fn place_gone(&self, path: &Path) -> Option<Gone> {
         let snapshot = &self.results.snapshot;
         let roots = self.config.roots.iter().filter(|r| path.starts_with(r));
         // The nearest, as a drive can be a location inside another.
@@ -128,13 +132,19 @@ impl App {
     /// A folder has another name now, given in this app: searches limited to
     /// it, or to one in it, go with it.
     pub(super) fn follow_name(&mut self, from: &Path, to: &Path) {
-        if let Some(new) = self.query.scope.as_ref().and_then(|p| after(p, from, to)) {
+        self.move_places(|p| after(p, from, to));
+    }
+
+    /// Have each place where `now` says it is. Returns whether that could be
+    /// saved.
+    pub(super) fn move_places(&mut self, now: impl Fn(&Path) -> Option<PathBuf>) -> bool {
+        if let Some(new) = self.query.scope.as_deref().and_then(&now) {
             self.query.scope = Some(new);
         }
         let follow = |all: &mut [saved::Saved]| {
             let mut any = false;
             for place in all.iter_mut().filter_map(|s| s.place.as_mut()) {
-                if let Some(new) = after(place, from, to) {
+                if let Some(new) = now(place) {
                     (*place, any) = (new, true);
                 }
             }
@@ -151,7 +161,9 @@ impl App {
             self.warn(format!(
                 "Saved searches still have the old name of this folder. {e}"
             ));
+            return false;
         }
+        true
     }
 }
 

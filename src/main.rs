@@ -7,6 +7,7 @@ mod dialogs;
 mod duplicates;
 mod excludes;
 mod export;
+mod follow;
 mod footer;
 #[cfg(any(windows, test))]
 mod holders;
@@ -226,6 +227,8 @@ struct App {
     album: Arc<Album>,
     reading: album::Reading,
     query: Query,
+    // Which folders the places searched are, to know them by another name.
+    follow: follow::Follow,
     // The query last handed to the worker.
     asked: Query,
     // What was opened from here, while that is remembered, and its file's
@@ -460,6 +463,7 @@ impl App {
             reading: Default::default(),
             asked: query.clone(),
             query,
+            follow: Default::default(),
             opened: Arc::new(opened.unwrap_or_default()),
             keeper: None,
             offer: Default::default(),
@@ -1500,6 +1504,7 @@ impl eframe::App for App {
         self.hear();
         self.hear_preview();
         self.poll();
+        self.follow_moves();
         palette(ctx.theme() == Theme::Dark);
         let called = self
             .called

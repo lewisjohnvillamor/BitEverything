@@ -52,17 +52,35 @@ On Linux under X11, closing the window hides it and the app keeps running while 
 
 Refresh keeps the folder. When you take its location off in Settings, everything is searched again and a message says so. When the folder itself cannot be searched, the page says why and offers **Search everywhere**:
 
-- It was renamed, moved or deleted outside the app. If it comes back under the same name, it is searched again. A new name given in the app is followed.
+- It was deleted, moved to another drive or to the trash, or left out of the index. If it comes back under the same name, it is searched again. One that was renamed or moved is followed, as told below.
 - Its drive is not connected, or its whole location was moved or is empty. The search goes on by itself once it is back.
 - It is a link or cannot be read, is excluded, or is in none of your search locations.
 
+### Folders that are renamed or moved
+
+A search limited to a folder goes with that folder when it, or one it is in, gets another name or another place on the same drive. That holds for the search on screen and for saved searches. A name given in the app is followed at once. One given outside it is followed while the app runs, or at the next start for a saved search, once the index has the folder in its new place. A message says so.
+
+The app goes by the number the system gives each folder and by when the folder was made, never by its name. So it does not follow a folder:
+
+- to another drive, as that makes a copy and deletes the folder, or out of your search locations
+- into the trash. It counts as deleted there, and is found again once it is put back.
+- on FAT and exFAT, which most USB sticks have, and on network and other drives that do not number their folders for good or do not say when one was made. There a folder with another name is said to be gone.
+- whose old name another folder has by now. The search stays with the name.
+- while its drive is not connected. The search waits for the drive.
+
+A saved search has to have been in the list while the app had its folder in the index, so that the folder is known. On Linux and macOS a drive can get another number after a restart, and what was renamed while the app did not run is then not followed.
+
 ### Saved searches
 
-**Save search** at the side or Ctrl D (Cmd D on a Mac) saves the words with the kind, the folder or location and the sort order. A click on a saved search brings all of that back. To remove it, click it and choose **Unsave search**. The same words with another kind or place are another saved search. With only another sort order they are the same one, and **Save this order** changes it.
+**Save search** at the side or Ctrl D (Cmd D on a Mac) saves the words with the kind, the folder or location and the sort order. A kind or a folder is enough: *Videos* with a folder is all videos in it, and a folder alone is saved as *All files* in it. A click on a saved search brings all of that back. To remove it, click it and choose **Unsave search**. The same words with another kind or place are another saved search. With only another sort order they are the same one, and **Save this order** changes it.
 
-The icon shows the kind, and the name of the place comes after the words. Where two would look the same, the nearest folder above that differs is shown too, as in *ClientA/…/Reports*. Point at one to see all of it. A saved search whose folder is gone stays, and a click on it says why nothing is found. When you rename a folder in the app, the saved searches in it follow.
+The icon shows the kind, and the name of the place comes after the words. Where two would look the same, the nearest folder above that differs is shown too, as in *ClientA/…/Reports*. Point at one to see all of it. A saved search whose folder is gone stays, and a click on it says why nothing is found. When the folder was only renamed or moved, the search follows it.
 
 The words are in preferences.json, as they were before 1.2. The kind, place and sort order are in searches.json beside it, a file that is only there when a saved search has any of them. Searches saved by an older version work as before. A version before 1.2 shows and runs the words alone, and leaves searches.json as it is, so all of it is back once you use 1.2 again, even if the older version saved its settings in between. A search added there has only its words. If you remove one of several with the same words there, those that stay take the kinds and places in the order they were saved, so one of them can get those of the one removed.
+
+A saved search without words has some in both files that say its kind and folder, such as `ext:mp4,mov` with the other ends of video names, as an empty row would tell nothing. An older version shows these. Version 1.2 finds the same with them. 1.1 searches for the kind and leaves the folder out, and 1.0 finds nothing where there is a folder. This version reads them back as a search without words, also when an older one saved, moved or removed some in between.
+
+places.json, beside the two, has the numbers of the folders of saved searches, by which they are followed. It is only there when there are such folders. If it is lost or damaged, the app makes it anew.
 
 ### Recent searches
 
