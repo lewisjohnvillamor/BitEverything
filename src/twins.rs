@@ -550,7 +550,7 @@ fn of_programs(path: &Path) -> bool {
         "anaconda3",
     ];
     // What a Mac shows as one item, and is a folder of files.
-    const WHOLE: [&str; 8] = [
+    const WHOLE: [&str; 30] = [
         ".app",
         ".framework",
         ".bundle",
@@ -559,6 +559,32 @@ fn of_programs(path: &Path) -> bool {
         ".photoslibrary",
         ".musiclibrary",
         ".tvlibrary",
+        // Older photo libraries, and projects of films and music.
+        ".photolibrary",
+        ".migratedphotolibrary",
+        ".aplibrary",
+        ".imovielibrary",
+        ".theater",
+        ".fcpbundle",
+        ".logicx",
+        ".band",
+        // Disk images and virtual machines.
+        ".sparsebundle",
+        ".backupbundle",
+        ".pvm",
+        ".macvm",
+        ".vmwarevm",
+        ".utm",
+        // Sound plug-ins, films of a disc and builds kept by Xcode.
+        ".component",
+        ".vst3",
+        ".dvdmedia",
+        ".xcarchive",
+        // Documents that are folders.
+        ".rtfd",
+        ".pages",
+        ".numbers",
+        ".key",
     ];
     let parts: Vec<String> = path.iter().map(lower).collect();
     parts.iter().any(|p| {
@@ -1128,6 +1154,16 @@ mod tests {
             ("/home/me/go/pkg/mod/tent", true),
             ("/home/me/snap/firefox/4021", true),
             ("/home/me/Pictures/Photos.photoslibrary/originals", true),
+            ("/home/me/Movies/My.imovielibrary/Trip/Original Media", true),
+            ("/home/me/Movies/Film.fcpbundle/Trip/Original Media", true),
+            ("/home/me/Music/Song.logicx/Media/Audio Files", true),
+            ("/home/me/Music/Song.band/Media", true),
+            ("/home/me/Backup.sparsebundle/bands", true),
+            ("/home/me/Parallels/macOS.macvm/Disk", true),
+            ("/home/me/Movies/Disc.dvdmedia/VIDEO_TS", true),
+            ("/home/me/Downloads/Synth.component/Contents", true),
+            ("/home/me/Downloads/Synth.vst3/Contents", true),
+            ("/home/me/Builds/App.xcarchive/Products", true),
             ("/srv/games/SteamLibrary/steamapps/common", true),
             ("/home/me/.config/tent", true),
             // Emptied by the system.
@@ -1151,6 +1187,7 @@ mod tests {
             ("/home/me/Documents", false),
             ("/home/me/Pictures/mod", false),
             ("/home/me/Pictures/snap", false),
+            ("/home/me/Music/band/Media", false),
             ("/mnt/backup/Applications for jobs", false),
         ];
         let made = dirs.map(|(path, _)| {

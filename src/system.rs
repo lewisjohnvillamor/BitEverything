@@ -536,27 +536,19 @@ fn mount(path: &Path) -> Option<Mount> {
         let (Some(id), Some(point), Some(kind)) = (head.get(2), head.get(4), tail.next()) else {
             continue;
         };
-        // The kernel writes space, tab, newline and backslash as octal.
-        let mut point = point.to_string();
-        for (code, plain) in [
-            ("\\040", " "),
-            ("\\011", "\t"),
-            ("\\012", "\n"),
-            ("\\134", "\\"),
-        ] {
-            point = point.replace(code, plain);
-        }
+        let point = mount_point(point.as_bytes());
         let same = device.as_deref() == Some(*id);
         if !same && !real.starts_with(&point) {
             continue;
         }
         // A later line for the same place is mounted on top of an earlier one.
-        let rank = (same, point.len());
+        let len = point.as_os_str().len();
+        let rank = (same, len);
         if best.as_ref().is_none_or(|b| (b.0, b.1) <= rank) {
             let source = tail.next().unwrap_or_default().to_owned();
             best = Some((
                 same,
-                point.len(),
+                len,
                 Mount {
                     kind: kind.to_owned(),
                     source,
@@ -566,6 +558,42 @@ fn mount(path: &Path) -> Option<Mount> {
         }
     }
     best.map(|b| b.2)
+}
+
+// A place as mountinfo has it. The kernel writes space, tab, newline and
+// backslash as octal.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn mount_point(written: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mut point = Vec::with_capacity(written.len());
+    let mut rest = written;
+    while let Some((&first, after)) = rest.split_first() {
+        let (byte, after) = match rest {
+            [b'\\', b'0', b'4', b'0', after @ ..] => (b' ', after),
+            [b'\\', b'0', b'1', b'1', after @ ..] => (b'\t', after),
+            [b'\\', b'0', b'1', b'2', after @ ..] => (b'\n', after),
+            [b'\\', b'1', b'3', b'4', after @ ..] => (b'\\', after),
+            _ => (first, after),
+        };
+        point.push(byte);
+        rest = after;
+    }
+    std::ffi::OsString::from_vec(point).into()
+}
+
+/// Where in the folder at `path`, a real path, something is mounted, if
+/// anything is.
+#[cfg(target_os = "linux")]
+pub fn mounted_in(path: &Path) -> Option<std::path::PathBuf> {
+    // Not as text: one name that is not UTF-8 would hide them all.
+    let mounts = std::fs::read("/proc/self/mountinfo").ok()?;
+    let points = mounts
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.split(|b| *b == b' ').nth(4));
+    let mut inside = points
+        .map(mount_point)
+        .filter(|p| p != path && p.starts_with(path));
+    inside.next()
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
