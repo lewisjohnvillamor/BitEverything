@@ -1,18 +1,42 @@
 name: Desktop builds
-# Only for a throwaway branch, in the place of desktop.yml. Compares the speed
-# of 1.1.1 (commit ee8ce1e) with that of the code checked out here.
 on:
   workflow_dispatch:
+    inputs:
+      pictures:
+        description: Only measure reading the words in pictures on Windows and macOS
+        type: boolean
+        default: false
+      busy:
+        description: Only run the tests of busy folders on Windows, again and again
+        type: boolean
+        default: false
+  # The release workflow calls this one, so a release ships the builds that
+  # passed these tests. It passes the tag to build.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build, such as refs/tags/v1.0.1. Empty builds the triggering commit.
+        type: string
+        required: false
+        default: ''
+  pull_request:
+  push:
+    branches: [main]
+    paths: ['src/**', 'assets/**', 'tests/**', 'packaging/**', 'bench/ntfs-image.sh', 'Cargo.*', '.github/workflows/desktop.yml']
 permissions:
   contents: read
-env:
-  OLD_COMMIT: ee8ce1e
-  CARGO_INCREMENTAL: 0
 jobs:
-  speed:
-    name: Speed against 1.1.1
-    runs-on: windows-latest
-    timeout-minutes: 30
+  # Run by hand. Makes its own pictures with known words and has each system's
+  # own text recognition read them.
+  pictures:
+    if: inputs.pictures
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-15-intel, macos-15]
+    name: Words in pictures / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -20,309 +44,376 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Write what measures
+      - name: Say what Windows has to read with
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-WindowsCapability -Online -Name 'Language.OCR~~~en*' | Format-Table Name, State
+        continue-on-error: true
+      - name: Test
+        run: cargo test --locked --no-default-features --lib --test ocr --no-fail-fast -- --nocapture ocr words picture
+        env:
+          BIT_EXPECT_OCR: 1
+      # Helpers that crash, hang and answer nonsense, and then the real one in
+      # the test's own program. Last a real folder: indexed, read by the
+      # system's own reader, renamed, deleted, started again and forgotten.
+      - name: Test the helper that reads pictures and what is kept of them
+        if: always()
+        run: cargo test --locked --no-default-features --test pictures
+        env:
+          BIT_EXPECT_OCR: 1
+      # The same with the app as people get it: with no console on Windows, in
+      # its bundle on a Mac and as closed in as notarized apps are. With a
+      # damaged picture in the middle, the helper killed once, and the same
+      # real folder.
+      - name: Test the helper of the app itself
+        if: always()
         run: |
-          mkdir -p "$RUNNER_TEMP/speed"
-          cd "$RUNNER_TEMP/speed"
-          cat > race.rs <<'END_OF_RACE'
-          //! Answers for one version of BitEverything what speed.py asks of it.
-          //!   race <index file> <folder>
-          use biteverything::{
-              index::{self, Settings, Snapshot},
-              search::{Query, Results},
-          };
-          use std::{
-              io::Write,
-              path::PathBuf,
-              sync::{Arc, Mutex, atomic::AtomicBool, mpsc::channel},
-              time::{Duration, Instant, SystemTime},
-          };
-
-          // What the window of this version does once a query has found nothing.
-          /*AFTER*/
-
-          fn ms(took: Duration) -> f64 {
-              took.as_secs_f64() * 1000.
-          }
-
-          fn main() {
-              let started = Instant::now();
-              let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-              let (file, root) = (args.next().unwrap(), args.next().unwrap());
-              let (tx, rx) = channel::<Arc<Snapshot>>();
-              let shown = Arc::new(Mutex::new(vec![]));
-              let (seen, cache) = (shown.clone(), file.clone());
-              std::thread::spawn(move || {
-                  let settings = Settings { roots: vec![root], hidden: false, excluded: vec![] };
-                  index::run(settings, Some(cache), Arc::new(AtomicBool::new(false)), |s| {
-                      if s.restored {
-                          seen.lock().unwrap().push((ms(started.elapsed()), s.count));
-                      }
-                      if !s.scanning {
-                          let _ = tx.send(s);
-                      }
-                  })
-              });
-              let mut data = rx.recv().unwrap();
-              let settled = SystemTime::now();
-              let exact = ms(started.elapsed());
-              let first = shown.lock().unwrap().iter().find(|s| s.1 * 100 >= data.count * 99).map(|s| s.0);
-              println!("{} {} {exact} {}", env!("CARGO_PKG_VERSION"), data.count, first.unwrap_or(-1.));
-              for line in std::io::stdin().lines().map_while(Result::ok) {
-                  if let Some(last) = rx.try_iter().last() {
-                      data = last;
-                  }
-                  let (what, rest) = line.split_once(' ').unwrap();
-                  let (times, text) = rest.split_once(' ').unwrap();
-                  for _ in 0..times.parse().unwrap() {
-                      // A letter at a time, each narrowing the results before as in the
-                      // window, or all of it at once.
-                      let ends: Vec<usize> = match what {
-                          "type" => text.char_indices().map(|(at, c)| at + c.len_utf8()).collect(),
-                          _ => vec![text.len()],
-                      };
-                      let mut last: Option<(Query, Results)> = None;
-                      for end in ends {
-                          let query = Query { text: text[..end].into(), ..Query::default() };
-                          let began = Instant::now();
-                          let before = last.as_ref().map(|(q, r)| (q, r));
-                          let found = query.search_live(before, data.clone(), || false, &mut |_| {}).unwrap();
-                          let names = began.elapsed();
-                          let mut meant = String::from("-");
-                          if found.total == 0 {
-                              meant = after(&query, &data).unwrap_or(meant);
-                          }
-                          let all = began.elapsed();
-                          println!("{}\t{}\t{}\t{}\t{meant}", ms(names), ms(all), found.total, &text[..end]);
-                          last = Some((query, found));
-                      }
-                  }
-                  println!("done");
-                  std::io::stdout().flush().unwrap();
-              }
-              // The index is written a moment after it settles. A relaunch of the same
-              // files has nothing to write.
-              if first.is_none() {
-                  let written = || std::fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|at| at >= settled);
-                  let until = Instant::now() + Duration::from_secs(20);
-                  while !written() && Instant::now() < until {
-                      std::thread::sleep(Duration::from_millis(20));
-                  }
-                  std::thread::sleep(Duration::from_millis(200));
-              }
-          }
-          END_OF_RACE
-          cat > old.rs <<'END_OF_OLD'
-          fn after(query: &Query, data: &Arc<Snapshot>) -> Option<String> {
-              if let Some(close) = query.loosely(data.clone(), || false) {
-                  return Some(format!("{} close", close.total));
-              }
-              biteverything::filters::suggest(data, query, || false)
-          }
-          END_OF_OLD
-          cat > new.rs <<'END_OF_NEW'
-          fn after(query: &Query, data: &Arc<Snapshot>) -> Option<String> {
-              let found = query.meant(data.clone(), || false)?;
-              let word = found.corrected.as_ref().map_or("close", |c| c.shown.as_str());
-              Some(format!("{} {word}", found.total))
-          }
-          END_OF_NEW
-          cat > speed.py <<'END_OF_SPEED'
-          """Two versions of BitEverything on the same made-up files, in turns."""
-          import ctypes as c
-          import hashlib
-          import os
-          from pathlib import Path
-          from statistics import median
-          import subprocess as sp
-          import sys
-          import time
-
-          WIN = os.name == "nt"
-          OLD, NEW = (Path(p).resolve() for p in sys.argv[1:3])
-          HOME = Path(sys.argv[3]).resolve()
-          FILES = int(os.environ.get("BIT_FILES", 300_000))
-          ROUNDS = int(os.environ.get("BIT_ROUNDS", 10))
-          MOST = float(os.environ.get("BIT_SECONDS", 600))
-          PER = 250
-          WORDS = ("invoice report budget holiday picture contract meeting notes summary letter backup "
-                   "archive project design garden kitchen travel ticket receipt salary insurance school "
-                   "homework thesis chapter draft final review music album concert family wedding birthday "
-                   "passport license manual recipe training schedule inventory order shipping customer "
-                   "supplier account statement balance research survey analysis proposal roadmap release "
-                   "screenshot recording podcast interview newsletter brochure poster banner").split()
-          ENDS = ["pdf", "docx", "xlsx", "png", "jpg", "txt", "mp3", "zip"]
-          SEARCHES = ["invoice", "04291", ".pdf", "budget report", "ext:png holiday", "nothing-has-this"]
-          TYPED = ["invoice", "qwzvkjx", "invocie", "reciept budgte", "holliday pictrue"]
-
-
-          def fixture(root):
-              # Always the same names. Empty files in 250 to a folder.
-              began, state = time.perf_counter(), 1
-              for i in range(FILES // PER):
-                  folder = root / f"group-{i // 100:03}" / f"{WORDS[i % len(WORDS)]}-{i:05}"
-                  folder.mkdir(parents=True)
-                  for j in range(PER):
-                      state = (state * 1103515245 + 12345) % 2**31
-                      pick = state >> 8
-                      name = f"{WORDS[pick % 61]}-{WORDS[pick // 61 % 61]}-{i * PER + j:07}.{ENDS[pick % 8]}"
-                      os.close(os.open(folder / name, os.O_CREAT | os.O_WRONLY))
-              print(f"{FILES} files in {FILES // PER} folders, made in {time.perf_counter() - began:.0f} s")
-
-
-          def memory(proc):
-              """Working set and private bytes in MiB."""
-              if not WIN:
-                  text = Path(f"/proc/{proc.pid}/status").read_text()
-                  return [int(text.split(key)[1].split()[0]) / 1024 for key in ("VmRSS:", "RssAnon:")]
-              buf = (c.c_size_t * 10)()
-              c.cast(buf, c.POINTER(c.c_uint32))[0] = c.sizeof(buf)
-              if not c.windll.kernel32.K32GetProcessMemoryInfo(
-                      c.c_void_p(int(proc._handle)), c.byref(buf), c.sizeof(buf)):
-                  raise OSError("GetProcessMemoryInfo failed")
-              return [buf[2] / 2**20, buf[9] / 2**20]
-
-
-          def launch(exe, index, label, notes, ask):
-              began = time.perf_counter()
-              proc = sp.Popen([exe, index, HOME / "files"], stdin=sp.PIPE, stdout=sp.PIPE, text=True, encoding="utf8")
-              version, count, _, shown = proc.stdout.readline().split()
-              notes[f"{label}: complete, ms"] = (time.perf_counter() - began) * 1000
-              if float(shown) >= 0:
-                  notes[f"{label}: can be searched, ms"] = float(shown)
-              time.sleep(3)
-              notes[f"{label}: memory, MiB"], notes[f"{label}: private memory, MiB"] = memory(proc)
-              answers = []
-              if ask:
-                  for how, times, texts in (("search", 21, SEARCHES), ("type", 5, TYPED)):
-                      for text in texts:
-                          proc.stdin.write(f"{how} {times} {text}\n")
-                          proc.stdin.flush()
-                          rows = []
-                          while (line := proc.stdout.readline().rstrip("\n")) != "done":
-                              if not line:
-                                  raise RuntimeError(f"{exe} ended while asked for {text}")
-                              rows.append(line.split("\t"))
-                          answers += [(row[3], row[2], row[4]) for row in rows[-len(rows) // times:]]
-                          if how == "search":
-                              notes[f"search {text}, ms"] = median(float(r[0]) for r in rows[1:])
-                              continue
-                          keys = len(rows) // times
-                          turns = [rows[at:at + keys] for at in range(0, len(rows), keys)]
-                          notes[f"type {text}: slowest letter, names, ms"] = median(
-                              max(float(r[0]) for r in turn) for turn in turns)
-                          if any(r[2] == "0" for r in rows):
-                              notes[f"type {text}: slowest letter, with near matches, ms"] = median(
-                                  max(float(r[1]) for r in turn) for turn in turns)
-                  time.sleep(1)
-                  notes["after all searches: memory, MiB"], notes["after all searches: private memory, MiB"] = memory(proc)
-              proc.stdin.close()
-              if proc.wait(timeout=60):
-                  raise RuntimeError(f"{exe} ended with {proc.returncode}")
-              return version, int(count), answers
-
-
-          def main():
-              sums = [hashlib.sha256(exe.read_bytes()).hexdigest() for exe in (OLD, NEW)]
-              for exe, digest in zip((OLD, NEW), sums):
-                  print(f"{exe}\n  {exe.stat().st_size} bytes, SHA-256 {digest}")
-              if sums[0] == sums[1]:
-                  raise SystemExit("Both programs are the same file, so there is nothing to compare")
-              fixture(HOME / "files")
-              # Folder times this recent are deliberately not trusted on a relaunch.
-              time.sleep(3)
-              taken, versions, answers, counts = {0: [], 1: []}, {}, {}, set()
-              began = time.monotonic()
-              # Round 0 warms the disk cache and is left out.
-              for turn in range(ROUNDS + 1):
-                  if turn > 4 and time.monotonic() - began > MOST:
-                      print(f"Stopped after {turn - 1} rounds, as time is up")
-                      break
-                  for which in ((0, 1) if turn % 2 else (1, 0)):
-                      exe, notes = (OLD, NEW)[which], {}
-                      index = HOME / f"index-{turn}-{which}" / "index.bin"
-                      index.parent.mkdir()
-                      version, count, _ = launch(exe, index, "first index", notes, False)
-                      notes["index on disk, MiB"] = sum(f.stat().st_size for f in index.parent.iterdir()) / 2**20
-                      _, again, answers[which] = launch(exe, index, "relaunch", notes, True)
-                      if "relaunch: can be searched, ms" not in notes:
-                          raise RuntimeError(f"{version} did not start from its saved index")
-                      versions[which] = version
-                      counts |= {count, again}
-                      if turn:
-                          taken[which].append(notes)
-                      print(f"round {turn}, {version}: first index {notes['first index: complete, ms']:.0f} ms, "
-                            f"relaunch {notes['relaunch: complete, ms']:.0f} ms, "
-                            f"{notes['relaunch: memory, MiB']:.0f} MiB", flush=True)
-              if len(counts) != 1 or counts.pop() < FILES:
-                  raise SystemExit(f"The versions did not index the same files: {counts}")
-              if versions[0] == versions[1]:
-                  print("::warning::Both programs have the same version number")
-
-              names = [f"{versions[0]} (old)", f"{versions[1]} (new)"]
-              print("\nWhat the last letters found: how many, and what was offered instead")
-              for old, new in zip(answers[0], answers[1]):
-                  if old[0] in SEARCHES + TYPED:
-                      print(f"  {old[0]:20} {old[1]:>7} {old[2]:26} | {new[1]:>7} {new[2]}")
-                  if old[:2] != new[:2]:
-                      print(f"::warning::The versions found something else: {old} and {new}")
-              rows = [f"Medians of {len(taken[0])} rounds, with the middle half of them in brackets. "
-                      f"{FILES} files.", "", f"| | {names[0]} | {names[1]} | change |", "| --- | --- | --- | --- |"]
-              for key in taken[0][0]:
-                  cells, middles = [], []
-                  for which in (0, 1):
-                      all_ = sorted(n[key] for n in taken[which])
-                      quarter = len(all_) // 4
-                      low, high = all_[quarter], all_[-1 - quarter]
-                      middles.append(median(all_))
-                      digits = 1 if middles[-1] >= 10 else 3
-                      cells.append(f"{middles[-1]:.{digits}f} ({low:.{digits}f} to {high:.{digits}f})")
-                  change = f"{(middles[1] / middles[0] - 1) * 100:+.0f}%" if middles[0] else "-"
-                  rows.append(f"| {key} | {cells[0]} | {cells[1]} | {change} |")
-              print("\n" + "\n".join(rows))
-              if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-                  with open(summary, "a", encoding="utf8") as out:
-                      out.write("\n".join(rows) + "\n")
-
-
-          if __name__ == "__main__":
-              main()
-          END_OF_SPEED
-      - name: Build both in folders of their own
-        run: |
-          here="$RUNNER_TEMP/speed"
-          git worktree add --detach "$here/old" "$OLD_COMMIT"
-          git worktree add --detach "$here/new" "$GITHUB_SHA"
-          for which in old new; do
-            cd "$here/$which"
-            # The same measuring program, but for what follows an empty search.
-            python - "$here/race.rs" "$here/$which.rs" examples/race.rs <<'END_OF_JOIN'
-          import sys
-          race, after, out = sys.argv[1:]
-          text = open(race, encoding='utf8').read()
-          assert text.count('/*AFTER*/') == 1
-          open(out, 'w', encoding='utf8').write(text.replace('/*AFTER*/', open(after, encoding='utf8').read()))
-          END_OF_JOIN
-            echo "$which: $(git log -1 --format='%H %s')"
-            grep -m1 '^version' Cargo.toml
-            cargo build --locked --release --no-default-features --example race --target-dir "$here/target-$which"
-          done
-      - name: Show that they are two programs
-        run: |
-          cd "$RUNNER_TEMP/speed"
-          sha256sum target-old/release/examples/race.exe target-new/release/examples/race.exe
-          if cmp -s target-old/release/examples/race.exe target-new/release/examples/race.exe; then
-            echo '::error::Both builds are the same file'
-            exit 1
+          cargo build --locked --release
+          if [ "$RUNNER_OS" = macOS ]; then
+            bash packaging/mac.sh
+            codesign --force --options runtime --sign - target/BitEverything.app
+            app=target/BitEverything.app/Contents/MacOS/BitEverything
+          else
+            app=target/release/biteverything.exe
           fi
-          git -C old diff --stat "$OLD_COMMIT" "$GITHUB_SHA" -- src | tail -1
-      - name: Measure both in turns
-        timeout-minutes: 18
+          BIT_HELPER="$PWD/$app" cargo test --locked --no-default-features --test pictures -- real
+        env:
+          BIT_EXPECT_OCR: 1
+      - name: Test the helper from inside the Store package
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          cd "$RUNNER_TEMP/speed"
-          python -u speed.py target-old/release/examples/race.exe target-new/release/examples/race.exe .
+          Copy-Item target/release/biteverything.exe target/BitEverything.exe
+          Copy-Item target/release/bite.exe target/bite.exe
+          $built = cargo test --locked --no-default-features --test pictures --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'pictures' }
+          ./packaging/msix.ps1 -Test -Pictures $built.executable
+      - name: Read made-up screenshots and receipts
+        if: always()
+        run: |
+          python -m pip install --quiet pillow==12.0.0
+          python bench/ocr.py make pictures 100
+          cargo run --locked --release --no-default-features --example ocr -- pictures/*.* > read.jsonl
+          python bench/ocr.py score pictures/truth/words.json read.jsonl
+      - name: Say where the reader crashed
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 20
+          sysctl -n machdep.cpu.brand_string machdep.cpu.leaf7_features || true
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*ocr* | head -2); do
+            python - "$f" <<'EOF'
+          import json, sys
+          _, body = open(sys.argv[1]).read().split('\n', 1)
+          d = json.loads(body)
+          print(d['exception'], d.get('termination'), d.get('asi'))
+          images = d['usedImages']
+          for t in d['threads']:
+              if t.get('triggered'):
+                  for x in t['frames'][:40]:
+                      print(images[x['imageIndex']].get('name'), x.get('symbol'), x.get('symbolLocation'))
+          EOF
+          done
+      # What the Mac finds by itself in the same pictures, for comparison.
+      - name: Ask Spotlight for the same words
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          sudo mdutil -i on / || true
+          mkdir -p ~/Pictures/made && cp pictures/*.* ~/Pictures/made/
+          mdimport ~/Pictures/made || true
+          sleep 240
+          mdutil -s /
+          python - <<'EOF'
+          import json, pathlib, re, subprocess
+          home = pathlib.Path.home() / 'Pictures/made'
+          tries = found = 0
+          for line in open('read.jsonl'):
+              one = json.loads(line)
+              name = pathlib.Path(one['file']).name
+              words = [w for w in re.findall('[A-Za-z]{6,}', one.get('text') or '')][:3]
+              for word in words:
+                  out = subprocess.run(['mdfind', '-onlyin', str(home), word], capture_output=True, text=True).stdout
+                  tries += 1
+                  found += name in out
+          named = subprocess.run(['mdfind', '-onlyin', str(home), '-name', 'receipt'], capture_output=True, text=True).stdout
+          print('Spotlight: words', tries, 'found', found, '; receipts known by name', len(named.splitlines()))
+          EOF
+  # Run by hand, for what goes wrong only now and then.
+  busy:
+    if: inputs.busy
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3, 4]
+    name: Busy folders / ${{ matrix.turn }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure how far a listing lags behind the journal
+        run: cargo test --locked --no-default-features --test busy -- --ignored --nocapture
+      - name: Test busy folders ten times
+        env:
+          BIT_TRACE: 1
+        run: |
+          failed=0
+          for turn in 1 2 3 4 5 6 7 8 9 10; do
+            echo "turn $turn"
+            cargo test --locked --no-default-features --test busy -- --nocapture constant || failed=$((failed + 1))
+          done
+          echo "$failed of 10 failed"
+          [ "$failed" = 0 ]
+  package:
+    if: ${{ !inputs.pictures && !inputs.busy }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: X64
+          # ARM64 Linux, built and tested natively.
+          - os: ubuntu-24.04-arm
+            arch: ARM64
+          - os: windows-latest
+            arch: X64
+          # ARM64 Windows, built and tested natively.
+          - os: windows-11-arm
+            arch: ARM64
+          - os: macos-15-intel
+            arch: X64
+          # Apple silicon, so the ARM64 build is tested where it runs.
+          - os: macos-15
+            arch: ARM64
+    name: ${{ matrix.os }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    # The Intel Mac takes up to 28 of them, and notarizing will add more.
+    timeout-minutes: 60
+    env:
+      # The Rust target for the Linux builds, with the oldest glibc they support.
+      LINUX_TARGET: ${{ matrix.arch == 'ARM64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test the index, its saved form and the NTFS readers
+        run: cargo test --locked --no-default-features --no-fail-fast -- --nocapture
+        env:
+          # Hosted Windows runners are administrators on an NTFS system volume.
+          BIT_EXPECT_NTFS: ${{ runner.os == 'Windows' && 'admin' || '' }}
+      - name: Check the file table reader against a real NTFS volume
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ntfs-3g
+          bash bench/ntfs-image.sh "$RUNNER_TEMP/ntfs" 20000
+          BIT_NTFS_IMAGE="$RUNNER_TEMP/ntfs" cargo test --locked --no-default-features --test ntfs -- --nocapture
+      - name: Read the change journal without administrator rights
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $built = cargo test --locked --no-default-features --test ntfs --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'ntfs' }
+          $password = ConvertTo-SecureString "Bit-$(New-Guid)" -AsPlainText -Force
+          New-LocalUser -Name bitstandard -Password $password | Out-Null
+          $who = New-Object System.Management.Automation.PSCredential('bitstandard', $password)
+          # The new process inherits this one's variables, and an administrator's
+          # temporary folder is closed to it.
+          $env:TEMP = $env:TMP = New-Item -ItemType Directory -Force "$env:PUBLIC\bitstandard"
+          icacls $env:TEMP /grant 'bitstandard:(OI)(CI)M' | Out-Null
+          $run = Start-Process -FilePath $built.executable -ArgumentList 'a_live_volume', '--nocapture' `
+            -Credential $who -LoadUserProfile -WorkingDirectory $env:PUBLIC -Wait -PassThru `
+            -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          if ($run.ExitCode -or -not (Select-String -Quiet -Path err.txt -Pattern 'journal 0x')) {
+            throw 'A standard user could not follow the change journal'
+          }
+      - if: runner.os == 'Windows'
+        run: |
+          ./packaging/windows.ps1
+          $built = ./packaging/architecture.ps1 target/BitEverything.exe
+          if ($built -ne '${{ matrix.arch }}') { throw "Built for $built on this runner" }
+      # Hosted runners have no graphics card. Mesa's software renderer is for
+      # this runner only and not part of any package, see screenshots.yml. A
+      # download that fails holds nothing up, and the next step then says so.
+      # There is none of it for ARM64.
+      - name: Software OpenGL for the runner
+        if: runner.os == 'Windows' && matrix.arch == 'X64'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/pal1000/mesa-dist-win/releases/latest | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match 'release-msvc\.7z$' } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP/mesa.7z"
+          7z x "$env:RUNNER_TEMP/mesa.7z" "-o$env:RUNNER_TEMP/mesa" | Out-Null
+          if (-not (Test-Path "$env:RUNNER_TEMP/mesa/x64/opengl32.dll")) { throw 'No OpenGL in the download' }
+          "BIT_OPENGL=$env:RUNNER_TEMP/mesa/x64" | Add-Content $env:GITHUB_ENV
+      # On ARM64 Windows has no OpenGL without a driver's. This free package of
+      # Microsoft's, which people with such a PC use, draws it with DirectX. It
+      # only comes from the Store, which may not let a runner have it.
+      - name: Microsoft's OpenGL for ARM64
+        if: runner.os == 'Windows' && matrix.arch == 'ARM64'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          winget install --id 9NQPSL29BFFF --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage *D3DMappingLayers* | Format-Table Name, Version, Architecture
+          if (-not (Get-AppxPackage *D3DMappingLayers*)) { throw 'The window cannot be shown here' }
+      - name: Install, update while it runs and remove
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/setup-test.ps1 -OpenGL "$env:BIT_OPENGL"
+        env:
+          GALLIUM_DRIVER: llvmpipe
+      - name: Build the Microsoft Store package and install it here
+        if: runner.os == 'Windows'
+        run: ./packaging/msix.ps1 -Test
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked --release
+          lipo target/release/biteverything -verify_arch ${{ matrix.arch == 'ARM64' && 'arm64' || 'x86_64' }}
+      - name: Build for Linux with glibc 2.31 and later
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.0 ziglang==0.17.1
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --locked --release --target "$LINUX_TARGET.2.31"
+          newest=$(readelf -VW "target/$LINUX_TARGET/release/"{biteverything,bite} |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Newest glibc symbol version used: $newest"
+          test -n "$newest"
+          dpkg --compare-versions "$newest" le 2.31
+      # Signs with Developer ID and notarizes once the Apple secrets exist
+      # (see docs/signing.md). Without them the app keeps an ad hoc
+      # signature. Pull requests are not notarized.
+      - name: Prepare Developer ID signing
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: bash packaging/mac-signing.sh setup
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - if: runner.os == 'macOS'
+        run: bash packaging/mac.sh
+      - name: Install the Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y imagemagick dpkg-dev binutils desktop-file-utils appstream lintian rpm
+      - name: Build the Debian package, tarball, AppImage and RPM
+        if: runner.os == 'Linux'
+        run: |
+          BIN_DIR="target/$LINUX_TARGET/release" bash packaging/linux.sh
+          bash packaging/appimage.sh
+          bash packaging/rpm.sh
+      - name: Check the Linux package metadata
+        if: runner.os == 'Linux'
+        run: |
+          desktop-file-validate packaging/biteverything.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.lewisjohnvillamor.BitEverything.metainfo.xml
+          lintian --fail-on error,warning dist/*.deb
+      - name: Install and start the Linux package on Ubuntu 20.04
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e DEBIAN_FRONTEND=noninteractive ubuntu:20.04 sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends /dist/*.deb xvfb xauth
+            mkdir -p /root/docs && touch /root/docs/hello-report.txt
+            bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a biteverything || status=$?
+            test "$status" -eq 124
+            # The AppImage, using the libraries the package pulled in. It
+            # extracts itself, since containers have no FUSE.
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            mkdir /opt/link && ln -s /dist/BitEverything-*.AppImage /opt/link/bite
+            /opt/link/bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a /dist/BitEverything-*.AppImage || status=$?
+            test "$status" -eq 124'
+      - name: Install and start the RPM package on Fedora
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" quay.io/fedora/fedora:latest sh -ec '
+            # Its mirrors do not always answer the first time.
+            for wait in 15 45 0; do
+              dnf install -y -q /dist/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth && break
+              sleep "$wait"
+            done
+            rpm -q --requires biteverything
+            mkdir -p /root/docs && touch /root/docs/hello-report.txt
+            bite -n 5 hello report | grep -q hello-report.txt
+            status=0; timeout 8 xvfb-run -a biteverything || status=$?
+            test "$status" -eq 124'
+      - name: Exercise desktop platform tests
+        run: cargo test --locked --release --bin biteverything -- --nocapture
+      # The preview's pictures belong to the desktop app, so the first tests
+      # above, which are of the engine alone, leave them out.
+      - name: Test the pictures of the preview
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          cargo test --locked --release --lib photo
+          cargo test --locked --release --test photo
+      - name: Check native macOS quick search window
+        if: runner.os == 'macOS'
+        run: swift packaging/mac-smoke.swift "$PWD/target/BitEverything.app/Contents/MacOS/BitEverything"
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: bash packaging/mac-signing.sh cleanup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BitEverything-${{ runner.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+  # One file for the Store out of the packages for both processors, and an
+  # update to it of a PC that has the x64 one, on a PC of each kind.
+  store:
+    name: Store upload / ${{ matrix.arch }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: X64
+          - os: windows-11-arm
+            arch: ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BitEverything-Windows-*
+          path: dist
+          merge-multiple: true
+      - name: Bundle the packages and update an older one
+        run: ./packaging/msix-bundle.ps1 -Test
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'X64'
+        with:
+          name: Store-upload
+          path: dist/*.msixupload
+          if-no-files-found: error
