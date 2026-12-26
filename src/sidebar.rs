@@ -215,7 +215,7 @@ impl App {
                 let active = self.disk.is_none() && on == Some(i);
                 let (place, whole) = (self.saved_place(saved), saved.whole());
                 let button = Nav {
-                    name: &saved.text,
+                    name: saved.name(),
                     more: &place,
                     whole: &whole,
                     icon: saved.icon(),

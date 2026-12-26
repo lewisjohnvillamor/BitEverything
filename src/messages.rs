@@ -16,6 +16,8 @@ pub(super) enum News {
     Renamed(actions::Renaming, bool, Result<PathBuf, String>),
     // Duplicates that are no longer in their place.
     Gone(HashSet<PathBuf>),
+    // Which folders the places searched are, and where some are now.
+    Followed(follow::Found),
 }
 
 /// How long a message stays.
@@ -106,6 +108,7 @@ impl App {
             News::Failed(text) => self.warn(text),
             News::Launched(path, reveal, result) => self.launched(path, reveal, result),
             News::Renamed(renaming, entered, to) => self.renamed(renaming, entered, to),
+            News::Followed(found) => self.followed(found),
             News::Gone(paths) => {
                 if let Some(disk) = &mut self.disk {
                     let views = disk.duplicates.iter_mut().chain(&mut disk.kept);

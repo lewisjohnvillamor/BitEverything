@@ -5,6 +5,8 @@
 //! 1.2 still show them, and they alone say which searches there are and in
 //! what order. All else is in searches.json beside it, which those versions
 //! leave as it is. That file is only there once a search has more than words.
+//!
+//! One without words has others in its place in both files: `STAND_INS`.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Component};
@@ -19,6 +21,54 @@ const KINDS: [(&str, Kind); 7] = [
     ("archive", Kind::Archive),
     ("code", Kind::Code),
 ];
+/// Written for a search without words, with its place after it. An older
+/// version, to which these are words like any others, then shows more than an
+/// empty row and tells two of them apart. All of them agree with what the
+/// search finds, so 1.2 finds the same, even once it gave the place a new name.
+/// Those written are read again: leave them as they are, whatever is an image
+/// or a video by now.
+const STAND_INS: [(&str, Option<Kind>); 8] = [
+    ("", None),
+    ("folder:", Some(Kind::Folder)),
+    (
+        "ext:pdf,docx,doc,xlsx,xls,pptx,ppt,txt,md,rtf,csv,odt,ods,epub,pages,numbers,key",
+        Some(Kind::Document),
+    ),
+    (
+        "ext:jpg,jpeg,png,gif,webp,heic,svg,bmp,tif,tiff,avif,ico,psd,raw,dng",
+        Some(Kind::Image),
+    ),
+    ("ext:mp4,mov,mkv,avi,webm,wmv,m4v,mpeg", Some(Kind::Video)),
+    ("ext:mp3,wav,flac,m4a,aac,ogg,opus,aiff", Some(Kind::Audio)),
+    ("ext:zip,rar,7z,tar,gz,tgz,xz,bz2,zst", Some(Kind::Archive)),
+    (
+        "ext:rs,py,js,ts,go,java,cpp,c,h,cs,rb,swift,kt,css,html,json,toml,yaml,sh,tsx,jsx,vue",
+        Some(Kind::Code),
+    ),
+];
+/// Around the place. Everything agrees with it, whatever the place.
+const ANY: [&str; 2] = ["*|path:\"", "\""];
+
+/// What is written for a search of this kind in this place.
+fn stand_in(kind: Option<Kind>, place: Option<&Path>) -> String {
+    let words = STAND_INS.iter().find(|s| s.1 == kind).map_or("", |s| s.0);
+    let gap = if words.is_empty() { "" } else { " " };
+    match place {
+        Some(place) => format!("{words}{gap}{}{}{}", ANY[0], place.display(), ANY[1]),
+        None => words.into(),
+    }
+}
+
+/// The kind and the place that `text` was written for, if it was.
+fn stood_for(text: &str) -> Option<(Option<Kind>, Option<PathBuf>)> {
+    let (words, place) = match text.strip_suffix(ANY[1]).and_then(|t| t.split_once(ANY[0])) {
+        Some((words, place)) => (words.trim_end(), Some(place.into())),
+        None => (text, None),
+    };
+    let kind = STAND_INS.iter().find(|s| s.0 == words)?.1;
+    (kind.is_some() || place.is_some()).then_some((kind, place))
+}
+
 const ORDERS: [(&str, Sort); 5] = [
     ("best", Sort::Best),
     ("name", Sort::Name),
@@ -30,6 +80,7 @@ const ORDERS: [(&str, Sort); 5] = [
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub struct Saved {
+    /// Empty where it has only a kind or a place.
     pub text: String,
     pub kind: Option<Kind>,
     pub place: Option<PathBuf>,
@@ -48,7 +99,7 @@ impl From<String> for Saved {
 
 impl From<Saved> for String {
     fn from(saved: Saved) -> Self {
-        saved.text
+        saved.words()
     }
 }
 
@@ -87,6 +138,27 @@ pub fn beside(path: &Path) -> PathBuf {
 /// Give the searches in `all` the rest of what they were saved with, from the
 /// file at `path`. Returns a note when some of it could not be read.
 pub fn complete(all: &mut [Saved], path: &Path) -> Option<String> {
+    let told = fill(all, path);
+    for one in all {
+        let Some((kind, place)) = stood_for(&one.text) else {
+            continue;
+        };
+        if one.kind.is_none() && one.place.is_none() {
+            // The file has nothing of it, but these words tell as much.
+            (one.kind, one.place) = (kind, place);
+        } else if one.kind.is_some() && kind.is_some() && one.kind != kind {
+            // An older version saved the words with another kind.
+            continue;
+        } else {
+            // Its place may have another name since.
+            one.kind = one.kind.or(kind);
+        }
+        one.text.clear();
+    }
+    told
+}
+
+fn fill(all: &mut [Saved], path: &Path) -> Option<String> {
     let bytes = match biteverything::patient(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -135,7 +207,7 @@ pub fn keep(all: &[Saved], path: &Path) -> io::Result<()> {
         };
     }
     let entry = |s: &Saved| Entry {
-        text: s.text.clone(),
+        text: s.words(),
         kind: s.kind.and_then(|k| named(&KINDS, k)),
         place: s.place.clone(),
         sort: named(&ORDERS, s.sort),
@@ -147,12 +219,30 @@ pub fn keep(all: &[Saved], path: &Path) -> io::Result<()> {
 
 impl Saved {
     fn of(query: &Query) -> Self {
+        // Spaces alone are no words.
+        let blank = query.text.trim().is_empty();
         Self {
-            text: query.text.clone(),
+            text: if blank { "" } else { &query.text }.into(),
             kind: query.kind,
             place: query.scope.clone(),
             sort: query.sort,
             descending: query.descending,
+        }
+    }
+
+    /// The words that are written for it.
+    fn words(&self) -> String {
+        match self.text.is_empty() {
+            true => stand_in(self.kind, self.place.as_deref()),
+            false => self.text.clone(),
+        }
+    }
+
+    /// What it is called: its words, or else its kind.
+    pub fn name(&self) -> &str {
+        match self.text.is_empty() {
+            true => self.kind_name().unwrap_or(LIBRARY[0].0),
+            false => &self.text,
         }
     }
 
@@ -182,8 +272,10 @@ impl Saved {
 
     /// All of it, a line each.
     pub fn whole(&self) -> String {
-        let mut lines = vec![self.text.clone()];
-        lines.extend(self.kind_name().map(str::to_owned));
+        let mut lines = vec![self.name().to_owned()];
+        if !self.text.is_empty() {
+            lines.extend(self.kind_name().map(str::to_owned));
+        }
         lines.extend(self.place.iter().map(|p| format!("In {}", p.display())));
         if self.sort != Sort::Best {
             let same = |s: &&(Sort, bool, &str)| s.0 == self.sort && s.1 == self.descending;
@@ -199,7 +291,11 @@ impl Saved {
         let kind = LIBRARY
             .iter()
             .find(|l| self.kind.is_some() && l.2 == self.kind);
-        kind.map_or(Icon::Search, |l| l.1)
+        let none = match self.text.is_empty() {
+            true => LIBRARY[0].1,
+            false => Icon::Search,
+        };
+        kind.map_or(none, |l| l.1)
     }
 }
 
@@ -268,15 +364,16 @@ impl App {
     }
 
     pub fn bookmark(&mut self) {
-        if self.query.text.trim().is_empty() {
-            self.notify("Type a search to save it");
+        let now = Saved::of(&self.query);
+        if now.words().is_empty() {
+            self.notify("Type a search or choose a kind or folder to save it");
             return;
         }
         let mut saved = self.prefs.saved.clone();
         let keeps = self.keeps();
         match keeps {
-            Keep::Save => saved.push(Saved::of(&self.query)),
-            Keep::Order(i) => saved[i] = Saved::of(&self.query),
+            Keep::Save => saved.push(now),
+            Keep::Order(i) => saved[i] = now,
             Keep::Remove(i) => drop(saved.remove(i)),
         }
         match self.save_searches(saved) {
@@ -301,6 +398,7 @@ impl App {
         // Settings may be open, and saves its own copy.
         self.options.saved = prefs.saved.clone();
         self.prefs = prefs;
+        self.follow.stale();
         Ok(())
     }
 }
@@ -391,6 +489,118 @@ mod tests {
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
+    // One for each kind, everywhere and in a place, and one in a place alone.
+    fn wordless() -> Vec<Saved> {
+        let place = Some(PathBuf::from("/home/ana/Work \"new\" | 2026"));
+        let kinds = LIBRARY.iter().map(|l| l.2);
+        let all = kinds.flat_map(|kind| {
+            [None, place.clone()].map(|place| Saved {
+                kind,
+                place,
+                ..Default::default()
+            })
+        });
+        all.filter(|s| s.kind.is_some() || s.place.is_some())
+            .collect()
+    }
+
+    #[test]
+    fn a_search_without_words_is_told_from_any_other_by_an_older_version() {
+        let (file, all) = (place("bare"), wordless());
+        assert_eq!(all.len(), 15);
+        keep(&all, &file).unwrap();
+        let mut old = words(&all);
+        // No two are the same there, and none is an empty row.
+        let written: std::collections::HashSet<_> = old.iter().map(|s| &s.text).collect();
+        assert!(written.len() == all.len() && old.iter().all(|s| !s.text.trim().is_empty()));
+        assert!(old.iter().all(|s| s.kind.is_none() && s.place.is_none()));
+        // It took one away, added one with words and moved the last up.
+        let (mut now, last) = (old.clone(), old.pop().unwrap());
+        now.remove(3);
+        now.insert(0, Saved::from("tax".to_owned()));
+        now.rotate_right(1);
+        assert_eq!(now[0], last);
+        assert_eq!(complete(&mut now, &file), None);
+        let mut right = all.clone();
+        right.remove(3);
+        right.insert(0, Saved::from("tax".to_owned()));
+        right.rotate_right(1);
+        assert_eq!(now, right);
+        // Without the file the words tell the kind and the place.
+        fs::remove_file(&file).unwrap();
+        let mut now = words(&all);
+        assert_eq!(complete(&mut now, &file), None);
+        assert_eq!(now, all);
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_1_2_made_of_a_search_without_words_stays() {
+        let file = place("newer");
+        let (images, videos) = (Some(Kind::Image), Some(Kind::Video));
+        let old = stand_in(videos, Some(Path::new("/a/Old")));
+        // It shows the words with the kind and place, and saves them so.
+        let saved = |text: &str, kind, at: &str| Saved {
+            text: text.into(),
+            kind,
+            place: Some(at.into()),
+            sort: Sort::Size,
+            descending: true,
+        };
+        for (was, right) in [
+            // The folder has another name since.
+            (saved(&old, videos, "/a/New"), saved("", videos, "/a/New")),
+            // Its words with another kind find nothing, and still do.
+            (saved(&old, images, "/a/Old"), saved(&old, images, "/a/Old")),
+            // Those of a place alone go with any kind.
+            (
+                saved(&stand_in(None, Some(Path::new("/a"))), images, "/a"),
+                saved("", images, "/a"),
+            ),
+            (saved("tax", videos, "/a"), saved("tax", videos, "/a")),
+        ] {
+            keep(std::slice::from_ref(&was), &file).unwrap();
+            let mut back = words(std::slice::from_ref(&was));
+            assert_eq!(complete(&mut back, &file), None);
+            assert_eq!(back, [right]);
+        }
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_stands_in_for_no_words_finds_what_the_search_finds() {
+        use biteverything::index::{Directory, Snapshot};
+        let top = std::env::temp_dir().join("bit stand in");
+        let mut dir = Directory::new(Arc::from(&*top));
+        for (words, _) in &STAND_INS {
+            for end in words.trim_start_matches("ext:").split(',') {
+                dir.push(&format!("a.{end}"), words.starts_with("folder"), 1, 1);
+            }
+        }
+        dir.push("other.xyz", false, 1, 1);
+        let index = Arc::new(Snapshot::from_dirs(vec![dir]));
+        let count = |query: Query| {
+            let found = query.search(index.clone(), || false).unwrap();
+            assert_eq!(found.problem, None);
+            found.total
+        };
+        for (_, kind) in STAND_INS {
+            let place = Some(top.clone());
+            let one = Saved {
+                kind,
+                place,
+                ..Default::default()
+            };
+            let right = count(one.query());
+            assert!(right > 0, "{kind:?}");
+            // As a version with only the words, and as 1.2 with the rest.
+            let plain = Saved::from(one.words());
+            assert_eq!(count(plain.query()), right, "{}", plain.text);
+            let text = one.words();
+            assert_eq!(count(Saved { text, ..one }.query()), right);
+        }
+    }
+
     #[test]
     fn a_damaged_file_loses_only_itself() {
         let file = place("bad");
@@ -450,5 +660,19 @@ mod tests {
         assert_eq!(all[1].whole(), "tax\nImages\nSorted by: Largest first");
         let work = "tax\nIn /home/ana/Work\nSorted by: Location Z–A";
         assert_eq!(all[2].whole(), work);
+        // Without words it goes by its kind, or as everything does.
+        let videos = Saved {
+            kind: Some(Kind::Video),
+            place: Some("/home/ana/Work".into()),
+            ..Default::default()
+        };
+        assert_eq!(videos.name(), "Videos");
+        assert_eq!(videos.whole(), "Videos\nIn /home/ana/Work");
+        let all = Saved {
+            kind: None,
+            ..videos
+        };
+        assert_eq!(all.whole(), "All files\nIn /home/ana/Work");
+        assert!(matches!(all.icon(), Icon::All));
     }
 }

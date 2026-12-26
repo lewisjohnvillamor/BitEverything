@@ -627,6 +627,11 @@ impl<'a> Folder<'a> {
         self.block.path(self.index)
     }
 
+    /// The system's number for it, or 0.
+    pub fn id(&self) -> u64 {
+        self.block.id(self.index)
+    }
+
     pub fn entries(&self) -> &'a [Entry] {
         self.block.entries(self.index)
     }

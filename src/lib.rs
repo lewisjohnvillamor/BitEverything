@@ -6,6 +6,7 @@ pub mod folders;
 pub mod index;
 pub mod map;
 pub mod mft;
+pub mod moves;
 pub mod ntfs;
 pub mod ocr;
 pub mod opened;
