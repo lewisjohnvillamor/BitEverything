@@ -372,7 +372,8 @@ impl App {
         ui.label("Quotes make anything literal: \"wow!\" or \"a|b\".");
         ui.label(
             "When nothing matches, close matches are shown: some words can be in the folder's path, \
-             and a word with a typing mistake is changed to the nearest one. Filters still count.",
+             and a word with a typing mistake is changed to the nearest one in a file or folder name. \
+             Filters still count.",
         );
         ui.label("With folder:, a size is that of all a folder holds.");
         ui.label("To search in one folder only, right-click it and choose Search in this folder.");
