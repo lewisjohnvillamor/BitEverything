@@ -69,6 +69,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="1.2.0" date="2026-12-26">
+      <description>
+        <p>Finds duplicate files, puts typing mistakes right, searches in one folder from its menu, and saved searches keep their kind, place and sort order.</p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-12-24">
       <description>
         <p>Drives that come and go are taken up again without comparing every folder each time. The quick search shortcut brings back a closed window. Letters such as ł, ø, ß and æ are found by plain ones, and a pasted path finds its file.</p>
