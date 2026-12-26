@@ -1718,6 +1718,32 @@ fn a_typing_mistake_shows_what_was_meant_and_says_so() {
 }
 
 #[test]
+fn a_mistyped_folder_shows_what_is_in_it_and_says_so() {
+    let mut desk = Desk::new("folder-typo", &["zebra.sh"]);
+    let mut top = Directory::new(Arc::from(&*desk.folder));
+    top.push("Atlas", true, 0, 1);
+    let mut atlas = Directory::new(Arc::from(desk.folder.join("Atlas")));
+    atlas.push("readme.sh", false, 1, 1);
+    let index = Arc::new(Snapshot::from_dirs(vec![top, atlas]));
+    desk.app.worker.index(index);
+    for (text, want) in [
+        ("atals readme", "atlas readme"),
+        ("path:atals", "path:atlas"),
+        ("atals/readme", "atlas/readme"),
+    ] {
+        desk.app.query.text.clear();
+        desk.app.focus = true;
+        desk.frame(vec![]);
+        desk.frame(vec![Event::Text(text.into())]);
+        let shown = |app: &App| Some(app.results.corrected.as_ref()?.shown.clone());
+        desk.until(|app| !app.waiting && shown(app).as_deref() == Some(want));
+        assert_eq!(desk.app.results.total, 1, "{text}");
+        let line = format!("No matches for “{text}”. Showing “{want}”.");
+        assert!(desk.told(&line).is_some(), "{line}");
+    }
+}
+
+#[test]
 fn the_line_about_a_mistake_far_into_a_search_shows_it() {
     let name = "annual report for the whole company and its people report.sh";
     let mut desk = Desk::new("far", &[name]);

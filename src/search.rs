@@ -865,7 +865,7 @@ impl<'a> Trail<'a> {
 }
 
 // Pass on each entry of `span` that has the text in its folded name, once.
-fn holding(
+pub(crate) fn holding(
     block: &Block,
     span: std::ops::Range<usize>,
     f: &Finder<'_>,

@@ -164,6 +164,10 @@ fn main() {
             "mircosoft confgi reprot system windows module assets update \
              resources program cache index",
         ),
+        ("typing mistake folder none", "qqjjzzxx lib vvkkwwqq"),
+        ("typing mistake folder", "porgram confgi"),
+        ("typing mistake path", "path:porgram config"),
+        ("typing mistake slash", "porgram files/confgi"),
     ] {
         if value("--only").is_some_and(|o| !label.contains(o.as_str())) {
             continue;

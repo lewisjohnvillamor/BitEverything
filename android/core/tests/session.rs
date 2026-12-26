@@ -430,6 +430,10 @@ fn exports_everything_and_says_what_takes_room() {
     let id = session.search(query("lsit"));
     seen.total(id, 30);
     assert_eq!(session.export(&file, true), Ok(30));
+    // And with one in the name of the folder.
+    let id = session.search(query("flies list"));
+    seen.total(id, 30);
+    assert_eq!(session.export(&file, true), Ok(30));
     let usage = session.usage(None).unwrap();
     assert_eq!((usage.files, usage.bytes), (82, 5000 + 435 + 51));
     assert_eq!((&*usage.items[0].name, usage.items[0].bytes), ("big", 5000));
