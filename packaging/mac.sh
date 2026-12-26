@@ -66,7 +66,13 @@ ditto -c -k --keepParent "$bundle" "$output.zip"
 stage=$(mktemp -d)
 ditto "$bundle" "$stage/$name.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "$output.dmg"
+# Something else on the Mac, such as its virus check, can hold the new image
+# for a moment. It is then "busy", and made once that is over.
+for try in 1 2 3 4 5; do
+  hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "$output.dmg" && break
+  [[ $try -lt 5 ]] || exit 1
+  sleep $((try * 5))
+done
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$output.dmg"
   xcrun notarytool submit "$output.dmg" "${notary[@]}" --wait
