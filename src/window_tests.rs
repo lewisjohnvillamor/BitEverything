@@ -38,6 +38,8 @@ impl Desk {
             },
             prefs: preferences::Preferences {
                 hotkey: String::new(),
+                // Nothing opened is counted, as that is written down.
+                offers: offer::RUNS,
                 ..Default::default()
             },
             unread: None,
@@ -698,6 +700,227 @@ fn what_could_not_be_opened_is_not_remembered() {
     let why = desk.app.messages.all()[0].0;
     assert!(why.contains("moved or been deleted"), "{why}");
     assert!(desk.app.opened.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+const OFFER: &str = "List what you open first? Remembered only on this computer.";
+
+// The window as the next start finds it.
+#[cfg(target_os = "linux")]
+fn started_again(desk: Desk) -> Desk {
+    drop(desk);
+    let mut desk = Desk::new("offer", &["a.sh", "b.sh"]);
+    let (prefs, told) = preferences::Preferences::load();
+    assert!(told.is_none());
+    desk.app.prefs = prefs;
+    desk.frame(vec![]);
+    desk
+}
+
+#[cfg(target_os = "linux")]
+fn open_some(desk: &mut Desk, files: usize) {
+    for n in 0..files {
+        let path = desk.folder.join(format!("private {n}.txt"));
+        desk.app.launched(path, false, Ok(()));
+        desk.frame(vec![]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn listing_what_is_opened_first_is_offered_after_a_few_files() {
+    let name = "listing_what_is_opened_first_is_offered_after_a_few_files";
+    let Some(home) = at_home(name) else { return };
+    let file = platform::config().unwrap();
+    let file = file.with_file_name("preferences.json");
+    assert!(file.starts_with(&home));
+    let mut desk = started_again(Desk::new("offer", &[]));
+    // Showing in a folder is no opening, nor is what failed.
+    let path = desk.folder.join("a.sh");
+    for _ in 0..9 {
+        desk.app.launched(path.clone(), true, Ok(()));
+        desk.app.launched(path.clone(), false, Err("No.".into()));
+    }
+    assert!(!file.exists());
+    // Counted from one start to the next, and nothing else is kept.
+    open_some(&mut desk, 3);
+    desk = started_again(desk);
+    open_some(&mut desk, 1);
+    assert!(desk.told(OFFER).is_none());
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains("\"openings\": 4") && !kept.contains("private"));
+    // The last one while someone types.
+    desk.frame(vec![Event::Text("s".into())]);
+    let rows = desk.app.rows_shown(&desk.ctx).1;
+    let row = desk.row(0);
+    open_some(&mut desk, 1);
+    let told = desk.told(OFFER).unwrap();
+    assert_eq!(told.role(), accesskit::Role::Status);
+    assert_eq!(told.live(), Some(accesskit::Live::Polite));
+    desk.frame(vec![Event::Text("h".into())]);
+    assert_eq!(desk.app.query.text, "sh");
+    // The list makes room and does not move.
+    assert_eq!(desk.app.rows_shown(&desk.ctx).1, rows - actions::BAR);
+    assert_eq!(desk.row(0), row);
+    let yes = desk.told("Turn on").unwrap();
+    assert_eq!(yes.role(), accesskit::Role::Button);
+    assert_eq!(yes.description(), Some("List what you open first?"));
+    // A selection has the place while there is one, and quick search and
+    // Disk usage do not ask.
+    desk.app.pick_all();
+    assert!(desk.app.many() && desk.told(OFFER).is_none());
+    desk.app.unpick();
+    desk.app.quick = true;
+    assert!(desk.told(OFFER).is_none());
+    assert_eq!(desk.app.bar_height(), 0.);
+    desk.app.quick = false;
+    assert!(desk.told(OFFER).is_some());
+    // Passed over, it comes once more and then no longer.
+    desk = started_again(desk);
+    assert!(desk.told(OFFER).is_some());
+    desk = started_again(desk);
+    open_some(&mut desk, 9);
+    assert!(desk.told(OFFER).is_none());
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains("\"openings\": 0") && !kept.contains("private"));
+    let opened = preferences::Preferences::opened().unwrap();
+    assert!(!opened.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_to_the_offer_is_for_good() {
+    let name = "an_answer_to_the_offer_is_for_good";
+    let Some(home) = at_home(name) else { return };
+    let file = platform::config().unwrap();
+    assert!(file.starts_with(&home));
+    let file = file.with_file_name("preferences.json");
+    let opened = preferences::Preferences::opened().unwrap();
+    let mut desk = Desk::new("offer", &["a.sh"]);
+    for (answer, keyboard) in [
+        ("No, thanks", false),
+        ("Do not ask again", false),
+        ("No, thanks", true),
+        ("Turn on", true),
+        ("Turn on", false),
+    ] {
+        let _ = std::fs::remove_file(&file);
+        desk = started_again(desk);
+        open_some(&mut desk, 5);
+        if keyboard {
+            // Every control is come to with Tab, from the left.
+            let steps = ["Turn on", "No, thanks", "Do not ask again"].map(|text| {
+                desk.app.focus = true;
+                desk.frame(vec![]);
+                (0..40)
+                    .find(|_| {
+                        desk.press(Key::Tab);
+                        focused(&mut desk).as_deref() == Some(text)
+                    })
+                    .expect(text)
+            });
+            assert!(steps[0] < steps[1] && steps[1] < steps[2], "{steps:?}");
+            desk.app.focus = true;
+            desk.frame(vec![]);
+            while focused(&mut desk).as_deref() != Some(answer) {
+                desk.press(Key::Tab);
+            }
+            desk.press(Key::Enter);
+        } else {
+            let at = desk.find(answer).unwrap();
+            desk.click(at);
+        }
+        let on = answer == "Turn on";
+        assert_eq!(desk.app.prefs.remember_opened, on, "{answer}");
+        assert!(desk.told(OFFER).is_none() && desk.app.dialog.is_none());
+        desk.frame(vec![Event::Text("a".into())]);
+        assert_eq!(desk.app.query.text, "a");
+        desk = started_again(desk);
+        assert_eq!(desk.app.prefs.remember_opened, on);
+        open_some(&mut desk, 9);
+        assert!(desk.told(OFFER).is_none(), "{answer}");
+        // Only what is opened after it was turned on is remembered.
+        assert_eq!(desk.app.opened.len(), if on { 9 } else { 0 });
+        desk.app.keeper = None;
+        assert_eq!(opened.exists(), on);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn who_chose_in_settings_is_offered_nothing() {
+    let name = "who_chose_in_settings_is_offered_nothing";
+    let Some(home) = at_home(name) else { return };
+    assert!(platform::config().unwrap().starts_with(&home));
+    let mut desk = started_again(Desk::new("offer", &[]));
+    let ctx = desk.ctx.clone();
+    let save = |desk: &mut Desk, change: &dyn Fn(&mut App)| {
+        desk.app.settings(&ctx);
+        change(&mut desk.app);
+        // Something is opened just then.
+        open_some(desk, 1);
+        desk.app.save_options(&ctx).unwrap();
+        desk.app.dialog = None;
+    };
+    // Something else changed there is no choice.
+    save(&mut desk, &|app| app.options.theme = "Dark".into());
+    assert_eq!((desk.app.prefs.openings, desk.app.prefs.offers), (1, 0));
+    save(&mut desk, &|app| app.options.remember_opened = true);
+    save(&mut desk, &|app| app.options.remember_opened = false);
+    open_some(&mut desk, 9);
+    assert!(desk.told(OFFER).is_none());
+    desk = started_again(desk);
+    open_some(&mut desk, 9);
+    assert!(desk.told(OFFER).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_offer_fits_the_smallest_window() {
+    let name = "the_offer_fits_the_smallest_window";
+    if at_home(name).is_none() {
+        return;
+    }
+    for expanded in [false, true] {
+        let _ = std::fs::remove_file(
+            platform::config()
+                .unwrap()
+                .with_file_name("preferences.json"),
+        );
+        let mut desk = started_again(Desk::new("offer", &[]));
+        desk.size = place::SMALLEST;
+        desk.app.prefs.sidebar_expanded = expanded;
+        open_some(&mut desk, 5);
+        let mut last = f64::from(desk.app.sidebar_width());
+        for text in [OFFER, "Turn on", "No, thanks", "Do not ask again"] {
+            let r = desk.told(text).expect(text).bounds().unwrap();
+            assert!(r.x0 >= last && r.x1 <= f64::from(desk.size.x), "{text}");
+            assert!(r.y1 <= f64::from(desk.size.y - 41.), "{text}");
+            last = r.x1;
+        }
+        // Whole, and not ending in dots.
+        let shapes = desk.shapes();
+        for text in [&OFFER[..25], &OFFER[26..]] {
+            let whole = shapes.iter().any(
+                |s| matches!(s, Shape::Text(t) if t.galley.text() == text && !t.galley.elided),
+            );
+            assert!(whole, "{text}");
+        }
+    }
+}
+
+// What the keyboard is at, by its name.
+#[cfg(target_os = "linux")]
+fn focused(desk: &mut Desk) -> Option<String> {
+    let id = desk.ctx.memory(|m| m.focused())?;
+    ["Turn on", "No, thanks", "Do not ask again"]
+        .into_iter()
+        .find(|text| {
+            let at = desk.find(text);
+            let r = desk.ctx.read_response(id).map(|r| r.rect);
+            r.zip(at).is_some_and(|(r, at)| r.contains(at))
+        })
+        .map(str::to_owned)
 }
 
 #[cfg(not(target_os = "macos"))]

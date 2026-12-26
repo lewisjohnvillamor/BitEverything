@@ -46,6 +46,7 @@ You can always [build from source](#build-from-source).
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
 - On Windows, a USB drive with a search location on it can be ejected while the app runs, and its files stay in the index for when it is back. When a file cannot be renamed or moved because it is open, the message names the program that has it open.
+- Files you opened from the app can come first in later searches. This is off at first and offered once, after you have opened five files. The list stays on your computer.
 - Export every match as CSV or a list of paths.
 - A quick search window from any app with Ctrl + Shift + Space on Windows and Linux X11, or Cmd + Shift + Space on a Mac (changeable in Settings; on Wayland bind `biteverything --quick` in your compositor). A tray icon on Windows.
 - A Windows 11 look with Segoe UI, the system accent colour, and light and dark themes. The footer shows the app's own memory and CPU use.

@@ -1015,6 +1015,12 @@ impl App {
     fn store_options(&mut self) -> Result<(), String> {
         let shortcut = self.options.hotkey != self.prefs.hotkey;
         let startup = self.options.startup != self.prefs.startup;
+        // Files can be opened while Settings is. Who chose here is not asked.
+        self.options.openings = self.prefs.openings;
+        self.options.offers = self.prefs.offers;
+        if self.options.remember_opened != self.prefs.remember_opened {
+            self.options.settle_offer();
+        }
         if shortcut {
             self.shortcut.set(&self.options.hotkey)?;
             self.hotkey_live = !self.options.hotkey.is_empty();
