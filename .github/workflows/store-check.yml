@@ -51,6 +51,9 @@ jobs:
       - name: Run the Windows App Certification Kit
         id: kit
         continue-on-error: ${{ matrix.arch == 'ARM64' }}
+        # Should it hang, that is known before the time of the whole job is up,
+        # which would leave ARM64 without a package.
+        timeout-minutes: 45
         run: |
           $kit = 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe'
           if (-not (Test-Path $kit)) {
