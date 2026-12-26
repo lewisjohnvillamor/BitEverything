@@ -10,17 +10,22 @@ use biteverything::{
     moves::{self, Mark},
 };
 use scope::Gone;
-use std::{collections::HashMap, fs, sync::Weak};
+use std::{collections::HashMap, fs, io::Read as _, sync::Weak};
 
 type Marks = HashMap<PathBuf, Mark>;
 
+/// The file is never near this large.
+const LARGEST: u64 = 1 << 20;
 /// How long to wait before a folder that is gone is looked for again, while
 /// the index changes. Twice as long each time, up to the second.
 const REST: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
 
 #[derive(Default)]
 pub(super) struct Follow {
-    // The number the index had for each place, and its mark if it has one.
+    // The number the index had for each place, and its mark if it has one. The
+    // number is 0 where the disk is to be asked again once the place is there:
+    // its drive may have another number by then, of which the mark would not
+    // tell.
     known: HashMap<PathBuf, (u64, Option<Mark>)>,
     // The marks as they are in the file, once it was read.
     kept: Option<Marks>,
@@ -56,8 +61,14 @@ fn file() -> Option<PathBuf> {
 }
 
 fn read(file: &Path) -> Marks {
-    // Nothing is lost with it but what the folders tell again.
-    let bytes = fs::read(file).unwrap_or_default();
+    // Nothing is lost with it but what the folders tell again. Never a pipe,
+    // nor a file of any size, in its place.
+    let mut bytes = vec![];
+    if fs::metadata(file).is_ok_and(|m| m.is_file())
+        && let Ok(file) = fs::File::open(file)
+    {
+        let _ = file.take(LARGEST).read_to_end(&mut bytes);
+    }
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
@@ -117,7 +128,7 @@ impl App {
         if follow.kept.is_none() {
             let kept = file().map(|f| read(&f)).unwrap_or_default();
             for (path, mark) in &kept {
-                follow.known.insert(path.clone(), (mark.id, Some(*mark)));
+                follow.known.insert(path.clone(), (0, Some(*mark)));
             }
             follow.kept = Some(kept);
         }
@@ -132,20 +143,22 @@ impl App {
         });
         let marks: Marks = marks.collect();
         let kept = follow.kept.as_ref();
-        let keep = (kept.is_some_and(|k| *k != marks)).then_some(marks);
+        // Preferences that could not be opened may have other searches.
+        let keep = (kept.is_some_and(|k| *k != marks) && !preferences::unread()).then_some(marks);
 
         let (mut new, mut gone) = (vec![], vec![]);
         for path in places {
-            let known = self.follow.known.get(&path);
             if let Some(folder) = snapshot.find(&path) {
                 let id = folder.id();
-                if known.is_none_or(|k| k.0 != id) {
+                if self.follow.known.get(&path).is_none_or(|k| k.0 != id) {
                     new.push((path, id));
                 }
-            } else if let Some((_, Some(mark))) = known
-                && self.place_gone(&path) == Some(Gone::Missing)
-            {
-                gone.push((path, *mark));
+                continue;
+            }
+            let missing = self.place_gone(&path) == Some(Gone::Missing);
+            if let Some((id, mark)) = self.follow.known.get_mut(&path) {
+                *id = 0;
+                gone.extend(mark.filter(|_| missing).map(|mark| (path, mark)));
             }
         }
         let snapshot = snapshot.clone();
@@ -209,6 +222,10 @@ impl App {
         self.follow.looking = false;
         let some = !found.marks.is_empty() || !found.moved.is_empty();
         for (path, id, mark) in found.marks {
+            // One that is not there by now, which the index has yet to see, is
+            // still the folder it was.
+            let was = self.follow.known.get(&path).and_then(|k| k.1);
+            let mark = mark.or(was.filter(|m| m.id == id));
             self.follow.known.insert(path, (id, mark));
         }
         // Not one that was renamed in the app or taken off meanwhile.

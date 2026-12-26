@@ -2063,6 +2063,40 @@ fn a_folder_renamed_or_moved_outside_the_app_is_followed() {
     std::fs::rename(bin.join("Archive"), &old).unwrap();
     desk.until(|app| app.query.scope.as_ref() == Some(&old) && app.results.total == 2);
 
+    // The system may give the drive another number at the next start. A new
+    // name given from then on is followed all the same.
+    desk.until(|_| kept(&file, &old) && kept(&file, &old.join("May")));
+    desk.app.worker.finish();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let other = text.replace("\"volume\": ", "\"volume\": 7");
+    assert_ne!(text, other);
+    std::fs::write(&file, other).unwrap();
+    desk.app.follow = Default::default();
+    desk.app.restart(false);
+    desk.until(ready);
+    let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    desk.until(|_| whole(&std::fs::read_to_string(&file).unwrap()) == whole(&text));
+    std::fs::rename(&old, &new).unwrap();
+    desk.until(|app| app.query.scope.as_ref() == Some(&new) && app.results.total == 2);
+    desk.until(|_| kept(&file, &new) && kept(&file, &new.join("May")));
+    assert_eq!(places(&desk), [new.join("May"), new.clone()]);
+
+    // Preferences that could not be opened say nothing of the places.
+    let prefs = file.with_file_name("preferences.json");
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir(&prefs).unwrap();
+    let saved = std::mem::take(&mut desk.app.prefs.saved);
+    assert!(preferences::Preferences::load().1.is_some() && preferences::unread());
+    desk.app.query = Query::default();
+    desk.app.follow = Default::default();
+    desk.frame(vec![]);
+    desk.until(ready);
+    desk.frame(vec![]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(kept(&file, &new));
+    desk.app.prefs.saved = saved;
+    desk.app.follow = Default::default();
+
     // With no saved search of a folder there is no file either.
     for _ in 0..2 {
         desk.app.query = desk.app.prefs.saved[0].query();

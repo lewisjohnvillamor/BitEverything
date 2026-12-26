@@ -56,7 +56,7 @@ The app goes by the number the system gives each folder and by when the folder w
 - whose old name another folder has by now. The search stays with the name.
 - while its drive is not connected. The search waits for the drive.
 
-A saved search has to have been in the list while the app had its folder in the index, so that the folder is known. On Linux a drive can get another number after a restart, and what was renamed while the app did not run is then not followed.
+A saved search has to have been in the list while the app had its folder in the index, so that the folder is known. On Linux and macOS a drive can get another number after a restart, and what was renamed while the app did not run is then not followed.
 
 ### Saved searches
 
