@@ -9,12 +9,20 @@ import type { Faq as FaqItem } from "@/data/faq";
 const syntax = [
   { q: "deck final", m: "Both words, in either order" },
   { q: "\"annual report\"", m: "The exact phrase" },
-  { q: "\"annual report\" -draft", m: "The phrase, without “draft”" },
+  { q: "\"annual report\" !draft", m: "The phrase, without “draft” (or `-draft`)" },
+  { q: "jpg|png", m: "Names with either word" },
+  { q: "<annual report>|budget 2026", m: "2026, with either “annual” and “report” or “budget”" },
+  { q: "inv*2026.pdf", m: "Whole names: `*` is any text, `?` one character" },
   { q: "ext:pdf,docx invoice", m: "An invoice in either file type" },
   { q: "*.png size:>1mb", m: "PNG files larger than 1 MiB" },
-  { q: "date:today", m: "Modified today" },
+  { q: "size:1mb..5mb", m: "A range of sizes, both ends included" },
+  { q: "folder: size:>1gb", m: "Folders that hold more than 1 GiB" },
+  { q: "file:invoices", m: "Only files. `folder:invoices` finds only folders" },
+  { q: "date:today", m: "Modified today. Also `yesterday`, `thisweek`, `lastweek`, `thismonth`, `thisyear`" },
   { q: "date:7d", m: "Modified in the last seven days" },
+  { q: "date:2025-06..2026-01", m: "From June 2025 to January 2026. A year or a day works too" },
   { q: "path:\"Design Team\" logo", m: "“logo” under a matching folder path" },
+  { q: "docs/brief.txt", m: "A path, all or part of it. Quote it if it has spaces" },
   { q: "regex:^img_\\d{4}\\.jpe?g$", m: "Names matching the pattern, in any case" },
   { q: "content:\"quarterly budget\" ext:txt", m: "Text files containing the phrase (slower: it reads each file)" },
   { q: "content:invoice ext:png", m: "Pictures with the word in them, once reading pictures is on in Settings" },
@@ -36,6 +44,11 @@ const keys = [
   { k: ["Enter"], a: "Open the selected file" },
   { k: ["Shift", "Enter"], a: "Show it in its folder" },
   { k: ["Ctrl", "Shift", "C"], a: "Copy the full path" },
+  { k: ["Ctrl", "A"], a: "Select all, after selecting a row" },
+  { k: ["F2"], a: "Rename" },
+  { k: ["Delete"], a: "Move to the trash or recycle bin, after asking" },
+  { k: ["Ctrl", "E"], a: "Export all results" },
+  { k: ["Ctrl", "U"], a: "Disk usage and duplicates" },
   { k: ["Space"], a: "Preview (or F3)" },
   { k: ["Ctrl", "K"], a: "Focus and select the query" },
   { k: ["Ctrl", "I"], a: "Inside files on or off" },
@@ -48,11 +61,12 @@ const keys = [
 
 const faq: FaqItem[] = [
   { q: "Is BitEverything search case-sensitive?", a: "No. Name search ignores case, regex: patterns match in any case, and content: matches accented letters in any case." },
-  { q: "Which filters can I use?", a: "ext: for the extension, several separated by commas (ext:jpg,png). size: with a comparison and a unit (size:>1mb, size:<10kb). date: for the modification date (date:today, or a span such as date:7d for the last seven days). path: for text that must appear in the folder path; quote it when it has spaces. -word to exclude names that contain the word. \"phrase\" to match the words together, in this order. regex: for a regular expression matched against the name. content: to search inside files." },
+  { q: "Which filters can I use?", a: "ext: for the extension, several separated by commas (ext:jpg,png). size: with a comparison or a range (size:>1mb, size:1mb..5mb). date: for the modification date (date:today, date:7d for the last seven days, or a range such as date:2025-06..2026-01). file: or folder: for one kind. path: for text that must appear in the folder path; quote it when it has spaces. a|b for either word. !word or -word to exclude names that contain the word. \"phrase\" to match the words together, in this order. regex: for a regular expression matched against the name. content: to search inside files." },
   { q: "How do I find files of one type?", a: "Add ext: followed by the extension, for example ext:pdf, or several separated by commas: ext:pdf,docx." },
   { q: "How do I search inside files?", a: "Add a content: term, for example content:\"quarterly budget\" ext:txt. BitEverything then reads files under 64 MiB that match the rest of the search, documents such as PDF and Word files among them, matching accented letters in any case. Or turn on Inside files in the footer: plain words of 3 letters or more are then looked for in documents, text and code too, listed after the names. It is off at first and stops after 10 seconds or 200,000 files, which content: does not. Narrowing with ext: or path: keeps both fast." },
   { q: "How do I find a picture by the words in it?", a: "Turn on Read words in pictures in Settings and add the folders to read. They have to be inside your search locations. Each picture is read once in the background, on your computer. Then turn on Pictures in the footer, or search with content:, for example content:invoice ext:png. On Linux this needs the tesseract package." },
-  { q: "How are results ordered?", a: "Exact and prefix matches come first, then recently modified items. Click a column header to sort by name, location, date or size instead. Select a type and a location in the sidebar together to narrow the results further." },
+  { q: "How are results ordered?", a: "A name that is exactly what you typed comes first, then whole words, then starts of words, then parts of words. Among equals the newest come first. Files that belong to programs come after your own. Click a column header to sort by name, location, date or size instead. Select a type and a location in the sidebar together to narrow the results further." },
+  { q: "What happens with typing mistakes?", a: "When nothing matches, close matches are shown, where some of the words can be in the folder's path. If there are none, words with a typing mistake are changed to the nearest ones in your files' names, and a line under the search box says so: invocie finds invoice. Numbers and words in quotes are never changed." },
   { q: "Does search ignore accents?", a: "Name search does: resume finds résumé, whether the name stores é as one character (NFC) or as e plus an accent (NFD). regex: and content: keep accents distinct, so content:cafe does not find café." },
   { q: "Which key opens quick search?", a: "Ctrl+Shift+Space on Windows and on Linux with X11, Cmd+Shift+Space on a Mac. Change it in Settings. On Wayland an app cannot set a global shortcut, so bind biteverything --quick to a key in your desktop's keyboard settings." },
   { q: "Which regex engine does it use?", a: "BitEverything's own. regex: patterns match the name and ignore case." },
@@ -60,7 +74,7 @@ const faq: FaqItem[] = [
 ---
 <Base
   title="Search syntax: filters, regex and content search"
-  description="BitEverything search syntax reference: ext:, size:, date:, path:, -word, exact “phrases”, regex: patterns and content: search inside files, plus keyboard shortcuts."
+  description="BitEverything search syntax reference: ext:, size:, date:, path:, a|b, !word, exact “phrases”, regex: patterns and content: search inside files, plus keyboard shortcuts."
   path="/docs/search/"
   crumbs={[{ name: "Search syntax", path: "/docs/search/" }]}
   jsonLd={[faqPage(faq)]}
@@ -84,7 +98,7 @@ const faq: FaqItem[] = [
           {syntax.map((s, i) => (
             <tr class="border-b align-top max-sm:flex max-sm:flex-col max-sm:py-3">
               <td class="py-3 pr-6 max-sm:py-0 sm:w-[45%]"><code class:list={["q [overflow-wrap:anywhere]", i === 0 && "q-caret"]}>{s.q}</code></td>
-              <td class="py-3 text-muted-foreground max-sm:py-0 max-sm:pt-1">{s.m}</td>
+              <td class="py-3 text-muted-foreground max-sm:py-0 max-sm:pt-1"><Rich text={s.m} /></td>
             </tr>
           ))}
         </tbody>
@@ -105,7 +119,7 @@ const faq: FaqItem[] = [
       <div class="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12">
         <div>
           <h2 id="keys" class="h2">Keyboard shortcuts</h2>
-          <p class="mt-2 text-muted-foreground">On a Mac, use Cmd for Ctrl. Show in Finder is Cmd+Return, and Cmd+O opens.</p>
+          <p class="mt-2 text-muted-foreground">On a Mac, use Cmd for Ctrl. Show in Finder is Cmd+Return, Cmd+O opens and Cmd+Delete moves to the Trash.</p>
         </div>
         <dl class="max-w-3xl border-t">
           {keys.map((k) => (
