@@ -46,6 +46,7 @@ You can always [build from source](#build-from-source).
 - Folder sizes in the list, and a Disk usage view of what takes the space, both from the index and without a scan of their own.
 - **Search in this folder**, in the menu of any folder, looks only in it and all beneath it. [How it works](docs/desktop.md#searching-in-one-folder).
 - Saved searches at the side keep their words, kind, place and sort order.
+- Your last 5 searches are one click or key away below the empty search box, also after a restart. Take one off, clear them all, or turn this off in Settings. [What is kept](docs/desktop.md#recent-searches).
 - Find duplicate files in a folder or everywhere, compared byte for byte, and move the copies you select to the trash. One of each always stays. [How it decides](docs/desktop.md#duplicate-files).
 - Low-memory mode for very large indexes keeps the index in a mapped file instead of the app's own memory.
 - Select several results to open, copy, cut, drag or move to the trash, and rename one in place. On Windows, a file too large for the recycle bin may be deleted for good. [What each action does](docs/desktop.md#acting-on-results).
@@ -131,6 +132,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 | Mac: Return or Cmd + O / Cmd + Return | Open / show in Finder |
 | Space or F3 | Preview: photos as pictures, documents as their text (Mac: Quick Look) |
 | Left / Right in a preview | The file before / after (Windows and Linux) |
+| Down, in the empty search box | Recent searches |
 | Ctrl/Cmd + Shift + C | Copy the full path |
 | Ctrl/Cmd + click, Shift + click, Shift + arrows | Select several |
 | Ctrl/Cmd + A | Select all, after selecting a row |
@@ -148,7 +150,7 @@ Sizes accept bytes, KB, MB, GB or TB, in powers of 1024. Press **F1** in the app
 
 ## Privacy
 
-BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, a search for duplicates, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
+BitEverything reads file names, sizes and modification dates in the locations you choose. It reads file contents only for a preview you ask for, a search with a `content:` term, a search for duplicates, or when you turn on **Inside files** or **Read words in pictures**, both off at first. Of what it reads it keeps only the words in pictures, in a file on your computer that **Forget** in Settings deletes. It also keeps your last 5 searches there, until you clear them or turn that off in Settings. The index and your settings stay on your computer. It has no accounts, analytics, telemetry or crash reporting, and makes no internet connections. It listens only on this computer's loopback address (127.0.0.1), so that `bite` and BitEverything Pro on the same computer can search its index. Full policy: [docs/privacy.md](docs/privacy.md).
 
 ## BitEverything Pro
 

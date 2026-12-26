@@ -500,6 +500,7 @@ impl App {
         if resp.drag_started() && !self.waiting && self.renaming.is_none() {
             let paths = self.targets();
             if self.all_reachable(&paths) {
+                self.searched();
                 self.drag = paths;
             }
         }
@@ -718,6 +719,9 @@ impl App {
 
     pub(super) fn action(&mut self, ctx: &Context, action: Action) {
         let paths = self.targets();
+        if !paths.is_empty() {
+            self.searched();
+        }
         self.act(ctx, action, paths);
     }
 
@@ -1081,6 +1085,7 @@ impl App {
             self.notify("There are no results to export");
             return;
         }
+        self.searched();
         let (query, snapshot) = (self.asking(), self.results.snapshot.clone());
         let (send, ctx) = (self.news.0.clone(), ctx.clone());
         let shown = self.results.basis();

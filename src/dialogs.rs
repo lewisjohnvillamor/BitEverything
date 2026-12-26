@@ -407,6 +407,7 @@ impl App {
             ),
             (format!("{MOD} K"), "Focus search"),
             ("↑   ↓".into(), "Select a result"),
+            ("↓".into(), "Recent searches, in the empty search box"),
             (OPEN_KEY.into(), "Open selected item"),
             #[cfg(target_os = "macos")]
             ("Cmd O".into(), "Open selected item"),
@@ -581,6 +582,16 @@ impl App {
                 });
                 group_heading(ui, "Search", "", false);
                 group(ui, |ui| {
+                    setting(
+                        ui,
+                        "Recent searches",
+                        "Keeps your last 5 searches. Click the empty search box or press ↓ in it to see them. Off deletes them.",
+                        toggle_width(),
+                        |ui| {
+                            toggle(ui, &mut self.options.recent_searches, "Recent searches");
+                        },
+                    );
+                    divider(ui);
                     setting(
                         ui,
                         "List what you open first",
@@ -1042,6 +1053,7 @@ impl App {
         if !self.prefs.remember_opened {
             self.forget_opened();
         }
+        self.settle_recent();
         self.prefs.apply_theme(ctx);
         if rebuild {
             self.config = self.draft.clone();

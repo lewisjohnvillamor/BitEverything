@@ -79,6 +79,43 @@ static UNREAD: AtomicBool = AtomicBool::new(false);
 
 const LOST: &str = "The kind, place and sort order of saved searches could not be read.";
 
+/// The searches in a file of them, and whether some of it could not be read.
+/// None where all of it could not.
+pub fn read_list(bytes: &[u8]) -> Option<(Vec<Saved>, bool)> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(bytes).ok()?;
+    let mut lost = false;
+    let mut all = vec![];
+    for entry in list {
+        let Ok(entry) = serde_json::from_value::<Entry>(entry) else {
+            lost = true;
+            continue;
+        };
+        let (kind, sort) = (known(&KINDS, &entry.kind), known(&ORDERS, &entry.sort));
+        lost |= kind.is_err() || sort.is_err();
+        all.push(Saved {
+            text: entry.text,
+            kind: kind.unwrap_or_default(),
+            place: entry.place,
+            sort: sort.unwrap_or_default().unwrap_or_default(),
+            descending: entry.descending,
+        });
+    }
+    Some((all, lost))
+}
+
+/// What `read_list` reads.
+pub fn write_list(all: &[Saved]) -> io::Result<Vec<u8>> {
+    let entry = |s: &Saved| Entry {
+        text: s.text.clone(),
+        kind: s.kind.and_then(|k| named(&KINDS, k)),
+        place: s.place.clone(),
+        sort: named(&ORDERS, s.sort),
+        descending: s.descending,
+    };
+    let list: Vec<_> = all.iter().map(entry).collect();
+    Ok(serde_json::to_vec_pretty(&list)?)
+}
+
 /// Beside the preferences at `path`.
 pub fn beside(path: &Path) -> PathBuf {
     path.with_file_name("searches.json")
@@ -96,31 +133,18 @@ pub fn complete(all: &mut [Saved], path: &Path) -> Option<String> {
         }
     };
     let bad = || Some(format!("{LOST}{}", platform::keep_bad(path)));
-    let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
+    let Some((list, lost)) = read_list(&bytes) else {
         return bad();
     };
-    let mut lost = false;
     let mut given = vec![false; all.len()];
-    for entry in list {
-        let Ok(entry) = serde_json::from_value::<Entry>(entry) else {
-            lost = true;
-            continue;
-        };
+    for one in list {
         // An older version may have added some since, or taken some away.
-        let same = |i: &usize| !given[*i] && all[*i].text == entry.text;
+        let same = |i: &usize| !given[*i] && all[*i].text == one.text;
         let Some(i) = (0..all.len()).find(same) else {
             continue;
         };
         given[i] = true;
-        let (kind, sort) = (known(&KINDS, &entry.kind), known(&ORDERS, &entry.sort));
-        lost |= kind.is_err() || sort.is_err();
-        all[i] = Saved {
-            text: entry.text,
-            kind: kind.unwrap_or_default(),
-            place: entry.place,
-            sort: sort.unwrap_or_default().unwrap_or_default(),
-            descending: entry.descending,
-        };
+        all[i] = one;
     }
     if lost { bad() } else { None }
 }
@@ -134,19 +158,11 @@ pub fn keep(all: &[Saved], path: &Path) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    let entry = |s: &Saved| Entry {
-        text: s.text.clone(),
-        kind: s.kind.and_then(|k| named(&KINDS, k)),
-        place: s.place.clone(),
-        sort: named(&ORDERS, s.sort),
-        descending: s.descending,
-    };
-    let list: Vec<_> = all.iter().map(entry).collect();
-    platform::put(path, &serde_json::to_vec_pretty(&list)?)
+    platform::put(path, &write_list(all)?)
 }
 
 impl Saved {
-    fn of(query: &Query) -> Self {
+    pub fn of(query: &Query) -> Self {
         Self {
             text: query.text.clone(),
             kind: query.kind,
@@ -173,11 +189,19 @@ impl Saved {
         }
     }
 
-    fn kind_name(&self) -> Option<&'static str> {
+    pub fn kind_name(&self) -> Option<&'static str> {
         let kind = LIBRARY
             .iter()
             .find(|l| self.kind.is_some() && l.2 == self.kind);
         kind.map(|l| l.0)
+    }
+
+    /// The name of the order it lists in, unless that is by best match.
+    pub fn order(&self) -> Option<&'static str> {
+        let same = |s: &&(Sort, bool, &str)| s.0 == self.sort && s.1 == self.descending;
+        // The menu has no name for the locations the other way round.
+        let name = || SORTS.iter().find(same).map_or("Location Z–A", |s| s.2);
+        (self.sort != Sort::Best).then(name)
     }
 
     /// All of it, a line each.
@@ -185,12 +209,7 @@ impl Saved {
         let mut lines = vec![self.text.clone()];
         lines.extend(self.kind_name().map(str::to_owned));
         lines.extend(self.place.iter().map(|p| format!("In {}", p.display())));
-        if self.sort != Sort::Best {
-            let same = |s: &&(Sort, bool, &str)| s.0 == self.sort && s.1 == self.descending;
-            // The menu has no name for the locations the other way round.
-            let name = SORTS.iter().find(same).map_or("Location Z–A", |s| s.2);
-            lines.push(format!("Sorted by: {name}"));
-        }
+        lines.extend(self.order().map(|name| format!("Sorted by: {name}")));
         lines.join("\n")
     }
 
@@ -250,10 +269,10 @@ impl App {
         }
     }
 
-    /// The place of a saved search in short, where it has one. Where others that
-    /// are alike otherwise have places of the same name, with the folders above
-    /// that tell them apart.
-    pub fn saved_place(&self, saved: &Saved) -> String {
+    /// The place of a saved search in short, where it has one. Where others of
+    /// `among` that are alike otherwise have places of the same name, with the
+    /// folders above that tell them apart.
+    pub fn saved_place(&self, saved: &Saved, among: &[Saved]) -> String {
         let Some(place) = &saved.place else {
             return String::new();
         };
@@ -262,7 +281,7 @@ impl App {
             let same = s.text == saved.text && s.kind == saved.kind && s.place != saved.place;
             same && s.place.as_ref().is_some_and(|p| self.place_name(p) == name)
         };
-        let twins = self.prefs.saved.iter().filter(twin);
+        let twins = among.iter().filter(twin);
         let twins: Vec<_> = twins.filter_map(|s| s.place.as_deref()).collect();
         apart(place, &twins) + &name
     }
