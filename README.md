@@ -2,7 +2,7 @@
 
 Find any file on your computer by the part of its name you remember. Results appear as you type, across every drive you choose. It is free and open source (MIT), and it makes no internet connections.
 
-BitEverything runs on Windows 10 and 11 and on Linux (x64 and ARM64). macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple.
+BitEverything runs on Windows 10 and 11 and on Linux, on x64 and ARM64. macOS (Intel and Apple silicon) is a preview, not yet notarized by Apple.
 
 <a href="https://apps.microsoft.com/detail/9pl00nb221s7?mode=direct"><img src="site/public/badges/microsoft-store-dark.svg" width="176" alt="Get it from Microsoft"></a>
 
@@ -14,16 +14,18 @@ Published by Lewis Software Solutions. Written in Rust with [egui](https://githu
 
 ## Download
 
-No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your system under **Artifacts** (`BitEverything-Windows-X64`, `BitEverything-Linux-X64`, `BitEverything-Linux-ARM64`, `BitEverything-macOS-ARM64` or `BitEverything-macOS-X64`). GitHub requires sign-in for these downloads. Extract the outer Actions archive first. Once a release is out, each file will also have a fixed link, such as `https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/BitEverything-windows-x64-setup.exe` ([all names](docs/releasing.md)).
+No release has been published on GitHub yet, so [Releases](https://github.com/lewisjohnvillamor/BitEverything/releases) is empty for now. Until then, open the latest successful [Desktop builds](https://github.com/lewisjohnvillamor/BitEverything/actions/workflows/desktop.yml) run and download your system under **Artifacts** (`BitEverything-Windows-X64`, `BitEverything-Windows-ARM64`, `BitEverything-Linux-X64`, `BitEverything-Linux-ARM64`, `BitEverything-macOS-ARM64` or `BitEverything-macOS-X64`). GitHub requires sign-in for these downloads. Extract the outer Actions archive first. Once a release is out, each file will also have a fixed link, such as `https://github.com/lewisjohnvillamor/BitEverything/releases/latest/download/BitEverything-windows-x64-setup.exe` ([all names](docs/releasing.md)).
 
 | Platform | Package | How to run |
 | --- | --- | --- |
-| Windows 10 and 11 (x64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. |
-| Windows, [Microsoft Store](https://apps.microsoft.com/detail/9PL00NB221S7) | Store package | Install from the Store. Signed by Microsoft and updated by the Store; runs without administrator rights, so the first index reads folders rather than the NTFS file table. |
+| Windows 10 and 11 (x64 and ARM64) | Installer (`.exe`) or portable `.zip` | Run the per-user installer, or extract the ZIP and run `BitEverything.exe`. Take `x64` for a PC with an Intel or AMD processor, `arm64` for one with a Snapdragon or another ARM processor. |
+| Windows, [Microsoft Store](https://apps.microsoft.com/detail/9PL00NB221S7) | Store package | Install from the Store, which picks the one for your processor. Signed by Microsoft and updated by the Store; runs without administrator rights, so the first index reads folders rather than the NTFS file table. |
 | Linux (x64 and ARM64) | AppImage, Debian package, RPM package or tarball | Any distribution: `chmod +x` the `.AppImage` and run it. Ubuntu 20.04+ and Debian 11+: `sudo apt install ./BitEverything-<version>-amd64.deb` (`arm64` on ARM). Fedora and openSUSE: `sudo dnf install ./BitEverything-<version>-x86_64.rpm` or `sudo zypper install ./BitEverything-<version>-x86_64.rpm` (`aarch64` on ARM). Or extract the tarball and run `bin/biteverything`. Arch: AUR packages are prepared; Flathub and other stores are planned ([distribution.md](docs/distribution.md)). |
 | macOS (Apple silicon and Intel), preview | Disk image (`.dmg`) | Open the disk image and move BitEverything to Applications. See the first-open steps below. |
 
 The Linux builds need glibc 2.30 or later (Ubuntu 20.04, Debian 11, Fedora 32 and newer) and OpenGL, and run on X11 and Wayland. A link to the AppImage named `bite` runs the command line search. Live updates use inotify: on very large trees the app uses at most half of `fs.inotify.max_user_watches` and checks unwatched folders every minute, and the footer offers a `sysctl` command to raise the limit (the app never changes system settings).
+
+On a PC with an ARM processor the window needs OpenGL, which Windows often lacks there. If the app does not open, install Microsoft's free [OpenCL, OpenGL and Vulkan Compatibility Pack](https://apps.microsoft.com/detail/9NQPSL29BFFF) from the Store. `bite` works without it.
 
 The Windows installer is not yet code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
 
@@ -164,7 +166,7 @@ cargo test --locked --all-targets
 
 This builds the desktop app (`target/release/biteverything`) and the `bite` command-line tool (`target/release/bite`). The desktop app is behind the default `desktop` feature; the search engine alone builds with `cargo build --locked --no-default-features --lib`.
 
-For distributable packages run `bash packaging/linux.sh` or `bash packaging/mac.sh`. The Linux script packages binaries that are already built, so run `cargo build --locked --release` first (or set `BIN_DIR` to another build folder, such as the cargo-zigbuild output), and install its tools with `sudo apt-get install imagemagick dpkg-dev binutils`. On Windows run `./packaging/windows.ps1` in PowerShell with the Windows SDK and Inno Setup 6 installed. Packages go to `dist/`. Signing and notarization are covered in [docs/verification.md](docs/verification.md).
+For distributable packages run `bash packaging/linux.sh` or `bash packaging/mac.sh`. The Linux script packages binaries that are already built, so run `cargo build --locked --release` first (or set `BIN_DIR` to another build folder, such as the cargo-zigbuild output), and install its tools with `sudo apt-get install imagemagick dpkg-dev binutils`. On Windows run `./packaging/windows.ps1` in PowerShell with the Windows SDK and Inno Setup 6 installed. It packages for the processor of the PC it runs on. Packages go to `dist/`. Signing and notarization are covered in [docs/verification.md](docs/verification.md).
 
 ### The `bite` command-line tool
 

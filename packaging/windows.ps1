@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe' |
+$rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe',
+    'C:\Program Files (x86)\Windows Kits\10\bin\*\arm64\rc.exe' -ErrorAction SilentlyContinue |
     Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $rc) { throw 'Windows SDK resource compiler is required' }
 New-Item -ItemType Directory -Force -Path target, dist | Out-Null
@@ -25,7 +26,10 @@ New-Item -ItemType Directory -Force -Path target, dist | Out-Null
 & $rc.FullName /fo target/icon.res target/icon.rc
 if ($LASTEXITCODE) { throw 'Could not compile icon' }
 $res = (Resolve-Path target/icon.res).Path
-cargo rustc --locked --release --bin biteverything -- -C "link-arg=$res" -C "link-arg=/MANIFEST:NO"
+# Microsoft's C runtime is built in. Windows does not come with it, and few PCs
+# have the one for ARM64.
+$runtime = 'target-feature=+crt-static'
+cargo rustc --locked --release --bin biteverything -- -C $runtime -C "link-arg=$res" -C "link-arg=/MANIFEST:NO"
 if ($LASTEXITCODE) { throw 'Build failed' }
 Copy-Item target/release/biteverything.exe target/BitEverything.exe
 # The command line tool carries the same manifest, so every program in the
@@ -34,9 +38,16 @@ Copy-Item target/release/biteverything.exe target/BitEverything.exe
 & $rc.FullName /fo target/bite.res target/bite.rc
 if ($LASTEXITCODE) { throw 'Could not compile the command line manifest' }
 $biteRes = (Resolve-Path target/bite.res).Path
-cargo rustc --locked --release --bin bite -- -C "link-arg=$biteRes" -C "link-arg=/MANIFEST:NO"
+cargo rustc --locked --release --bin bite -- -C $runtime -C "link-arg=$biteRes" -C "link-arg=/MANIFEST:NO"
 if ($LASTEXITCODE) { throw 'Command line build failed' }
 Copy-Item target/release/bite.exe target/bite.exe
+foreach ($program in 'target/BitEverything.exe', 'target/bite.exe') {
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $program).Path))
+    if ($text -match 'VCRUNTIME\d+\.dll') { throw "$program needs $($Matches[0]), which Windows does not come with" }
+}
+# The one this machine builds for: x64 or arm64.
+$arch = & "$PSScriptRoot/architecture.ps1" target/BitEverything.exe
+Write-Host "Built for $arch"
 function Protect-BitEverythingBinary([string]$FilePath) {
     if (-not $env:WINDOWS_CERT_SHA1) { return }
     $signTool = Join-Path $rc.DirectoryName 'signtool.exe'
@@ -47,13 +58,13 @@ function Protect-BitEverythingBinary([string]$FilePath) {
 }
 Protect-BitEverythingBinary 'target/BitEverything.exe'
 Protect-BitEverythingBinary 'target/bite.exe'
-Compress-Archive -Force -Path target/BitEverything.exe, target/bite.exe, LICENSE, assets/Inter-OFL.txt -DestinationPath dist/BitEverything-Windows-x64.zip
+Compress-Archive -Force -Path target/BitEverything.exe, target/bite.exe, LICENSE, assets/Inter-OFL.txt -DestinationPath dist/BitEverything-Windows-$arch.zip
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (Test-Path $compiler) {
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-    & $compiler "/DVersion=$version" packaging/windows.iss
+    & $compiler "/DVersion=$version" "/DArch=$arch" packaging/windows.iss
     if ($LASTEXITCODE) { throw 'Installer build failed' }
-    Protect-BitEverythingBinary "dist/BitEverything-$version-Windows-x64-Setup.exe"
+    Protect-BitEverythingBinary "dist/BitEverything-$version-Windows-$arch-Setup.exe"
 } else {
     Write-Warning 'Install Inno Setup 6 for the optional per-user installer'
 }

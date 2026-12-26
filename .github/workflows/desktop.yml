@@ -84,7 +84,7 @@ jobs:
         env:
           BIT_EXPECT_OCR: 1
       - name: Test the helper from inside the Store package
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Copy-Item target/release/biteverything.exe target/BitEverything.exe
@@ -186,6 +186,9 @@ jobs:
             arch: ARM64
           - os: windows-latest
             arch: X64
+          # ARM64 Windows, built and tested natively.
+          - os: windows-11-arm
+            arch: ARM64
           - os: macos-15-intel
             arch: X64
           # Apple silicon, so the ARM64 build is tested where it runs.
@@ -237,12 +240,16 @@ jobs:
             throw 'A standard user could not follow the change journal'
           }
       - if: runner.os == 'Windows'
-        run: ./packaging/windows.ps1
+        run: |
+          ./packaging/windows.ps1
+          $built = ./packaging/architecture.ps1 target/BitEverything.exe
+          if ($built -ne '${{ matrix.arch }}') { throw "Built for $built on this runner" }
       # Hosted runners have no graphics card. Mesa's software renderer is for
       # this runner only and not part of any package, see screenshots.yml. A
       # download that fails holds nothing up, and the next step then says so.
+      # There is none of it for ARM64.
       - name: Software OpenGL for the runner
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.arch == 'X64'
         continue-on-error: true
         shell: pwsh
         env:
@@ -254,11 +261,23 @@ jobs:
           7z x "$env:RUNNER_TEMP/mesa.7z" "-o$env:RUNNER_TEMP/mesa" | Out-Null
           if (-not (Test-Path "$env:RUNNER_TEMP/mesa/x64/opengl32.dll")) { throw 'No OpenGL in the download' }
           "BIT_OPENGL=$env:RUNNER_TEMP/mesa/x64" | Add-Content $env:GITHUB_ENV
+      # On ARM64 Windows has no OpenGL without a driver's. This free package of
+      # Microsoft's, which people with such a PC use, draws it with DirectX. It
+      # only comes from the Store, which may not let a runner have it.
+      - name: Microsoft's OpenGL for ARM64
+        if: runner.os == 'Windows' && matrix.arch == 'ARM64'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          winget install --id 9NQPSL29BFFF --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage *D3DMappingLayers* | Format-Table Name, Version, Architecture
+          if (-not (Get-AppxPackage *D3DMappingLayers*)) { throw 'The window cannot be shown here' }
       - name: Install, update while it runs and remove
         if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: pwsh
-        run: ./packaging/setup-test.ps1 -OpenGL $env:BIT_OPENGL
+        run: ./packaging/setup-test.ps1 -OpenGL "$env:BIT_OPENGL"
         env:
           GALLIUM_DRIVER: llvmpipe
       - name: Build the Microsoft Store package and install it here
@@ -356,4 +375,37 @@ jobs:
         with:
           name: BitEverything-${{ runner.os }}-${{ matrix.arch }}
           path: dist/*
+          if-no-files-found: error
+  # One file for the Store out of the packages for both processors, and an
+  # update to it of a PC that has the x64 one, on a PC of each kind.
+  store:
+    name: Store upload / ${{ matrix.arch }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: X64
+          - os: windows-11-arm
+            arch: ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BitEverything-Windows-*
+          path: dist
+          merge-multiple: true
+      - name: Bundle the packages and update an older one
+        run: ./packaging/msix-bundle.ps1 -Test
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'X64'
+        with:
+          name: Store-upload
+          path: dist/*.msixupload
           if-no-files-found: error

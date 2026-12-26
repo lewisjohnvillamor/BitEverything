@@ -1,19 +1,16 @@
-# Build the Microsoft Store package from target/BitEverything.exe, which
-# windows.ps1 makes. The Store signs what it distributes, so the upload is
-# unsigned. With -Test it is also signed with a throwaway certificate for
-# the publisher name and installed here, to prove Windows accepts it.
+# Build the Microsoft Store package for one processor from
+# target/BitEverything.exe, which windows.ps1 makes. msix-bundle.ps1 puts those
+# of both into what the Store takes. The Store signs what it distributes, so
+# the package is unsigned. With -Test it is also signed with a throwaway
+# certificate for the publisher name and installed here, to prove Windows
+# accepts it.
 # -Pictures names the built tests/pictures.rs, to have the installed app's
 # helper for pictures read some, both inside the package.
 param([switch]$Test, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' |
-    Sort-Object FullName -Descending | Select-Object -First 1
-if (-not $sdk) { throw 'Windows SDK MakeAppx is required' }
-$bin = $sdk.DirectoryName
-# Store versions have four parts and the last must be zero.
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-$version = "$version.0"
+. "$PSScriptRoot/msix-tools.ps1"
+$arch = & "$PSScriptRoot/architecture.ps1" target/BitEverything.exe
 $layout = 'target/msix'
 Remove-Item -Recurse -Force $layout -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$layout/Images", dist | Out-Null
@@ -26,7 +23,12 @@ $carry = if (Test-Path target/bite.res) {
 rustc --edition 2024 -C opt-level=s -C panic=abort -C strip=symbols -C target-feature=+crt-static `
     @carry -o "$layout/SignIn.exe" packaging/msix/sign-in.rs
 if ($LASTEXITCODE) { throw 'Could not build the program for sign-in' }
-(Get-Content -Raw packaging/msix/AppxManifest.xml).Replace('VERSION', $version) |
+Remove-Item "$layout/SignIn.pdb" -ErrorAction SilentlyContinue
+foreach ($program in 'bite.exe', 'SignIn.exe') {
+    $own = & "$PSScriptRoot/architecture.ps1" "$layout/$program"
+    if ($own -ne $arch) { throw "$program is for $own, but the app is for $arch" }
+}
+(Get-Content -Raw packaging/msix/AppxManifest.xml).Replace('VERSION', $version).Replace('ARCHITECTURE', $arch) |
     Set-Content -Encoding utf8 "$layout/AppxManifest.xml"
 
 # Every tile the Store asks for, drawn from the one icon, centred on a
@@ -73,29 +75,19 @@ if ($LASTEXITCODE) { throw 'Could not configure resources' }
 if ($LASTEXITCODE) { throw 'Could not index resources' }
 Remove-Item "$layout/priconfig.xml"
 
-$package = "dist/BitEverything-$version-x64.msix"
+$package = "dist/BitEverything-$version-$arch.msix"
 & "$bin\makeappx.exe" pack /d $layout /p $package /o
 if ($LASTEXITCODE) { throw 'MakeAppx refused the package' }
-# Partner Center takes the package inside an upload bundle.
-Compress-Archive -Force -Path $package -DestinationPath "dist/BitEverything-$version-x64.zip"
-Move-Item -Force "dist/BitEverything-$version-x64.zip" "dist/BitEverything-$version-x64.msixupload"
-Write-Host "Store upload: dist/BitEverything-$version-x64.msixupload"
+Write-Host "Store package for ${arch}: $package"
 
 if ($Test) {
     $publisher = ([xml](Get-Content "$layout/AppxManifest.xml")).Package.Identity.Publisher
-    $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
-        -FriendlyName 'BitEverything package test' -CertStoreLocation Cert:\CurrentUser\My `
-        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
     $trial = 'target/BitEverything-test.msix'
     Copy-Item $package $trial
-    & "$bin\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint $trial
-    if ($LASTEXITCODE) { throw 'Test signing failed' }
-    $cer = 'target/package-test.cer'
-    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+    Add-TestSignature $publisher $trial
     Add-AppxPackage -Path $trial
-    $installed = Get-AppxPackage -Name LewisSoftwareSolutions.BitEverything
-    if (-not $installed -or $installed.Version -ne $version) { throw 'Windows did not install the package' }
+    $installed = Get-AppxPackage -Name $name
+    if (-not $installed -or $installed.Version -ne $version -or "$($installed.Architecture)" -ne $arch) { throw 'Windows did not install the package' }
     Write-Host "Installed $($installed.PackageFullName)"
     # Started from the package, the app must stay up as a packaged process.
     $since = Get-Date
