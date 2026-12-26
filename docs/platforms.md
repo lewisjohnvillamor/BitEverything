@@ -3,7 +3,7 @@
 Support status, 18 December 2026 (version 1.0.1, CI run 50332237647 at fbbeee9, all five jobs green):
 
 - **Windows 10 and 11, x64:** supported. Installer `.exe` and portable `.zip`, not yet code-signed. Also in the [Microsoft Store](https://apps.microsoft.com/detail/9PL00NB221S7).
-- **Windows 10 and 11, ARM64:** built and tested on Windows 11 for ARM since 1.3.0. Installer, portable `.zip` and Store package. The tests have no graphics driver, so the window itself still has to be tried on a real PC. It needs OpenGL, which such PCs have from Microsoft's Compatibility Pack.
+- **Windows 10 and 11, ARM64:** built and tested on Windows 11 for ARM since 1.3.0. Installer, portable `.zip` and Store package. The tests have no graphics driver, and nobody has seen the window on a real ARM laptop yet. It needs OpenGL, which Microsoft's Compatibility Pack adds where it is missing.
 - **Linux, x64 and ARM64:** supported. AppImage, `.deb` (Ubuntu 20.04+, Debian 11+), `.rpm` (tested on Fedora) and `.tar.gz`, built against glibc 2.31 and needing at most GLIBC_2.30. X11 and Wayland.
 - **Linux app stores:** AUR packages are prepared and the other channels are planned, in [distribution.md](distribution.md).
 - **macOS, Apple silicon and Intel:** preview. `.dmg`, not yet signed or notarized by Apple; signing switches on in CI once the secrets exist ([signing.md](signing.md)).

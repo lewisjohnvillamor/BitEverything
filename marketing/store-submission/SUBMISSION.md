@@ -2,13 +2,15 @@
 
 A checklist for the first Partner Center submission of BitEverything as an MSIX app. It follows the order of the submission pages: Pricing and availability, Properties, Age ratings, Packages, Store listings, Submission options. Every value to type is in a file in this folder. Where this list says what Partner Center requires, the source is Microsoft Learn, *Publish your MSIX app* pages, read on 18 December 2026 (links at the end).
 
-## Sending 1.2.0
+## Sending 1.3.0
 
 This is an update with new texts, so send it by hand and not with the *Store update* workflow, which changes only the package and What's new. First publish the website, so that the privacy policy there is the new one ([docs/releasing.md](../../docs/releasing.md)). Then open BitEverything in Partner Center and choose **Start update**. The rest of this page describes the first submission and still holds for the fields not named here.
 
-1. **Packages:** remove the old package and upload `BitEverything-1.2.0.0-x64.msixupload` from the *Store certification check* run on the release commit. Leave "Make this update mandatory" and gradual rollout unticked.
-2. **Store listing:** paste `description.txt`, `whats-new.txt` and `features.txt`. The screenshots are `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`. Upload them if the live page has others.
-3. **Additional testing information:** paste `certification-notes.txt`. It now says how to try Find duplicates and what moves files to the Recycle Bin.
+What was tested on ARM: workflows build, install and test the ARM64 package on Windows 11 for ARM, on a machine without a graphics driver. Nobody has seen the window on a real ARM laptop. The *Store certification check* also runs the Windows App Certification Kit on ARM64, but there a missing report is only a warning, so read its summary.
+
+1. **Packages:** upload `BitEverything-1.3.0.0.msixupload` from the *Store certification check* run on the release commit (artifact `BitEverything-Store-upload`), and remove the old x64 package. This one file holds a bundle with the packages for x64 and ARM64, and the table there has to show both. Microsoft does not allow going back: once a bundle was published, every later submission has to hold one, and a single `.msix` is refused ([why a bundle](../../docs/store-updates.md#one-upload-for-x64-and-arm64)). Leave "Make this update mandatory" and gradual rollout unticked.
+2. **Store listing:** paste `description.txt`, `whats-new.txt` and `features.txt`. The screenshots are `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`. Upload them if the live page has others. They were taken with 1.1.1 and show nothing that is new in 1.3.
+3. **Additional testing information:** paste `certification-notes.txt`. It now says where the last 5 searches are, what the preview shows, that there are two packages, and what a PC with an ARM processor needs for the window.
 4. The privacy policy address, the age rating and the reason for full trust stay as they are.
 5. Press **Submit for certification**.
 
@@ -54,14 +56,14 @@ Manifest values are case-sensitive and must match exactly.
 | Category | **Utilities + tools** |
 | Subcategory | **File managers** |
 | Secondary category | Leave empty (optional). |
-| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses and, only if the user turns that on, the words in pictures, keeps them on the PC and sends nothing. Files it reads to find duplicates are only compared (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
+| Privacy policy: does the app access, collect or transmit personal information? | **No.** It reads file names, sizes and dates in folders the user chooses and, only if the user turns that on, the words in pictures. It also keeps the last 5 searches, until the user clears them or turns that off. All of it stays on the PC and nothing is sent. Files it reads to find duplicates are only compared (docs/privacy.md). Partner Center may still mark it Yes because of the capabilities in the package; enter the URL either way. |
 | Privacy policy URL | `privacy-policy-url.txt`: `https://biteverything.pages.dev/privacy/` (see Open item 1). |
 | Website | `https://biteverything.pages.dev` |
 | Support contact info | `https://github.com/lewisjohnvillamor/BitEverything/issues` |
 | Phone number and address | Required for business/company accounts (and needed for the France market). Enter Lewis Software Solutions' own details; they are not shown on the listing. Not in this repository. |
 | Display mode | Leave all unchecked. |
 | Product declarations | See below. |
-| System requirements | Leave empty. Nothing beyond what the package declares (Windows 10 version 1809, build 17763, or later, x64) is needed; Store download eligibility already follows the package. |
+| System requirements | Leave empty. Nothing beyond what the package declares (Windows 10 version 1809, build 17763, or later, x64 or ARM64) is needed; Store download eligibility already follows the package. |
 
 **Product declarations** (three are checked by default):
 
@@ -80,7 +82,7 @@ Answer the IARC questionnaire exactly as in `age-rating.md`: category for utilit
 
 ## 4. Packages
 
-Upload **`BitEverything-1.0.1.0-x64.msixupload`** (from the latest *Desktop builds* run, or from `package/` here, or from the Store certification check run). Microsoft recommends the `.msixupload` over a bare `.msix` for Windows 10 and later.
+For an update, see [Sending 1.3.0](#sending-130). The first submission had one package for x64: **`BitEverything-1.0.1.0-x64.msixupload`** (from the latest *Desktop builds* run, or from `package/` here, or from the Store certification check run). Microsoft recommends the `.msixupload` over a bare `.msix` for Windows 10 and later.
 
 - **Device family availability:** the package targets only `Windows.Desktop`, so only **Windows 10/11 Desktop** is offered. Keep "let Microsoft make the app available to any future Windows 10/11 device families" at its default.
 - **Signing:** upload it unsigned, as built. The Store re-signs MSIX packages with a Microsoft certificate after certification; no code signing certificate is needed. (`msix.ps1 -Test` signs only a local test copy.)
@@ -128,9 +130,9 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Field | File | Count | Limit |
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
-| Description | `listing/en-us/description.txt` | 2,404 | 10,000, plain text, no URLs |
-| What's new in this version | `listing/en-us/whats-new.txt` | 777 | 1,500 |
-| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 20 features, longest 74 | 20 features, 200 each |
+| Description | `listing/en-us/description.txt` | 2,885 | 10,000, plain text, no URLs |
+| What's new in this version | `listing/en-us/whats-new.txt` | 1,024 | 1,500 |
+| Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 20 features, longest 75 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
 | Copyright and trademark info | `listing/en-us/copyright.txt` | 31 | 200 |
@@ -138,7 +140,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | Developed by | `listing/en-us/developed-by.txt` | 24 | 255 |
 | Short title, Sort title, Voice title, Additional system requirements | Leave empty | | 50 / 255 / 255 / 11 items |
 
-Feature lengths: 58, 31, 74, 42, 51, 25, 69, 59, 46, 41, 55, 51, 61, 14, 38, 45, 38, 48, 49, 42. All 20 are taken: a new one has to replace one of these.
+Feature lengths: 58, 31, 74, 42, 51, 25, 69, 59, 71, 41, 55, 51, 75, 40, 38, 45, 38, 48, 49, 42. All 20 are taken: a new one has to replace one of these.
 
 The listing text does not claim the fast first index from reading the NTFS file table: that needs administrator rights, which the Store copy never has. It also does not mention BitEverything Pro.
 
@@ -181,7 +183,7 @@ Optionally tick "only use images I upload" for Windows 10/11, so the Store does 
 | Field | Enter |
 | --- | --- |
 | Publishing hold options | Default (publish as soon as it passes certification), or **Don't publish this submission until I select Publish now** to launch on a chosen day. |
-| Notes for certification | `certification-notes.txt` (1,774 characters; keep it under 2,000, the limit Microsoft gives for this field of MSI and EXE apps), on the Additional Testing Information page. |
+| Notes for certification | `certification-notes.txt` (1,979 characters; keep it under 2,000, the limit Microsoft gives for this field of MSI and EXE apps), on the Additional Testing Information page. |
 | Restricted capabilities: runFullTrust | `runfulltrust-justification.txt` (489 characters; the box holds 500). |
 | Submission notification audience | Optional. |
 
@@ -201,7 +203,8 @@ Then, on the app overview page, **Submit for certification**.
 ## Not verified
 
 - IARC questionnaire wording (shown only in Partner Center).
-- That Partner Center accepts this `.msixupload`, which `msix.ps1` makes by zipping the `.msix` (no `.appxsym`); it is uploaded only on submission.
+- That Partner Center accepts the `.msixupload` with a bundle for x64 and ARM64, which `msix-bundle.ps1` makes by zipping the `.msixbundle` (no `.appxsym`). 1.3.0 is the first version with one.
+- The window on a real PC with an ARM processor.
 
 ## Sources (Microsoft Learn, Publish your MSIX app)
 
