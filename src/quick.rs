@@ -148,17 +148,8 @@ impl App {
                 let (d, e) = self.results.row(i);
                 let mark = self.found_in(i);
                 let p = ui.painter();
-                symbol(
-                    p,
-                    r.left_center() + vec2(24., 0.),
-                    20.,
-                    blue(),
-                    if e.kind() == Kind::Folder {
-                        Icon::Folder
-                    } else {
-                        Icon::Doc
-                    },
-                );
+                let at = r.left_center() + vec2(24., 0.);
+                file_icon(p, at, e.kind(), d.folded(e));
                 if !renaming {
                     let at = pos2(r.right() - 16., r.top() + 15.);
                     let taken = mark.map_or(0., |m| tag(p, at, m) + 8.);
@@ -175,7 +166,7 @@ impl App {
                     p,
                     r.left_top() + vec2(47., 33.),
                     r.width() - 68.,
-                    &d.path().to_string_lossy(),
+                    &actions::homely(&d.path(), self.home.as_deref()),
                     FontId::proportional(12.),
                     muted(),
                 );

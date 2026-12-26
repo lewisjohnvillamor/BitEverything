@@ -304,8 +304,8 @@ pub(super) enum From {
     List,
     /// It goes into a folder on Enter and has no row to rename.
     Usage,
-    /// There the space selects a file.
-    Duplicates,
+    /// There the space selects a file. So many go to the trash with it.
+    Duplicates(usize),
 }
 
 /// What a right click offers for `n` items, `folders` of which are folders.
@@ -339,7 +339,7 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, from: From) -> Option<
             entry(ui, "Open with…", "", Action::OpenWith);
         }
         let key = match from {
-            From::Duplicates => "F3",
+            From::Duplicates(_) => "F3",
             _ => "Space",
         };
         entry(ui, "Preview", key, Action::Preview);
@@ -375,7 +375,13 @@ pub(super) fn menu(ui: &mut Ui, n: usize, folders: usize, from: From) -> Option<
         entry(ui, "Rename", "F2", Action::Rename);
     }
     let key = if MAC { "Cmd Delete" } else { "Delete" };
-    entry(ui, MOVE_TO_TRASH, key, Action::Trash);
+    let trash = match from {
+        From::Duplicates(n) if n > 1 => {
+            MOVE_TO_TRASH.replacen("Move", &format!("Move {}", items(n)), 1)
+        }
+        _ => MOVE_TO_TRASH.into(),
+    };
+    entry(ui, &trash, key, Action::Trash);
     // Windows shows them for one item only. See src/shell.rs.
     if shell::PROPERTIES && (one || !cfg!(windows)) {
         ui.separator();
