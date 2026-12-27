@@ -146,9 +146,16 @@ fn launched(
 }
 
 fn until(what: &str, done: impl Fn() -> bool) -> Duration {
+    within(90, what, done)
+}
+
+fn within(most: u64, what: &str, done: impl Fn() -> bool) -> Duration {
     let began = Instant::now();
     while !done() {
-        assert!(began.elapsed().as_secs() < 90, "{what} took over 90 s");
+        assert!(
+            began.elapsed().as_secs() < most,
+            "{what} took over {most} s"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     began.elapsed()
@@ -1053,7 +1060,11 @@ fn what_changed_last_is_looked_at_first_on_a_drive_that_is_back() {
         });
         let looks = looks + counted(&drive).0;
         assert!(looks < all / 4, "{looks} looks of {all} for the results");
-        until("the rest of it", || held(&now(), &drive) == disk(&drive));
+        // It rests ten times what the last one took, which alone can be 90 s
+        // where a machine is slow.
+        within(300, "the rest of it", || {
+            held(&now(), &drive) == disk(&drive)
+        });
         until("its end", || now().checking.is_empty());
     });
 }

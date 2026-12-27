@@ -1,9 +1,15 @@
 New in 1.3
 
-• Your last 5 searches are listed below the empty search box, also after a restart. They stay on your PC. Take one off, clear them all, or turn this off in Settings.
-• The preview shows photos as pictures, and documents such as PDF and Word files as the text in them. Press Space on a result, then Left or Right for the file before or after.
+• Your last 5 searches are listed below the empty search box, also after a restart. They stay on your PC. Turn this off in Settings.
+• The preview shows photos as pictures, and documents such as PDF and Word files as the text in them. Press Space on a result, then Left or Right for the next file.
 • A kind such as Videos, or a folder, can be saved as a search without words.
-• A saved search in a folder goes with the folder when it is renamed or moved on the same drive. On most USB sticks and on network drives that does not work.
-• Typing mistakes in folder names are put right too.
-• When a USB drive is back, the folders of your results and those that changed last are checked first.
-• There is a version made for PCs with an ARM processor. We tested it automatically on Windows 11, but have not seen its window on an ARM laptop yet. It needs OpenGL. If the app does not open, install Microsoft's free OpenCL, OpenGL and Vulkan Compatibility Pack from the Store.
+• A saved search goes with its folder when that is renamed or moved on the same drive. This does not work on most USB sticks and network drives.
+• There is a version for PCs with an ARM processor. We tested it automatically on Windows 11, but have not seen its window on an ARM laptop yet. It needs OpenGL. If the app does not open, install Microsoft's free OpenCL, OpenGL and Vulkan Compatibility Pack from the Store.
+
+Also new since 1.1
+
+• Find duplicates, in Disk usage or a folder's menu, compares files byte for byte. Move copies to the Recycle Bin. One of each always stays.
+• Typing mistakes are put right when nothing matches, in file and folder names: invocie finds invoice.
+• Search in one folder from its menu.
+• A USB drive that BitEverything searches can be ejected while the app runs.
+• When a file cannot be renamed or moved because it is open, the app names the program that has it open, if Windows knows.
