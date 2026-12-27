@@ -69,7 +69,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
-    <release version="1.3.0" date="2026-12-26">
+    <release version="1.3.0" date="2026-12-27">
       <description>
         <p>Keeps your last 5 searches, previews photos and documents, puts typing mistakes in folder names right, and saved searches follow a folder that was renamed or moved.</p>
       </description>

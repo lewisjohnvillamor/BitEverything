@@ -23,7 +23,7 @@ biteverything (1.3.0) unstable; urgency=medium
     OpenGL and Vulkan Compatibility Pack from the Store.
   * On Windows, the app no longer needs the Microsoft Visual C++ runtime.
 
- -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sat, 26 Dec 2026 18:00:00 +0000
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Sun, 27 Dec 2026 03:00:00 +0000
 
 biteverything (1.2.0) unstable; urgency=medium
 

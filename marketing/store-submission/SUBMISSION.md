@@ -9,7 +9,7 @@ This is an update with new texts, so send it by hand and not with the *Store upd
 What was tested on ARM: workflows build, install and test the ARM64 package on Windows 11 for ARM, on a machine without a graphics driver. Nobody has seen the window on a real ARM laptop. The *Store certification check* also runs the Windows App Certification Kit on ARM64, but there a missing report is only a warning, so read its summary.
 
 1. **Packages:** upload `BitEverything-1.3.0.0.msixupload` from the *Store certification check* run on the release commit (artifact `BitEverything-Store-upload`), and remove the old x64 package. This one file holds a bundle with the packages for x64 and ARM64, and the table there has to show both. Microsoft does not allow going back: once a bundle was published, every later submission has to hold one, and a single `.msix` is refused ([why a bundle](../../docs/store-updates.md#one-upload-for-x64-and-arm64)). Leave "Make this update mandatory" and gradual rollout unticked.
-2. **Store listing:** paste `description.txt`, `whats-new.txt` and `features.txt`. The screenshots are `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`. Upload them if the live page has others. They were taken with 1.1.1 and show nothing that is new in 1.3.
+2. **Store listing:** paste `description.txt`, `whats-new.txt` and `features.txt`. What's new also tells what 1.1.1 and 1.2.0 brought, as the Store had 1.1.0 until then. The screenshots are `1` to `4` and `6-disk-usage-light.png` in `screenshots/plain/`. Upload them if the live page has others. They were taken with 1.1.1 and show nothing that is new in 1.3.
 3. **Additional testing information:** paste `certification-notes.txt`. It now says where the last 5 searches are, what the preview shows, that there are two packages, and what a PC with an ARM processor needs for the window.
 4. The privacy policy address, the age rating and the reason for full trust stay as they are.
 5. Press **Submit for certification**.
@@ -131,7 +131,7 @@ Microsoft's minimum: a description and one screenshot. Paste each file's whole c
 | --- | --- | --- | --- |
 | Product name | (choose the reserved name) **BitEverything** | 13 | |
 | Description | `listing/en-us/description.txt` | 2,885 | 10,000, plain text, no URLs |
-| What's new in this version | `listing/en-us/whats-new.txt` | 1,024 | 1,500 |
+| What's new in this version | `listing/en-us/whats-new.txt` | 1,309 | 1,500 |
 | Product features | `listing/en-us/features.txt`, one line per feature, no bullets | 20 features, longest 75 | 20 features, 200 each |
 | Short description (Supplemental fields) | `listing/en-us/short-description.txt` | 96 | 1,000 (only the first 270 show in some views; kept under 100 as planned) |
 | Keywords (formerly Search terms) | `listing/en-us/search-terms.txt`, one per box | 7 terms, longest 20, 18 words in all | 7 terms, 40 each, 21 words in all; no prices, no other brands |
