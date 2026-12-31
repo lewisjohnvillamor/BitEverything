@@ -127,6 +127,9 @@ pub struct Block {
     // A bit per folder: one of `noisy` ones. Where any lies in a `vendor`
     // folder, as many bits again for that. Found when first asked for.
     noise: OnceLock<Box<[u64]>>,
+    // The entries that are themselves such folders, wherever they are listed.
+    // Found when first asked for.
+    doors: OnceLock<Box<[u32]>>,
 }
 
 /// Follows paths in order and tells which lie where programs, not people,
@@ -187,6 +190,14 @@ impl Noise {
     }
 }
 
+/// Whether `path` is or may be where programs keep files, by its name alone.
+pub(crate) fn of_programs(path: &Path) -> bool {
+    let mut noise = Noise::default();
+    noise.next(bytes(path), 0) || noise.vendor > 0
+}
+
+// How many of these are of Windows. They come first.
+const WINDOWS: usize = 4;
 /// Folders of a system and its programs, at the top of the disk it is on.
 pub(crate) const SYSTEM: [&str; 21] = [
     "windows",
@@ -250,7 +261,11 @@ fn judge(before: &[u8], part: &[u8]) -> Option<bool> {
         || any(&["debug", "release"]) && under("target")
         || is("contents") && parent().ends_with(b".app")
         || library()
-        || top() && any(&SYSTEM);
+        // The other names are anyone's on a drive of Windows, such as D:/dev.
+        || top() && any(&SYSTEM[..WINDOWS])
+        || before == b"/" && any(&SYSTEM)
+        // Where /var, /tmp and /etc of a Mac really are.
+        || before == b"/private/" && matches!(part, b"var" | b"tmp" | b"etc");
     if noisy {
         return Some(true);
     }
@@ -354,6 +369,49 @@ impl Block {
     pub(crate) fn vendored(&self, i: usize) -> bool {
         let bits = &self.noise()[self.len().div_ceil(64)..];
         bits.get(i / 64).is_some_and(|b| b >> (i % 64) & 1 != 0)
+    }
+
+    /// Whether any folder here is `vendored`.
+    pub(crate) fn any_vendored(&self) -> bool {
+        self.noise().len() > self.len().div_ceil(64)
+    }
+
+    /// The folders listed here that are where programs keep files, as entries
+    /// and in their order: `node_modules` in the folder that has it.
+    pub(crate) fn doors(&self) -> &[u32] {
+        self.doors.get_or_init(|| {
+            let mut doors = vec![];
+            let mut before = vec![];
+            self.each_path(|i, path| {
+                let listed = self.range(i);
+                let folder = |e: &usize| self.entries[*e].kind() == Kind::Folder;
+                before.clear();
+                for e in listed.clone().filter(folder) {
+                    if before.is_empty() {
+                        before.extend_from_slice(path);
+                        if !path.last().is_some_and(|&b| separator(b)) {
+                            before.push(std::path::MAIN_SEPARATOR as u8);
+                        }
+                    }
+                    let name = crate::index::spelled(&self.names, &self.entries[e]);
+                    // The code of others, beside the sign of a project.
+                    let copied = || {
+                        name.as_bytes() == VENDOR
+                            && listed.clone().any(|e| {
+                                let e = &self.entries[e];
+                                let start = e.start as usize;
+                                let name = &self.names[start..start + e.len()];
+                                e.kind() != Kind::Folder && PROJECT.contains(&name)
+                            })
+                    };
+                    if judge(&before, name.as_bytes()) == Some(true) || copied() {
+                        doors.push(e as u32);
+                    }
+                }
+                true
+            });
+            doors.into()
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -884,6 +942,7 @@ impl Block {
             },
             fresh: layout.fresh,
             noise: OnceLock::new(),
+            doors: OnceLock::new(),
         }
     }
 }
@@ -983,6 +1042,7 @@ impl Builder {
                 .map(AtomicU64::new)
                 .collect(),
             noise: OnceLock::new(),
+            doors: OnceLock::new(),
         };
         self.last.clear();
         self.done.push(Sealed::Held(Arc::new(block)));
@@ -2477,6 +2537,15 @@ mod tests {
             ("/var/lib/app", true),
             ("C:/Windows/System32", true),
             ("C:/Work/Windows", false),
+            ("C:/dev/app", false),
+            ("D:/System/x", false),
+            ("D:/bin/x", false),
+            ("D:/run", false),
+            ("D:/Windows/Temp", true),
+            ("/dev/shm", true),
+            ("/private/letters", false),
+            ("/private/var/folders/x", true),
+            ("/home/private/var", false),
         ];
         // Alike whether asked about alone or after any others.
         for skip in 1..places.len() {

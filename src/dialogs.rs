@@ -584,6 +584,10 @@ impl App {
                 });
                 group_heading(ui, "Search", "", false);
                 group(ui, |ui| {
+                    setting(ui, footer::LEAVE_OUT, &footer::leave_out(), toggle_width(), |ui| {
+                        toggle(ui, &mut self.options.calm_start, footer::LEAVE_OUT);
+                    });
+                    divider(ui);
                     setting(
                         ui,
                         "Recent searches",
@@ -1047,6 +1051,7 @@ impl App {
             self.offer = offer::Offer::Over;
         }
         let back = self.options.recent_searches && !self.prefs.recent_searches;
+        let list = self.options.calm_start != self.prefs.calm_start;
         self.prefs = self.options.clone();
         // The app that had the keys may be gone by now. If not, all else is
         // saved all the same.
@@ -1066,6 +1071,8 @@ impl App {
         if rebuild {
             self.config = self.draft.clone();
             self.restart(false);
+        } else if list {
+            self.worker.submit(self.asking());
         }
         // All else is saved and done by now.
         if let Err(e) = self.read_pictures(false) {

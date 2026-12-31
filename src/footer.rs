@@ -7,6 +7,25 @@ fn passed_over(s: &biteverything::index::Snapshot) -> Color32 {
     rgb(if few { 0x21b371 } else { 0xc77512 })
 }
 
+/// Told beside the count while files of programs are left out of the list.
+pub(super) const LEFT_OUT: &str = "programs' files left out until you type";
+/// The switch for that in Settings, and what is said of it there.
+pub(super) const LEAVE_OUT: &str = "Leave out programs' files until you type";
+/// One of the folders they are in.
+const SUCH: &str = if cfg!(windows) {
+    "AppData"
+} else if MAC {
+    "Library"
+} else {
+    ".config"
+};
+
+pub(super) fn leave_out() -> String {
+    format!(
+        "With nothing typed, the newest files are listed without those that programs keep in folders such as {SUCH}. A search still finds them. Off lists all files."
+    )
+}
+
 impl App {
     pub(super) fn footer(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let p = ui.painter().clone();
@@ -27,6 +46,8 @@ impl App {
         // Each took more work than any should, so what is in the rest of it is
         // not known.
         let short = if stale { 0 } else { self.results.unfinished() };
+        let left_out = self.results.left_out && !self.waiting && self.disk.is_none();
+        let indexed = format!("{} indexed", number(s.count));
         let (color, status) = if self.loading || s.scanning {
             (blue(), format!("Indexing  ·  {}", number(s.count)))
         } else if self.results.partial || stale {
@@ -50,13 +71,12 @@ impl App {
                 place.map_or_else(|| path.display().to_string(), |l| l.0.clone())
             };
             let which = still_checked(&s.checking.iter().map(named).collect::<Vec<_>>());
-            (blue(), format!("{} indexed  ·  {which}", number(s.count)))
+            (blue(), format!("{indexed}  ·  {which}"))
         } else if s.unwatched > 0 {
             (
                 rgb(0xc77512),
                 format!(
-                    "{} indexed  ·  {} {} checked each minute",
-                    number(s.count),
+                    "{indexed}  ·  {} {} checked each minute",
                     number(s.unwatched),
                     if s.unwatched == 1 {
                         "folder"
@@ -68,14 +88,17 @@ impl App {
         } else if s.skipped > 0 {
             (
                 passed_over(s),
-                format!(
-                    "{} indexed  ·  {} skipped",
-                    number(s.count),
-                    number(s.skipped)
-                ),
+                format!("{indexed}  ·  {} skipped", number(s.skipped)),
             )
         } else {
-            (rgb(0x21b371), format!("{} indexed", number(s.count)))
+            (rgb(0x21b371), indexed)
+        };
+        // Behind what else there is to tell, as that comes first where there
+        // is no room for both.
+        let settled = !self.loading && !s.scanning && !self.results.partial && !stale;
+        let status = match left_out && settled {
+            true => format!("{status}  ·  {LEFT_OUT}"),
+            false => status,
         };
         let status = if !self.prefs.sidebar_expanded
             && !self.loading
@@ -204,6 +227,10 @@ impl App {
         } else if checking {
             resp.on_hover_text(format!(
                 "{text}\n\nAfter being away, what changed there may not show yet. The folders of your results and those that changed last are looked at first. A drive that comes and goes often is checked again after a pause of up to ten minutes. Refresh checks everything now.",
+            ));
+        } else if left_out && s.unwatched == 0 && !self.loading && !s.scanning {
+            resp.on_hover_text(format!(
+                "{text}\n\nPrograms change files in folders such as {SUCH} all day, which would bury your own. Type to search those too. Settings has a switch for this.",
             ));
         } else if status.size().x > room {
             resp.on_hover_text(text);

@@ -292,7 +292,11 @@ impl App {
         let text = if self.selection.len() > 1 {
             self.picked_text()
         } else {
-            counted(self.results.total, status)
+            let count = counted(self.results.total, status);
+            match self.results.left_out && !self.waiting {
+                true => format!("{count}  ·  {}", footer::LEFT_OUT),
+                false => count,
+            }
         };
         let font = || FontId::proportional(12.);
         let whole = p.layout_no_wrap(text.clone(), font(), muted()).size().x;

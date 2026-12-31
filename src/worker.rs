@@ -2,6 +2,7 @@ use biteverything::{
     index::{self, Settings, Snapshot},
     pictures::{News, Pictures},
     search::{Query, Results},
+    sizes::Totals,
 };
 use eframe::egui::Context;
 use std::{
@@ -202,6 +203,18 @@ impl Tray {
         true
     }
 
+    /// Hand over results that look just like the last ones, for whenever the
+    /// window paints next. Until then it holds the index of its last paint, so
+    /// `Still::paint` sees to that.
+    fn swap(&self, id: u64, results: Results) {
+        self.page.lock().unwrap().found = Some((id, results));
+    }
+
+    /// Whether there are results the window has not taken yet.
+    fn waits(&self) -> bool {
+        self.page.lock().unwrap().found.is_some()
+    }
+
     /// Wait up to `most` for the results of search `id`.
     fn wait(&self, id: u64, most: Duration) {
         let mut page = self.page.lock().unwrap();
@@ -214,6 +227,38 @@ impl Tray {
             .wait_timeout_while(page, most, |p| p.awaited.is_some())
             .unwrap();
         page.awaited = None;
+    }
+}
+
+/// The list there is before anything is typed, as it was last handed over,
+/// while files of programs are left out of it. None for any other results.
+/// What only those files change is not painted for.
+#[derive(Default)]
+struct Still {
+    list: Mutex<Option<Results>>,
+    // The window shows more of the index than its results.
+    whole: AtomicBool,
+    // When the window is to paint for results that look the same, unless it
+    // has by then. It lets go of the index before them only when it paints.
+    paint: Mutex<Option<Instant>>,
+}
+
+impl Still {
+    fn set(&self, results: &Results) {
+        *self.list.lock().unwrap() = results.left_out.then(|| results.basis());
+    }
+
+    /// Whether these would show nothing new.
+    fn holds(&self, results: &Results) -> bool {
+        let list = self.list.lock().unwrap();
+        !self.whole.load(Ordering::Acquire) && list.as_ref().is_some_and(|l| results.looks_like(l))
+    }
+
+    /// Whether other totals of folders would.
+    fn weighs(&self, before: Option<&Totals>, now: Option<&Totals>) -> bool {
+        let list = self.list.lock().unwrap();
+        !self.whole.load(Ordering::Acquire)
+            && list.as_ref().is_some_and(|l| l.weighs_alike(before, now))
     }
 }
 
@@ -240,7 +285,12 @@ impl Sums {
 
     /// Until `stop` is set. With `asked_only` nothing is added up before
     /// something has asked for it: all of a mapped index would be read.
-    fn keep(&self, asked_only: bool, stop: &AtomicBool, changed: impl Fn()) {
+    fn keep(
+        &self,
+        asked_only: bool,
+        stop: &AtomicBool,
+        changed: impl Fn(Option<&Totals>, Option<&Totals>),
+    ) {
         let stopped = || stop.load(Ordering::Acquire);
         loop {
             let next = self.next.lock().unwrap();
@@ -268,7 +318,7 @@ impl Sums {
                     let folders = now.as_ref().map_or(0, |n| n.len());
                     format!("sizes: {folders} folders brought up to date in {took:.1?}")
                 });
-                changed();
+                changed(before.as_deref(), now.as_deref());
             }
             // As with searches, not more than a tenth of the time.
             let rest = (took * 10).clamp(PACE, REST);
@@ -338,6 +388,7 @@ struct Searches {
     current: Arc<AtomicU64>,
     quit: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    still: Arc<Still>,
     #[cfg(test)]
     slow: Arc<Slow>,
 }
@@ -398,6 +449,7 @@ impl Searches {
             current,
             quit,
             seen,
+            still,
             #[cfg(test)]
             slow,
         } = self;
@@ -431,6 +483,18 @@ impl Searches {
                 Some(_) => Some(wait.map_or(TICK, |w| w.min(TICK))),
                 None => wait,
             };
+            let mut paint = still.paint.lock().unwrap();
+            if paint.take_if(|at| *at <= Instant::now()).is_some() && output.waits() {
+                repaint(window);
+            }
+            let wait = match *paint {
+                Some(at) => {
+                    let left = at.saturating_duration_since(Instant::now());
+                    Some(wait.map_or(left, |w| w.min(left)))
+                }
+                None => wait,
+            };
+            drop(paint);
             let first = match wait {
                 Some(wait) => requests.recv_timeout(wait),
                 None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -543,7 +607,10 @@ impl Searches {
             // All of them are read once for what is typed, and from then on
             // only those that change, so the first of these need not wait.
             let first = standing.is_none() && names.is_some();
+            let typed = pace.asked;
             pace.done(began, names, cost().filter(|_| !first), owes);
+            // Only files left out of the list have changed.
+            let calm = !typed && still.holds(&results);
             let unread = results.unread;
             pace.owes(began, unread);
             index::trace(|| format!("search: {:?}, {} found", query.text, results.total));
@@ -553,6 +620,13 @@ impl Searches {
                 right = None;
             }
             last = Some((query.clone(), results.basis()));
+            still.set(&results);
+            if calm {
+                output.swap(id, results);
+                let mut paint = still.paint.lock().unwrap();
+                paint.get_or_insert_with(|| Instant::now() + UNSEEN);
+                continue;
+            }
             let page = nothing.then(|| {
                 let mut page = results.basis();
                 page.elapsed = results.elapsed;
@@ -627,6 +701,7 @@ pub struct Worker {
     revision: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    still: Arc<Still>,
     sums: Arc<Sums>,
     indexer: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
@@ -723,12 +798,13 @@ impl Worker {
             }
         });
         let seen = Arc::new(AtomicBool::new(true));
+        let still = Arc::<Still>::default();
         {
             let (sums, quit, seen) = (sums.clone(), stop.clone(), seen.clone());
-            let window = window.clone();
+            let (window, still) = (window.clone(), still.clone());
             thread::spawn(move || {
-                sums.keep(low_memory, &quit, || {
-                    if seen.load(Ordering::Relaxed) {
+                sums.keep(low_memory, &quit, |before, now| {
+                    if seen.load(Ordering::Relaxed) && !still.weighs(before, now) {
                         repaint(&window);
                     }
                 });
@@ -741,6 +817,7 @@ impl Worker {
             current: revision.clone(),
             quit: stop.clone(),
             seen: seen.clone(),
+            still: still.clone(),
             #[cfg(test)]
             slow: Arc::default(),
         };
@@ -751,6 +828,7 @@ impl Worker {
             revision,
             stop,
             seen,
+            still,
             sums,
             indexer: Arc::new(Mutex::new(Some(indexer))),
         }
@@ -787,6 +865,12 @@ impl Worker {
         }
     }
 
+    /// Say whether the window shows more of the index than its results, as Disk
+    /// usage does. Then it is told of every change.
+    pub fn show_whole(&self, whole: bool) {
+        self.still.whole.store(whole, Ordering::Release);
+    }
+
     pub fn submit(&self, query: Query) {
         let id = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.tx.send(Request::Search(id, query));
@@ -816,6 +900,7 @@ impl Worker {
         let (tx, requests) = channel();
         let (latest, stop) = (Arc::<Tray>::default(), Arc::<AtomicBool>::default());
         let (revision, seen) = (Arc::<AtomicU64>::default(), Arc::new(AtomicBool::new(true)));
+        let still = Arc::<Still>::default();
         let searches = Searches {
             requests,
             window,
@@ -823,6 +908,7 @@ impl Worker {
             current: revision.clone(),
             quit: stop.clone(),
             seen: seen.clone(),
+            still: still.clone(),
             #[cfg(test)]
             slow: Arc::default(),
         };
@@ -833,6 +919,7 @@ impl Worker {
             revision,
             stop,
             seen,
+            still,
             sums: Arc::default(),
             indexer: Arc::default(),
         }
@@ -949,6 +1036,7 @@ mod tests {
                 current: Arc::default(),
                 quit: quit.clone(),
                 seen: Arc::new(AtomicBool::new(true)),
+                still: Arc::default(),
                 slow: slow.clone(),
             };
             let query = query(&folder);
@@ -1227,6 +1315,7 @@ mod tests {
             current: Arc::default(),
             quit: Arc::default(),
             seen: Arc::new(AtomicBool::new(true)),
+            still: Arc::default(),
             slow: Arc::default(),
         };
         let query = Query {
@@ -1288,6 +1377,7 @@ mod tests {
             current: Arc::default(),
             quit: Arc::default(),
             seen: Arc::new(AtomicBool::new(true)),
+            still: Arc::default(),
             slow: Arc::default(),
         };
         let query = Query {
@@ -1337,6 +1427,108 @@ mod tests {
         album.set(None).unwrap().forget().unwrap();
         assert!(!file.exists() && album.ask(|_| ()).is_none());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // Browsers write all day, and none of that is to move or paint the list.
+    #[test]
+    fn what_programs_write_does_not_paint_the_window() {
+        let folder = std::path::PathBuf::from("/home/me");
+        let (painted, window) = (Arc::new(AtomicU64::new(0)), Context::default());
+        let count = painted.clone();
+        window.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, Ordering::AcqRel);
+        });
+        let worker = Worker::bare(Arc::new(OnceLock::from(window.clone())));
+        let index = |own: &[&str], theirs: &[&str], skipped| {
+            let mut home = biteverything::index::Directory::new(Arc::from(&*folder));
+            home.push(".cache", true, 0, 1);
+            own.iter().for_each(|n| home.push(n, false, 10, 1));
+            let mut cache =
+                biteverything::index::Directory::new(Arc::from(&*folder.join(".cache")));
+            theirs.iter().for_each(|n| cache.push(n, false, 10, 9));
+            let mut snapshot = Snapshot::from_dirs(vec![home, cache]);
+            snapshot.skipped = skipped;
+            worker.index(Arc::new(snapshot));
+        };
+        // The next results, and how often the window was to paint for them.
+        let next = || {
+            let begun = Instant::now();
+            loop {
+                if let Some(found) = worker.poll() {
+                    // It is asked to only after they are there.
+                    thread::sleep(Duration::from_millis(50));
+                    let asked = painted.load(Ordering::Acquire) > 0;
+                    // A window is asked once for each frame. This one is it.
+                    let _ = window.run(Default::default(), |_| {});
+                    painted.store(0, Ordering::Release);
+                    return (found, asked);
+                }
+                assert!(begun.elapsed() < Duration::from_secs(20), "it never came");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let own = Some(Arc::new(vec![folder.clone()]));
+        let list = Query {
+            own,
+            ..Query::default()
+        };
+        worker.submit(list.clone());
+        index(&["a.txt"], &["1"], 0);
+        let (first, paints) = next();
+        assert!(paints && first.left_out && first.total == 1);
+        for theirs in [&["1", "2"][..], &["3"], &["1", "2", "3"]] {
+            index(&["a.txt"], theirs, 0);
+            let (now, paints) = next();
+            assert!(!paints && now.total == 1);
+            // The window has the index of now all the same.
+            assert_eq!(now.snapshot.count, 2 + theirs.len());
+        }
+        // The window lets go of the index before that in the end, though it
+        // looks the same, unless it has already.
+        let due = || {
+            *worker.still.paint.lock().unwrap() = Some(Instant::now());
+            // Has the thread look at the time.
+            worker.tx.send(Request::Words).unwrap();
+        };
+        index(&["a.txt"], &["4"], 0);
+        let begun = Instant::now();
+        while !worker.latest.waits() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it never came");
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(painted.load(Ordering::Acquire), 0);
+        due();
+        while painted.load(Ordering::Acquire) == 0 {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it never paints");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(next().1);
+        due();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(painted.load(Ordering::Acquire), 0);
+        // One of the person's own is shown, and so is what is said beside it.
+        index(&["a.txt", "b.txt"], &["3"], 0);
+        assert!(next().1);
+        index(&["a.txt", "b.txt"], &["3"], 4);
+        assert!(next().1);
+        // Disk usage shows those files too.
+        worker.show_whole(true);
+        index(&["a.txt", "b.txt"], &["4"], 4);
+        assert!(next().1);
+        worker.show_whole(false);
+        // Nothing is held back of what is typed, nor of the whole list.
+        for (text, own) in [("3", list.own.clone()), ("", None)] {
+            worker.submit(Query {
+                text: text.into(),
+                own,
+                ..Query::default()
+            });
+            index(&["a.txt", "b.txt"], &["3"], 4);
+            while next().0.snapshot.count != 4 {}
+            index(&["a.txt", "b.txt"], &["3", "33"], 4);
+            assert!(next().1, "{text}");
+        }
     }
 
     #[test]

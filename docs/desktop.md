@@ -50,6 +50,19 @@ Drag a row from the full table to another program on Windows or macOS; if it is 
 
 On Linux under X11, closing the window hides it and the app keeps running while a global shortcut is registered, so the shortcut or a second launch brings it back. If the shortcut is empty or failed to register, closing quits. On Wayland the app cannot register a global shortcut, so closing quits there too. When Launch at sign-in is on, each launch brings an autostart entry from an older version up to date, so it starts in the background. Ctrl Q quits, and Settings can make closing quit instead. On Windows closing the window hides it to the tray, which a notice says the first time. The shortcut, the tray icon or a second launch brings it back. Ctrl Q or the tray icon's menu quits, and Settings can make closing quit there too. On macOS closing the window quits. The window's Wayland app ID is `biteverything`, matching `packaging/biteverything.desktop`.
 
+### The list before you type
+
+With nothing typed the newest files come first. Browsers and other programs change their own files all day, so that list leaves out the folders where they keep them, such as `AppData` and `Windows` on Windows, `Library` on a Mac, folders whose names start with a dot, `node_modules` and caches. These are the same folders whose files come last in a search. While only such files change, the rows stay where they are.
+
+- The footer says so beside the count: programs' files left out until you type. Quick search says it at its foot.
+- The first letter typed searches everything, those folders too.
+- A chosen folder or location, and any order but Newest first, list everything as well. A chosen kind, such as Images, does not.
+- A location you added yourself is listed even if it lies in such a place, for example `AppData\Roaming\Notes`. Caches and the like inside it are still left out.
+- If there would be nothing else to list, everything is listed.
+- The count beside the heading, Select all and Export go by what is listed. The count in the footer is that of the whole index. After a change to files left out it is brought up to date when the window is next painted, half a minute later at most.
+
+**Leave out programs' files until you type** in Settings is on at first. Turn it off to list all files again. An older version of the app ignores it. The `bite` command and other programs that ask the index are not affected.
+
 ### Searching in one folder
 
 **Search in this folder**, in the menu of a single folder in the results or in Disk usage, limits the search to that folder and all beneath it. It clears the words and the kind and puts the cursor in the search box. From quick search it opens the full window. A label above the results shows the folder's name, and its whole path when you point at it. Click the label to search everywhere again. Quick search opened from the full window keeps the kind and the folder or location, and names them under its search box, as in *Only Images Reports*. Click one there to take it off, or go to it with Tab and press Enter. Opened with the shortcut, quick search looks for everything everywhere.

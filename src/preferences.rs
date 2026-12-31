@@ -14,6 +14,8 @@ pub struct Preferences {
     pub low_memory: bool,
     pub sidebar_expanded: bool,
     pub hotkey: String,
+    /// Leave files of programs out of the list until something is typed.
+    pub calm_start: bool,
     /// Only their words are written here. See src/saved.rs.
     pub saved: Vec<Saved>,
     /// Keep the last few searches. Off deletes them. See src/recent.rs.
@@ -57,6 +59,7 @@ impl Default for Preferences {
                 "Ctrl+Shift+Space"
             }
             .into(),
+            calm_start: true,
             saved: vec![],
             recent_searches: true,
             startup: false,
@@ -516,6 +519,22 @@ mod tests {
         assert!(words(&prefs) == ["tax"] && told.unwrap().contains("preferences.json.bad"));
         assert_eq!(fs::read_to_string(&bad).unwrap(), some);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // On for whoever comes from a version that did not have it. One that does
+    // not know it passes over it, as this one does over what is newer.
+    #[test]
+    fn the_start_list_is_calm_unless_that_is_turned_off() {
+        assert!(Preferences::default().calm_start);
+        for (file, on) in [
+            (r#"{"theme": "Dark", "saved": ["tax"]}"#, true),
+            (r#"{"calm_start": false, "of_a_later_version": [1]}"#, false),
+        ] {
+            let (prefs, lost) = read(file);
+            assert!(!lost && prefs.calm_start == on, "{file}");
+        }
+        let written = serde_json::to_value(Preferences::default()).unwrap();
+        assert_eq!(written["calm_start"], true);
     }
 
     #[test]

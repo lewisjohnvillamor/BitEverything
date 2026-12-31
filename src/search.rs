@@ -20,6 +20,7 @@ use std::{
 };
 
 mod inside;
+mod start;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Sort {
@@ -53,6 +54,11 @@ pub struct Query {
     pub inside: bool,
     /// Plain words are looked for in `words` too, and listed the same way.
     pub pictures: bool,
+    /// Keeps a list of the newest calm: with nothing typed and no folder
+    /// chosen, folders where programs keep their own files are left out of it,
+    /// such as AppData. Holds the locations the person chose, as one that lies
+    /// in such a place is listed all the same. Nothing else goes by this.
+    pub own: Option<Arc<Vec<PathBuf>>>,
 }
 
 pub const PAGE: usize = 2000;
@@ -71,6 +77,7 @@ impl Default for Query {
             words: None,
             inside: false,
             pictures: false,
+            own: None,
         }
     }
 }
@@ -1005,6 +1012,10 @@ pub struct Results {
     /// Why nothing was searched for, when a filter could not be understood,
     /// in words for the person who typed it.
     pub problem: Option<String>,
+    /// Files of programs were left out, as `Query::own` asks.
+    pub left_out: bool,
+    // All of them are listed instead, as nothing else was there to list.
+    all_the_same: bool,
     // What folders took when their totals decided anything here.
     totals: Option<Arc<Totals>>,
     // The next best hits after the page, up to SPARE of them, so that a
@@ -1046,6 +1057,8 @@ impl Results {
             short: self.short,
             unread: self.unread,
             inside: self.inside.clone(),
+            left_out: self.left_out,
+            all_the_same: self.all_the_same,
             ..Results::default()
         }
     }
@@ -1468,6 +1481,9 @@ impl Query {
         // Rows found inside files are nothing a search of names can go by.
         let names = before.filter(|b| b.1.deep > 0).map(|b| b.1.basis());
         let before = before.map(|(was, earlier)| (was, names.as_ref().unwrap_or(earlier)));
+        if self.starts() {
+            return self.start_list(before, snapshot, &cancel);
+        }
         self.follow_live(before, snapshot, cancel, show)
     }
 
@@ -1515,8 +1531,12 @@ impl Query {
         let mut folders = vec![];
         let mut search = vec![];
         let mut total = 0;
+        let starts = self.starts();
         for (i, known) in carried(old, &snapshot).into_iter().enumerate() {
-            match known {
+            // Whether a `vendor` folder is left out goes by the folder above
+            // it, which may be in a block that changed.
+            let asks = || starts && snapshot.shelves[i].block.any_vendored();
+            match known.filter(|_| !asks()) {
                 Some(o) => {
                     now[o] = Some(i as u32);
                     if found[o] > 0 {
@@ -1540,6 +1560,10 @@ impl Query {
                 ..fresh
             });
         }
+        // The last of them may have gone.
+        let left_out = fresh.left_out
+            || earlier.left_out
+                && start::Programs::of(self, &snapshot).is_some_and(|p| p.leave_out());
         let order = self.order(&snapshot);
         // The earlier hits still there, in the order they were.
         let kept: Vec<Hit> = earlier
@@ -1578,6 +1602,8 @@ impl Query {
             partial: false,
             loose: false,
             problem: None,
+            left_out,
+            all_the_same: false,
             totals: order.totals.clone(),
             snapshot,
             total,
@@ -1797,6 +1823,8 @@ impl Query {
         let ranged = sizes != (0..=u64::MAX) || dates != (i64::MIN..=i64::MAX);
         let every =
             required.is_none() && terms.is_empty() && !ranged && kinds == [true; Kind::ALL.len()];
+        let programs = start::Programs::of(self, &snapshot);
+        let left_out = AtomicBool::new(false);
         let bar = AtomicU64::new(u64::MAX);
         // The best k of all blocks are among the best k of each share of
         // them, so shares can be searched apart and merged exactly.
@@ -1852,7 +1880,13 @@ impl Query {
                         || ranges
                             .iter()
                             .any(|r| r.start <= span.start && span.end <= r.end));
-                if all && paths.is_empty() && has.is_empty() {
+                if let Some(programs) = &programs {
+                    // With nothing typed there is no term to go by.
+                    let live = |fi: usize| all || !run.dead(shelf.start + fi);
+                    if programs.others(si, live, &mut spans) {
+                        left_out.store(true, Relaxed);
+                    }
+                } else if all && paths.is_empty() && has.is_empty() {
                     spans.push(0..block.entries.len());
                 } else {
                     let mut walk = block.paths();
@@ -2119,6 +2153,8 @@ impl Query {
             partial: false,
             loose: false,
             problem: None,
+            left_out: left_out.into_inner(),
+            all_the_same: false,
             totals: order.totals.clone(),
             snapshot,
             total,

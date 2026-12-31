@@ -3276,3 +3276,147 @@ fn a_preview_counts_as_using_a_search_and_once_for_all_its_files() {
     }
     assert_eq!(recent(&desk), ["sh", "tax"]);
 }
+
+// The folder of the test with others in it, each with one file, given with
+// when it last changed.
+fn disk(desk: &mut Desk, files: &[(&str, &str, i64)]) {
+    let mut top = Directory::new(Arc::from(&*desk.folder));
+    let mut all = vec![];
+    for (place, name, time) in files {
+        top.push(place, true, 0, 1);
+        let mut dir = Directory::new(Arc::from(&*desk.folder.join(place)));
+        dir.push(name, false, 10, *time);
+        all.push(dir);
+    }
+    all.insert(0, top);
+    let there = files.iter().map(|f| desk.folder.join(f.0).join(f.1));
+    let there: Vec<_> = there.collect();
+    desk.app.worker.index(Arc::new(Snapshot::from_dirs(all)));
+    desk.until(|app| !app.waiting && there.iter().all(|p| app.results.snapshot.lists(p)));
+}
+
+const MIXED: [(&str, &str, i64); 3] = [
+    (".cache", "tab.png", 900),
+    ("node_modules", "index.js", 800),
+    ("Letters", "rent.txt", 100),
+];
+
+// As the app itself begins, where these tests have no indexer.
+fn begin(tag: &str) -> Desk {
+    let mut desk = Desk::new(tag, &[]);
+    disk(&mut desk, &MIXED);
+    desk.app.waiting = true;
+    desk.app.worker.submit(desk.app.asking());
+    desk
+}
+
+// What the first row is, and whether files of programs are said to be left out.
+fn first(desk: &mut Desk) -> (String, bool) {
+    desk.until(|app| !app.waiting);
+    let said = texts(desk).contains(footer::LEFT_OUT);
+    assert_eq!(said, desk.app.results.left_out);
+    (actions::name(&desk.app.results.path(0)), said)
+}
+
+// The query changed as by a click or a letter, in the frame that follows.
+fn change(desk: &mut Desk, how: impl Fn(&mut Query)) -> (String, bool) {
+    how(&mut desk.app.query);
+    desk.frame(vec![]);
+    first(desk)
+}
+
+#[test]
+fn files_of_programs_are_left_out_until_something_is_typed() {
+    let mut desk = begin("start");
+    let own = ("rent.txt".to_owned(), true);
+    let cache = desk.folder.join(".cache");
+    let nothing = |desk: &mut Desk| change(desk, |q| *q = Query::default());
+    for quick in [false, true] {
+        desk.app.switch_mode(&desk.ctx.clone(), quick);
+        desk.frame(vec![]);
+        assert_eq!(first(&mut desk), own, "quick: {quick}");
+        // The file and its folder.
+        assert_eq!(desk.app.results.total, 2);
+        // A screen reader is told as well.
+        let status = desk.node(|n| n.role() == accesskit::Role::Status);
+        assert!(status.unwrap().label().unwrap().contains(footer::LEFT_OUT));
+        // The first letter finds what was left out, and nothing says it is.
+        let typed = change(&mut desk, |q| q.text = "t".into());
+        // Those of the person come first, as before.
+        assert_eq!(typed, ("rent.txt".into(), false));
+        assert_eq!(rows(&desk), ["Letters", "rent.txt", "tab.png"]);
+        assert_eq!(change(&mut desk, |q| q.text.clear()), own);
+        // Another order, and a folder chosen, list all there is.
+        let named = change(&mut desk, |q| q.sort = Sort::Name);
+        assert_eq!(named, (".cache".into(), false));
+        assert_eq!(desk.app.results.total, 6);
+        assert_eq!(nothing(&mut desk), own);
+        let inside = change(&mut desk, |q| q.scope = Some(cache.clone()));
+        assert_eq!(inside, ("tab.png".into(), false));
+        assert_eq!(nothing(&mut desk), own);
+        // The same with a kind, unless there are only such files of it.
+        assert_eq!(change(&mut desk, |q| q.kind = Some(Kind::Document)), own);
+        let images = change(&mut desk, |q| q.kind = Some(Kind::Image));
+        assert_eq!(images, ("tab.png".into(), false));
+        assert_eq!(nothing(&mut desk), own);
+    }
+}
+
+#[test]
+fn a_row_keeps_its_place_while_programs_write() {
+    let mut desk = begin("still");
+    assert_eq!(first(&mut desk).0, "rent.txt");
+    desk.click(desk.row(1));
+    assert_eq!(desk.targets(), ["Letters"]);
+    let mut now = MIXED;
+    for (name, time) in [("a.png", 901), ("b.png", 902)] {
+        (now[0].1, now[0].2) = (name, time);
+        disk(&mut desk, &now);
+        assert_eq!(rows(&desk), ["Letters", "rent.txt"]);
+        assert_eq!(desk.targets(), ["Letters"]);
+        assert_eq!(desk.app.selected, 1);
+    }
+    // Exported and selected is what is listed.
+    let file = desk.folder.join("list.txt");
+    let (asked, shown) = (desk.app.asking(), &desk.app.results);
+    let written = export::export(&file, asked, shown.snapshot.clone(), shown);
+    assert_eq!(written.unwrap(), 2);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("rent.txt") && !text.contains("b.png"));
+    desk.app.pick_all();
+    assert_eq!(desk.app.selection.len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_switch_in_settings_lists_the_files_of_programs_again() {
+    let name = "a_switch_in_settings_lists_the_files_of_programs_again";
+    if at_home(name).is_none() {
+        return;
+    }
+    let mut desk = begin("switch");
+    // Tall enough to have the switch in view.
+    desk.size.y = 1600.;
+    assert!(first(&mut desk).1);
+    let ctx = desk.ctx.clone();
+    for on in [false, true] {
+        desk.app.settings(&ctx);
+        desk.still(footer::LEAVE_OUT);
+        // At the end of the row that has the same words.
+        let switch = desk
+            .node(|n| n.label() == Some(footer::LEAVE_OUT) && n.role() != accesskit::Role::Label);
+        let at = switch.unwrap().bounds().unwrap();
+        desk.click(pos2(
+            (at.x0 + at.x1) as f32 / 2.,
+            (at.y0 + at.y1) as f32 / 2.,
+        ));
+        assert_eq!(desk.app.options.calm_start, on);
+        let save = desk.still("Save");
+        desk.click(save);
+        assert!(desk.app.dialog.is_none(), "{}", desk.app.error);
+        let top = if on { "rent.txt" } else { "tab.png" };
+        desk.until(|app| app.results.path(0).ends_with(top));
+        assert_eq!(first(&mut desk), (top.into(), on));
+        assert_eq!(preferences::Preferences::load().0.calm_start, on);
+    }
+}

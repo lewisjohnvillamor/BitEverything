@@ -2,7 +2,7 @@
 
 The Store does not update by itself. The [Store update](../.github/workflows/store-update.yml) workflow does it when you start it by hand. It takes a published release, builds its Store packages for x64 and ARM64 again from the tag, runs the Windows App Certification Kit on them, puts both into one upload, waits for your approval, then prepares or sends the update. Texts, pictures, price and answers stay as they are. Only the package and What's new change. It takes releases after 1.2.0, as those before have no package for ARM64.
 
-When the description, features, pictures, privacy answers, notes for reviewers or the reason for full trust must change too, make that submission by hand in Partner Center instead. 1.3.0 is such a version: it keeps the last searches and has a package for ARM64, which the texts for 1.2.0 do not mention. The steps are in [SUBMISSION.md](../marketing/store-submission/SUBMISSION.md#sending-130).
+When the description, features, pictures, privacy answers, notes for reviewers or the reason for full trust must change too, make that submission by hand in Partner Center instead. 1.3.0 was such a version: it keeps the last searches and has a package for ARM64, which the texts for 1.2.0 did not mention. 1.3.1 is not: only What's new changes. The steps for sending 1.3.1 by hand are in [SUBMISSION.md](../marketing/store-submission/SUBMISSION.md#sending-131).
 
 Until the set-up below is done, the workflow stops and says so. You can always upload the package by hand in Partner Center instead.
 

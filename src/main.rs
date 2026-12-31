@@ -311,7 +311,10 @@ impl Early {
             window.clone(),
             album.clone(),
             config.clone(),
-            Query::default(),
+            Query {
+                own: own(&prefs, &config),
+                ..Query::default()
+            },
             prefs.keep_index,
             prefs.low_memory,
             false,
@@ -328,6 +331,12 @@ impl Early {
             fonts: design::find_fallback(),
         }
     }
+}
+
+/// What has files of programs left out of the list until something is typed,
+/// unless that is turned off. See `Query::own`.
+fn own(prefs: &preferences::Preferences, config: &Settings) -> Option<Arc<Vec<PathBuf>>> {
+    prefs.calm_start.then(|| Arc::new(config.roots.clone()))
 }
 
 fn locations(config: &Settings) -> Vec<(String, Icon, PathBuf)> {
@@ -755,6 +764,7 @@ impl App {
     /// The query to search with: what is typed, and what was opened before.
     fn asking(&self) -> Query {
         Query {
+            own: own(&self.prefs, &self.config),
             opened: (!self.opened.is_empty()).then(|| self.opened.clone()),
             ..self.query.clone()
         }
@@ -1574,6 +1584,7 @@ impl eframe::App for App {
         let first = std::mem::take(&mut self.initial);
         let away = out_of_sight(ctx);
         self.worker.show(!away);
+        self.worker.show_whole(self.disk.is_some());
         if away {
             self.leave_recent();
         }
@@ -1642,6 +1653,9 @@ impl eframe::App for App {
                     }
                     if self.unread() > 0 {
                         label.push_str(", files still to read");
+                    }
+                    if self.results.left_out {
+                        label.push_str(&format!(", {}", footer::LEFT_OUT));
                     }
                     if self.selection.len() > 1 {
                         label.push_str(&format!(", {}", self.picked_text()));

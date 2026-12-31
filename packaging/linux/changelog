@@ -1,3 +1,12 @@
+biteverything (1.3.1) unstable; urgency=medium
+
+  * Before you type, the list shows your own newest files and mostly stays
+    still. It leaves out folders where programs keep their own files, such as
+    AppData on Windows. As soon as you type, everything is searched as before.
+    Turn this off in Settings to list all files.
+
+ -- BitEverything contributors <lewisjohnvillamor@users.noreply.github.com>  Thu, 31 Dec 2026 07:00:00 +0000
+
 biteverything (1.3.0) unstable; urgency=medium
 
   * Your last 5 searches are listed below the empty search box, also after a

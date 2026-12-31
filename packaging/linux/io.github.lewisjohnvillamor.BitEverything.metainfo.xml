@@ -69,6 +69,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="1.3.1" date="2026-12-31">
+      <description>
+        <p>Before you type, the list shows your own newest files and leaves out those that programs keep for themselves, so it mostly stays still. A search still finds everything.</p>
+      </description>
+    </release>
     <release version="1.3.0" date="2026-12-27">
       <description>
         <p>Keeps your last 5 searches, previews photos and documents, puts typing mistakes in folder names right, and saved searches follow a folder that was renamed or moved.</p>
