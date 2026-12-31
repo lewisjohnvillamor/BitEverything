@@ -911,7 +911,9 @@ mod tests {
 
     #[test]
     fn an_end_before_the_last_file_is_told_and_gone_on_from() {
-        let place = match cfg!(windows) {
+        // Windows and macOS keep the temporary folder where no file is looked
+        // into.
+        let place = match cfg!(any(windows, target_os = "macos")) {
             true => Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
             false => std::env::temp_dir(),
         };

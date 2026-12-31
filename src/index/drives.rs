@@ -449,8 +449,17 @@ fn drops_out(tag: &str) {
         until("the last comparison", || {
             now().find(&drive).is_some() && !now().scanning
         });
-        let named = |all: Listing| all.into_keys().collect::<Vec<_>>();
-        assert_eq!(named(held(&now(), &drive)), named(disk(&drive)));
+        let named = |all: Listing| all.into_keys().collect::<std::collections::BTreeSet<_>>();
+        let (then, there) = (now(), named(disk(&drive)));
+        let all = named(held(&then, &drive));
+        assert!(all.is_superset(&there), "lost {:?}", &there - &all);
+        // Windows may tell late that the drive moved. It is then compared once
+        // more in the background, and only till then is what was deleted held.
+        if then.checking.is_empty() {
+            assert_eq!(all, there);
+        }
+        let same = || named(held(&now(), &drive)) == there;
+        within(300, "what was deleted", same);
         until("the second look", || now().skipped == 0);
         assert_eq!(held(&now(), &drive), disk(&drive));
     });

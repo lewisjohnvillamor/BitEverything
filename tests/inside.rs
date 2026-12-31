@@ -18,13 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-// A folder of its own, gone with the test. Windows keeps its temporary one
-// where programs keep files, and there no file is looked into.
+// A folder of its own, gone with the test. Windows and macOS keep their
+// temporary one where programs keep files, and there no file is looked into.
 struct Temp(PathBuf);
 
 impl Temp {
     fn new(tag: &str) -> Self {
-        let place = match cfg!(windows) {
+        let place = match cfg!(any(windows, target_os = "macos")) {
             true => PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
             false => std::env::temp_dir(),
         };

@@ -25,7 +25,13 @@ impl Desk {
     fn new(tag: &str, names: &[&str]) -> Self {
         #[cfg(windows)]
         let shown = tray::SHOWN.read().unwrap_or_else(|e| e.into_inner());
-        let folder = std::env::temp_dir().join(format!("bit-desk-{tag}-{}", std::process::id()));
+        // Windows and macOS keep the temporary folder where programs keep files,
+        // which are listed after those of a person.
+        let place = match cfg!(any(windows, target_os = "macos")) {
+            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            false => std::env::temp_dir(),
+        };
+        let folder = place.join(format!("bit-desk-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let ctx = Context::default();

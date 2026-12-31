@@ -400,9 +400,9 @@ fn words_left_out_and_paths_find_what_they_say() {
 
 #[test]
 fn words_left_out_and_paths_do_so_inside_files_too() {
-    // Windows keeps its temporary folder where programs keep files, and there
-    // no file is looked into.
-    let place = match cfg!(windows) {
+    // Windows and macOS keep their temporary folder where programs keep files,
+    // and there no file is looked into.
+    let place = match cfg!(any(windows, target_os = "macos")) {
         true => PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
         false => std::env::temp_dir(),
     };
